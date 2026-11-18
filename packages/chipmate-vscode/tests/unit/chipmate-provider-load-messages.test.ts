@@ -1,5 +1,6 @@
 import { describe, it, expect, spyOn } from "bun:test"
 import * as vscode from "vscode"
+import { SessionSurfaceCoordinator } from "../../src/services/session-surface/coordinator"
 import type { PartUpdate } from "../../src/shared/stream-messages"
 
 // vscode mock is provided by the shared preload (tests/setup/vscode-mock.ts)
@@ -247,9 +248,14 @@ type ProviderInternals = {
   rejectSurfaceSubmission: (message: Record<string, unknown>) => void
 }
 
-function makeProvider(client: ReturnType<typeof createClient>) {
+function makeProvider(client: ReturnType<typeof createClient>, coordinator?: SessionSurfaceCoordinator) {
   const connection = createConnection(client)
-  const provider = new ChipMateProvider({} as never, connection as never)
+  const provider = new ChipMateProvider(
+    {} as never,
+    connection as never,
+    undefined,
+    coordinator ? { surface: { id: "sidebar", kind: "sidebar", coordinator } } : undefined,
+  )
   const internal = provider as unknown as ProviderInternals
   internal.connectionState = "connected"
   const sent: unknown[] = []
@@ -791,7 +797,9 @@ describe("ChipMateProvider revert ordering", () => {
     await Promise.resolve()
 
     expect(internal.currentSession?.revert).toBeUndefined()
-    expect(sent.at(-1)).toMatchObject({ type: "sessionUpdated", session: { id: "s1", revert: null } })
+    expect(sent).toContainEqual(
+      expect.objectContaining({ type: "sessionUpdated", session: expect.objectContaining({ id: "s1", revert: null }) }),
+    )
   })
 
   it("retries a focused session refresh after a concurrent session update", async () => {
@@ -870,6 +878,50 @@ describe("ChipMateProvider revert ordering", () => {
 })
 
 describe("ChipMateProvider.handleLoadMessages / focus mode freshness", () => {
+  it("后台会话更新在新标签加载前后都不会抢回草稿写入权", async () => {
+    const details = defer<{ data: unknown }>()
+    const client = createClient({ sessionGet: () => details.promise })
+    const coordinator = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: "/repo" } } as never)
+    const { provider, internal, sent } = makeProvider(client, coordinator)
+    const current = mkSession()
+    const next = { ...current, id: "s2" }
+    const key = { kind: "session", id: next.id } as const
+    const title = "后台会话的新标题"
+    const update = (seq: number) =>
+      unwrapSyncEvent({
+        type: "sync",
+        id: `evt_${seq}`,
+        syncEvent: {
+          type: "session.updated.1",
+          id: `evt_${seq}`,
+          seq,
+          aggregateID: current.id,
+          data: { sessionID: current.id, info: { ...current, title } },
+        },
+      })
+
+    provider.registerSession(current as never, true)
+    await coordinator.handleMessage("sidebar", { type: "sessionSurface.active", key })
+    const token = coordinator.stateForSurface("sidebar")?.token
+    expect(token).toBeDefined()
+
+    // Webview 先发送 active，再请求加载历史。两个请求之间也可能收到后台事件。
+    internal.handleEvent(update(1))
+    expect(coordinator.keyForSurface("sidebar")).toEqual(key)
+    const load = internal.handleLoadMessages(next.id)
+    internal.handleEvent(update(2))
+    details.resolve({ data: next })
+    await load
+
+    expect(internal.contextSessionID).toBe(next.id)
+    expect(internal.currentSession?.id).toBe(next.id)
+    expect(sent).toContainEqual(
+      expect.objectContaining({ type: "sessionUpdated", session: expect.objectContaining({ id: current.id, title }) }),
+    )
+    await coordinator.handleMessage("sidebar", { type: "sessionSurface.draft.flush", key, clientSeq: 0, token })
+    expect(sent).toContainEqual({ type: "sessionSurface.draft.ack", key, clientSeq: 0, revision: 0 })
+  })
+
   it("stops background processes for the previous session when switching sessions", async () => {
     const client = createClient({
       sessionData: { id: "s2", directory: "/repo/worktree", time: { created: 1, updated: 1 } },

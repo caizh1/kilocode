@@ -652,6 +652,14 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     this.onBeforeMessage = (msg) => this.autoApproveBridge!.handle(msg)
   }
 
+  private matchesSessionSelection(sessionID: string): boolean {
+    if ((this.contextSessionID ?? this.currentSession?.id) !== sessionID) return false
+    // 侧栏先绑定新标签，再请求历史。这期间旧会话的元数据仍可能留在宿主。
+    const surface = this.opts.surface
+    const key = surface?.coordinator.keyForSurface(surface.id)
+    return !key || (key.kind === "session" && key.id === sessionID)
+  }
+
   private setCurrentSession(session: Session | null): void {
     const dir = this.getIndexingDirectory()
     const ids = new Set([this.currentSession?.id, session?.id])
@@ -2244,7 +2252,12 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     this.client.session
       .get({ sessionID, directory: dir })
       .then((r) => {
-        if (!r.data || signal?.aborted || this.contextSessionID !== sessionID) return
+        if (
+          !r.data ||
+          signal?.aborted ||
+          this.contextSessionID !== sessionID ||
+          !this.matchesSessionSelection(sessionID)
+        ) return
         if (this.refreshes.get(sessionID) !== refresh) {
           if (this.revisions.get(sessionID) !== revision) this.refreshSessionDetails(sessionID, dir, signal)
           return
@@ -2594,7 +2607,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       this.postMessage({ type: "sessionCostAlertResolved", sessionID: sessionID, limit: deletedAlertLimit })
     }
     this.connectionService.pruneSession(sessionID)
-    if (this.currentSession?.id === sessionID) {
+    if (this.currentSession?.id === sessionID && this.matchesSessionSelection(sessionID)) {
       this.contextSessionID = undefined
       this.setCurrentSession(null)
     }
@@ -2622,11 +2635,6 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       await stopSessionProcesses(this.client, sessionID, workspaceDir)
       await this.client.session.delete({ sessionID, directory: workspaceDir }, { throwOnError: true })
       this.pruneDeletedSession(sessionID)
-      if (this.currentSession?.id === sessionID) {
-        this.contextSessionID = undefined
-        this.setCurrentSession(null)
-        this.focusSession(undefined)
-      }
       this.postMessage({ type: "sessionDeleted", sessionID })
     } catch (error) {
       console.error("[ChipMate New] ChipMateProvider: Failed to delete session:", error)
@@ -2669,7 +2677,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         title,
         directory: this.getWorkspaceDirectory(sessionID),
       })
-      if (this.currentSession?.id === sessionID) this.setCurrentSession(updated)
+      if (this.currentSession?.id === sessionID && this.matchesSessionSelection(sessionID)) this.setCurrentSession(updated)
       this.postMessage({ type: "sessionUpdated", session: this.sessionToWebview(updated) })
     } catch (error) {
       console.error("[ChipMate New] ChipMateProvider: Failed to rename session:", error)
@@ -3180,7 +3188,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         const current = await client.session.get({ sessionID, directory }, { throwOnError: true })
         const metadata = update({ ...current.data.metadata })
         const updated = await client.session.update({ sessionID, directory, metadata }, { throwOnError: true })
-        if (this.currentSession?.id === sessionID) this.setCurrentSession(updated.data)
+        if (this.currentSession?.id === sessionID && this.matchesSessionSelection(sessionID)) {
+          this.setCurrentSession(updated.data)
+        }
         this.postMessage({ type: "sessionUpdated", session: this.sessionToWebview(updated.data) })
       })
     const settled = operation.then(
@@ -4814,7 +4824,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     }
     if (!data) throw new Error("Revert returned no session")
     this.refreshes.set(sessionID, (this.refreshes.get(sessionID) ?? 0) + 1)
-    if (this.currentSession?.id === sessionID) this.setCurrentSession(data)
+    if (this.currentSession?.id === sessionID && this.matchesSessionSelection(sessionID)) this.setCurrentSession(data)
     this.postMessage({ type: "sessionUpdated", session: sessionToWebview(data) })
   }
 
@@ -4829,7 +4839,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     }
     if (!data) throw new Error("Redo returned no session")
     this.refreshes.set(sessionID, (this.refreshes.get(sessionID) ?? 0) + 1)
-    if (this.currentSession?.id === sessionID) this.setCurrentSession(data)
+    if (this.currentSession?.id === sessionID && this.matchesSessionSelection(sessionID)) this.setCurrentSession(data)
     this.postMessage({ type: "sessionUpdated", session: sessionToWebview(data) })
   }
 
@@ -5526,7 +5536,11 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       this.contextSessionID = event.properties.info.id
       this.trackedSessionIds.add(event.properties.info.id)
     }
-    if (event.type === "session.updated" && this.currentSession?.id === event.properties.sessionID) {
+    if (
+      event.type === "session.updated" &&
+      this.currentSession?.id === event.properties.sessionID &&
+      this.matchesSessionSelection(event.properties.sessionID)
+    ) {
       this.setCurrentSession(event.properties.info)
       this.contextSessionID = event.properties.sessionID
     }
