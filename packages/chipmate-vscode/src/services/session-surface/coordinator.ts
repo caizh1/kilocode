@@ -524,19 +524,33 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     surfaceId: string,
     record: RecordState | undefined,
     target: SessionSurfaceKey | undefined,
-    taskBound: boolean,
-    taskId: unknown,
     token: SessionOwnershipToken | undefined,
   ): SessionSurfaceMutationRejectionReason | undefined {
+    if (this.storageMaintenance) return "storage-maintenance"
     if (!record) return "invalid-token"
-    if (taskBound && (typeof taskId !== "string" || taskId !== record.taskId)) return "task-mismatch"
-    if (taskBound && !this.canUseDshTransport(surfaceId)) return "lease-mismatch"
     if (target && !sameSessionSurfaceKey(record.key, target)) return "target-mismatch"
     if (!this.validToken(surfaceId, record, token)) return "invalid-token"
     return undefined
   }
 
   async handleMessage(surfaceId: string, message: SessionSurfaceWebviewMessage): Promise<void> {
+    if (message.type === "sessionSurface.ready") {
+      const { key: reported, draftRevision, ownershipEpoch } = message
+      await this.enqueueSurfaceDraftOperation(surfaceId, async () => {
+        const key = this.resolveKey(reported)
+        const active = this.active.get(surfaceId)
+        // 就绪通知只确认当前绑定。切换目标由 active 消息或宿主发起的交接决定。
+        if (active && !sameSessionSurfaceKey(active, key)) return
+        if (!sameSessionSurfaceKey(key, reported)) {
+          this.surfaces.get(surfaceId)?.post({ type: "sessionSurface.select", key })
+        }
+        this.bindSurface(surfaceId, key)
+        if (!sameSessionSurfaceKey(this.active.get(surfaceId), key)) return
+        this.ready.set(surfaceId, { key, revision: draftRevision, ownershipEpoch })
+        this.resolveReadyWaiters(surfaceId, key, draftRevision, ownershipEpoch)
+      })
+      return
+    }
     const key = this.resolveKey(message.key)
     if (!sameSessionSurfaceKey(key, message.key)) {
       message = { ...message, key }
@@ -545,19 +559,6 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     if (message.type === "sessionSurface.active") {
       await this.enqueueSurfaceDraftOperation(surfaceId, async () => {
         this.bindSurface(surfaceId, message.key)
-      })
-      return
-    }
-    if (message.type === "sessionSurface.ready") {
-      await this.enqueueSurfaceDraftOperation(surfaceId, async () => {
-        this.bindSurface(surfaceId, message.key)
-        if (!sameSessionSurfaceKey(this.active.get(surfaceId), message.key)) return
-        this.ready.set(surfaceId, {
-          key: message.key,
-          revision: message.draftRevision,
-          ownershipEpoch: message.ownershipEpoch,
-        })
-        this.resolveReadyWaiters(surfaceId, message.key, message.draftRevision, message.ownershipEpoch)
       })
       return
     }

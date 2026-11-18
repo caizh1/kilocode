@@ -109,6 +109,46 @@ describe("SessionSurfaceCoordinator", () => {
     }
   })
 
+  it.each([false, true])("切换后丢弃旧会话就绪通知，同时保留当前会话的写入权（草稿升级 %s）", async (promoted) => {
+    const { value } = await coordinator()
+    const sidebar = surface("sidebar", "sidebar")
+    value.registerSurface(sidebar.registration)
+    const previous = promoted ? { kind: "draft", id: "main-pending:old" } as const : key
+    const next = { kind: "session", id: "session-b" } as const
+
+    await value.handleMessage("sidebar", { type: "sessionSurface.ready", key: previous, draftRevision: 0 })
+    expect(value.keyForSurface("sidebar")).toEqual(previous)
+    const epoch = token(sidebar.messages)?.epoch
+    if (promoted) value.promote(previous, key)
+    await value.handleMessage("sidebar", { type: "sessionSurface.active", key: next })
+    const current = token(sidebar.messages)
+    expect(epoch).toBeDefined()
+    expect(current).toBeDefined()
+    sidebar.messages.length = 0
+
+    await value.handleMessage("sidebar", {
+      type: "sessionSurface.ready",
+      key: previous,
+      draftRevision: 0,
+      ownershipEpoch: epoch,
+    })
+
+    expect(value.keyForSurface("sidebar")).toEqual(next)
+    expect(sidebar.messages.some((message) => message.type === "sessionSurface.select")).toBeFalse()
+    await value.handleMessage("sidebar", {
+      type: "sessionSurface.draft.flush",
+      key: next,
+      clientSeq: 0,
+      token: current,
+    })
+    expect(sidebar.messages).toContainEqual({
+      type: "sessionSurface.draft.ack",
+      key: next,
+      clientSeq: 0,
+      revision: 0,
+    })
+  })
+
   it("交接后必须等新 owner 确认当前 epoch，旧 ready 不能提前结束切换", async () => {
     const { value } = await coordinator()
     const sidebar = surface("sidebar", "sidebar")
