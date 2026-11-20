@@ -1,4 +1,4 @@
-import { Worker } from "node:worker_threads"
+import { Worker, type WorkerOptions } from "node:worker_threads"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import { pathToFileURL } from "node:url"
@@ -178,7 +178,9 @@ export class CodeGraphParserWorkerPool {
       try {
         const info = resolveCodeGraphParserWorkerPath(this.opts)
         if (info.exists === false) throw new Error(`Code graph parser worker not found: ${info.path}`)
-        const worker = new Worker(info.target)
+        // Bun 的每个解析线程拥有独立 JS 堆，低内存策略也必须传给线程。
+        const options: WorkerOptions & { smol?: boolean } = process.versions.bun ? { smol: true } : {}
+        const worker = new Worker(info.target, options)
         worker.unref?.()
         const slot: Slot = { worker, active: 0, healthy: true, pending: new Map() }
         worker.on("message", (msg: { id?: number; ok?: boolean; data?: unknown; error?: string }) => {

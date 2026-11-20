@@ -43,15 +43,15 @@ export function buildWebviewHtml(
     extensionVersion?: string
     title: string
     port?: number
-    allowUnsafeEval?: boolean
     extraStyles?: string
     nativeNavigation?: boolean
+    audio?: boolean
   },
 ): string {
   const appearance = readAppearance()
   const frame = (name: string) => vscode.Uri.joinPath(opts.iconsBaseUri, "..", "appearance", name)
   const nonce = getNonce()
-  const csp = buildCspString(webview.cspSource, nonce, opts.port, opts.allowUnsafeEval)
+  const csp = buildCspString(webview.cspSource, nonce, opts.port, opts.audio)
   const markdownWorkerUri = opts.workerUri.toString().replace(/shiki-worker\.js$/, "markdown-shiki-worker.js")
 
   return `<!DOCTYPE html>
@@ -99,7 +99,7 @@ export function buildWebviewHtml(
 <body>
   <div id="root"></div>
   <script nonce="${nonce}">window.ICONS_BASE_URI = "${opts.iconsBaseUri}"; window.CHIPMATE_LOADING_MOTION_URI = "${opts.motionBaseUri}"; window.CHIPMATE_SHIKI_WORKER_URI = "${opts.workerUri}"; window.CHIPMATE_MARKDOWN_SHIKI_WORKER_URI = "${markdownWorkerUri}"; window.CHIPMATE_EXTENSION_VERSION = ${JSON.stringify(opts.extensionVersion ?? "")}; window.CHIPMATE_CSP_NONCE = "${nonce}";</script>
-  <script nonce="${nonce}" src="${opts.scriptUri}"></script>
+  <script${opts.scriptUri.toString().endsWith("/webview.js") ? ' type="module"' : ""} nonce="${nonce}" src="${opts.scriptUri}"></script>
 </body>
 </html>`
 }

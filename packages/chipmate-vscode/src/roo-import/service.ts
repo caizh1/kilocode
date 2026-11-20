@@ -1,5 +1,6 @@
 import * as path from "node:path"
 import * as vscode from "vscode"
+import { originalStorage } from "../chipmate/storage"
 import {
   listSessions,
   readTaskIndex,
@@ -28,7 +29,7 @@ export async function detectRooCodeSessions(
   context: vscode.ExtensionContext,
   customPath?: string,
 ): Promise<RooImportSource | null> {
-  const parent = path.dirname(context.globalStorageUri.fsPath)
+  const parent = path.dirname(originalStorage(context).fsPath)
   const configured = customPath ?? vscode.workspace.getConfiguration("roo-cline").get<unknown>("customStoragePath", "")
   const custom = typeof configured === "string" ? configured.trim() : ""
   const roots = [

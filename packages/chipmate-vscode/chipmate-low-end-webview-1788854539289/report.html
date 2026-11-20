@@ -1,0 +1,12 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>ChipMate 低配代理性能报告</title><style>body{font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;margin:32px;color:#202124}h1{margin-bottom:4px}.lead{color:#5f6368}.badge{display:inline-block;padding:4px 10px;border-radius:999px;font-weight:700}.pass{color:#137333}.fail,.blocked{color:#b3261e}.flaky{color:#a15c00}table{border-collapse:collapse;width:100%;margin-top:16px}th,td{border:1px solid #dadce0;padding:8px;text-align:left;vertical-align:top}th{background:#f8f9fa}code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}</style></head><body><h1>ChipMate 低配机器性能代理门禁</h1><p class="lead">该报告只代表 2 核、8GB、HDD、无独显的组合代理，不等同于真实低配 Windows。</p><p>Lane：<code>webview</code>　Profile：<code>2c-8gb-hdd-proxy</code>　结果：<span class="badge blocked">BLOCKED</span></p><p>基准环境或测量前置条件不可用，不能判定通过。</p><h2>指标</h2><table><thead><tr><th>Attempt</th><th>指标</th><th>状态</th><th>结果</th><th>门槛</th><th>说明</th></tr></thead><tbody></tbody></table><h2>环境</h2><pre>{
+  &quot;hostname&quot;: &quot;caizhuohangdeMacBook-Pro.local&quot;,
+  &quot;platform&quot;: &quot;darwin&quot;,
+  &quot;release&quot;: &quot;27.0.0&quot;,
+  &quot;cpuModel&quot;: &quot;Apple M5 Pro&quot;,
+  &quot;logicalCpus&quot;: 18,
+  &quot;totalMemoryBytes&quot;: 51539607552,
+  &quot;freeMemoryBytes&quot;: 10429661184,
+  &quot;node&quot;: &quot;v26.0.0&quot;,
+  &quot;headless&quot;: true,
+  &quot;appearanceSkin&quot;: &quot;default&quot;
+}</pre><h2>限制</h2><ul><li>CPU 降速只精确作用于 Webview renderer，不等同于限制整机为两个物理核心。</li><li>8GB 与 HDD 通过大数据 fixture、延迟和内存增长门禁代理，不制造真实系统换页或物理磁盘吞吐。</li><li>该结果不代表真实低配 Windows，也不测试模型回答质量。</li></ul><p>原始结果：<code>results.json</code></p></body></html>

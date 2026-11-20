@@ -1,10 +1,13 @@
-import type { ReviewComment } from "../types/messages"
+import type { TextSelection } from "../../../src/shared/text-selections"
+import type { ReviewComment, SessionSearchItem } from "../types/messages"
 import type { ImageAttachment } from "../hooks/useImageAttachments"
 import { pendingDraftKey, sessionDraftKey } from "./prompt-drafts"
 
 export const drafts = new Map<string, string>()
+export const selectionDrafts = new Map<string, TextSelection[]>()
 export const reviewDrafts = new Map<string, ReviewComment[]>()
 export const imageDrafts = new Map<string, ImageAttachment[]>()
+export const pastChatDrafts = new Map<string, SessionSearchItem[]>()
 export const scrollDrafts = new Map<string, number>()
 const discarded = new Set<string>()
 const discardedSessions = new Set<string>()
@@ -16,21 +19,26 @@ export function savePromptDraft(
   comments: ReviewComment[],
   images: ImageAttachment[],
   scroll = 0,
+  selections?: TextSelection[],
 ) {
+  if (selections !== undefined) {
+    if (selections.length) selectionDrafts.set(key, selections)
+    else selectionDrafts.delete(key)
+  }
   if (text) drafts.set(key, text)
   else drafts.delete(key)
   if (comments.length > 0) reviewDrafts.set(key, comments)
   else reviewDrafts.delete(key)
   if (images.length > 0) imageDrafts.set(key, images)
   else imageDrafts.delete(key)
-  if (text || comments.length > 0 || images.length > 0) scrollDrafts.set(key, scroll)
+  if (text || comments.length > 0 || images.length > 0 || selectionDrafts.get(key)?.length) scrollDrafts.set(key, scroll)
   else scrollDrafts.delete(key)
 }
 
 function remove(raw: string | undefined) {
   if (!raw) return
   const suffix = `:${raw}`
-  for (const map of [drafts, reviewDrafts, imageDrafts, scrollDrafts]) {
+  for (const map of [drafts, reviewDrafts, imageDrafts, scrollDrafts, selectionDrafts, pastChatDrafts]) {
     for (const key of map.keys()) {
       if (typeof key === "string" && key.endsWith(suffix)) map.delete(key)
     }

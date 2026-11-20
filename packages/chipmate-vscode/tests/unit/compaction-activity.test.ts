@@ -4,6 +4,7 @@ import {
   compactionBoundary,
   compactionDisplayState,
   compactionStatus,
+  createCompactionDisplay,
 } from "../../webview-ui/src/context/compaction-activity"
 import type { Message, Part, SessionStatusInfo } from "../../webview-ui/src/types/messages"
 
@@ -48,6 +49,32 @@ const status = (type: SessionStatusInfo["type"]): SessionStatusInfo => {
   if (type === "offline") return { type, message: "offline" }
   return { type }
 }
+
+it("保留失败精简的结束时间，不随卡片重建或下一轮忙碌复活", () => {
+  const display = createCompactionDisplay()
+  const running = compactionStatus([tracked("compact", "running")])!
+  expect(display.resolve("compact", running, status("busy"), 11_000).state).toBe("running")
+  const failed = display.resolve("compact", running, status("idle"), 11_000)
+  expect(failed.state).toBe("failed")
+  expect(failed.completedAt).toBe(11_000)
+  expect(display.resolve("compact", running, status("busy"), 100_000)).toEqual(failed)
+  expect(
+    compactionActive(
+      [message("compact", "user")],
+      () => [compact("compact"), tracked("compact", "running")],
+      status("busy"),
+      (id, value) => display.resolve(id, value, status("busy"), 100_000),
+    ),
+  ).toBe(false)
+  expect(display.resolve("other", running, status("busy"), 100_000).state).toBe("running")
+  const succeeded = { ...running, state: "succeeded" as const, completedAt: 15_000 }
+  expect(display.resolve("compact", succeeded, status("busy"), 100_000)).toEqual(succeeded)
+  display.resolve("compact", running, status("idle"), 11_000)
+  display.remove("compact")
+  expect(display.resolve("compact", running, status("busy"), 100_000).state).toBe("running")
+  display.resolve("compact", running, status("idle"), 11_000)
+  expect(display.resolve("compact", { ...running, startedAt: 101_000 }, status("busy"), 102_000).state).toBe("running")
+})
 
 describe("compactionActive", () => {
   it("activates only for a busy compaction turn", () => {

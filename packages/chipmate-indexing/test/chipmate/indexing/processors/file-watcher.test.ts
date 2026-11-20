@@ -882,3 +882,21 @@ test("QA-018 循环符号链接不阻止真实监视器启动", async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+
+test("停止收集后排空立即退出，不等待三十秒软超时", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "file-watcher-cancel-drain-"))
+  const cache = new CacheManager(path.join(root, ".cache"), root)
+  const watcher = new FileWatcher(root, cache)
+  try {
+    watcher.enqueueSyntheticEvents([{ path: path.join(root, "main.ts"), type: "change" }])
+    const draining = watcher.drainPending(1000, 30_000, true)
+    watcher.setCollecting(false)
+    const result = await Promise.race([draining, Bun.sleep(1000).then(() => "未及时退出")])
+    expect(result).toBe(false)
+    expect(watcher.takeReconciliationRequest()).toBe(true)
+  } finally {
+    await watcher.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+})

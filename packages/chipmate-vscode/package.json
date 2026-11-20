@@ -2,7 +2,7 @@
   "name": "chipmate",
   "displayName": "ChipMate: AI Coding Agent, Copilot, and Autocomplete",
   "description": "Open Source AI coding agent that generates code from natural language, automates tasks, and runs terminal commands. Features inline autocomplete, browser automation, automated refactoring, and custom modes for planning, coding, and debugging. Supports 500+ AI models including Claude (Anthropic), Gemini, Grok, GPT, Codex and GLM.",
-  "version": "1.2.25",
+  "version": "1.2.45",
   "icon": "assets/icons/logo-outline-black.png",
   "galleryBanner": {
     "color": "#FFFFFF",
@@ -96,6 +96,21 @@
     },
     "commands": [
       {
+        "command": "chipmate.v2.retryStorageMigration",
+        "title": "协调本地数据迁移",
+        "category": "ChipMate"
+      },
+      {
+        "command": "chipmate.v2.storageStatus",
+        "title": "查看本地数据迁移状态",
+        "category": "ChipMate"
+      },
+      {
+        "command": "chipmate.v2.verifyStorageMigration",
+        "title": "\u68c0\u67e5\u672c\u5730\u6570\u636e\u8fc1\u79fb",
+        "category": "ChipMate"
+      },
+      {
         "command": "chipmate.v2.plusButtonClicked",
         "title": "New Task",
         "category": "ChipMate",
@@ -109,7 +124,7 @@
       },
       {
         "command": "chipmate.v2.designDocOpen",
-        "title": "源码详细设计",
+        "title": "\u6e90\u7801\u8be6\u7ec6\u8bbe\u8ba1",
         "category": "ChipMate",
         "icon": "$(symbol-structure)"
       },
@@ -121,7 +136,7 @@
       },
       {
         "command": "chipmate.v2.marketplaceButtonClicked",
-        "title": "市场",
+        "title": "\u5e02\u573a",
         "icon": "$(extensions)"
       },
       {
@@ -159,7 +174,7 @@
       },
       {
         "command": "chipmate.v2.sidebarTitle.marketplaceButtonClicked",
-        "title": "市场",
+        "title": "\u5e02\u573a",
         "icon": "$(extensions)"
       },
       {
@@ -178,56 +193,61 @@
         "icon": "$(settings-gear)"
       },
       {
+        "command": "chipmate.v2.sidebarTitle.enterpriseAccount",
+        "title": "\u4f01\u4e1a\u8d26\u6237",
+        "icon": "$(account)"
+      },
+      {
         "command": "chipmate.v2.openInTab",
-        "title": "在主编辑区打开当前会话",
+        "title": "\u5728\u4e3b\u7f16\u8f91\u533a\u6253\u5f00\u5f53\u524d\u4f1a\u8bdd",
         "category": "ChipMate",
         "icon": "$(open-preview)"
       },
       {
         "command": "chipmate.v2.returnToSidebar",
-        "title": "收回侧栏",
+        "title": "\u6536\u56de\u4fa7\u680f",
         "category": "ChipMate",
         "icon": "$(layout-sidebar-left)"
       },
       {
         "command": "chipmate.v2.patentRadar.scan",
-        "title": "Patent Radar：扫描当前工作区",
+        "title": "Patent Radar\uff1a\u626b\u63cf\u5f53\u524d\u5de5\u4f5c\u533a",
         "category": "ChipMate",
         "icon": "$(target)"
       },
       {
         "command": "chipmate.v2.patentRadar.scanModule",
-        "title": "Patent Radar：扫描此模块",
+        "title": "Patent Radar\uff1a\u626b\u63cf\u6b64\u6a21\u5757",
         "category": "ChipMate",
         "icon": "$(symbol-module)"
       },
       {
         "command": "chipmate.v2.patentRadar.manageModules",
-        "title": "Patent Radar：管理已保存模块",
+        "title": "Patent Radar\uff1a\u7ba1\u7406\u5df2\u4fdd\u5b58\u6a21\u5757",
         "category": "ChipMate",
         "icon": "$(list-tree)"
       },
       {
         "command": "chipmate.v2.patentRadar.open",
-        "title": "Patent Radar：查看候选",
+        "title": "Patent Radar\uff1a\u67e5\u770b\u5019\u9009",
         "category": "ChipMate",
         "icon": "$(lightbulb)"
       },
       {
         "command": "chipmate.v2.patentRadar.research",
-        "title": "Patent Radar：重新检索",
+        "title": "Patent Radar\uff1a\u91cd\u65b0\u68c0\u7d22",
         "category": "ChipMate",
         "icon": "$(search)"
       },
       {
         "command": "chipmate.v2.patentRadar.export",
-        "title": "Patent Radar：导出证据包",
+        "title": "Patent Radar\uff1a\u5bfc\u51fa\u8bc1\u636e\u5305",
         "category": "ChipMate",
         "icon": "$(export)"
       },
       {
         "command": "chipmate.v2.patentRadar.importReviews",
-        "title": "Patent Radar：导入盲审结果",
+        "title": "Patent Radar\uff1a\u5bfc\u5165\u76f2\u5ba1\u7ed3\u679c",
         "category": "ChipMate",
         "icon": "$(repo-pull)"
       },
@@ -461,80 +481,74 @@
       },
       {
         "command": "chipmate.v2.generateCommentsForCurrentFunction",
-        "title": "为当前函数生成高可信注释",
+        "title": "\u4e3a\u5f53\u524d\u51fd\u6570\u751f\u6210\u9ad8\u53ef\u4fe1\u6ce8\u91ca",
         "category": "ChipMate",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "chipmate.v2.generateCommentsForSelectedFunctions",
-        "title": "为选中函数批量生成高可信注释",
+        "title": "\u4e3a\u9009\u4e2d\u51fd\u6570\u6279\u91cf\u751f\u6210\u9ad8\u53ef\u4fe1\u6ce8\u91ca",
         "category": "ChipMate",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "chipmate.v2.generateCommentsForCurrentCodeTarget",
-        "title": "为当前源码目标生成高可信注释",
+        "title": "\u4e3a\u5f53\u524d\u6e90\u7801\u76ee\u6807\u751f\u6210\u9ad8\u53ef\u4fe1\u6ce8\u91ca",
         "category": "ChipMate",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "chipmate.v2.migrateLocalChatHistory",
-        "title": "扫描并迁移旧聊天记录",
+        "title": "\u626b\u63cf\u5e76\u8fc1\u79fb\u65e7\u804a\u5929\u8bb0\u5f55",
         "category": "ChipMate",
         "icon": "$(history)"
       },
       {
         "command": "chipmate.v2.restoreChatHistoryBackup",
-        "title": "从聊天记录备份安全恢复",
+        "title": "\u4ece\u804a\u5929\u8bb0\u5f55\u5907\u4efd\u5b89\u5168\u6062\u590d",
         "category": "ChipMate",
         "icon": "$(archive)"
       },
       {
         "command": "chipmate.v2.openChatHistoryBackupFolder",
-        "title": "打开聊天记录备份目录",
+        "title": "\u6253\u5f00\u804a\u5929\u8bb0\u5f55\u5907\u4efd\u76ee\u5f55",
         "category": "ChipMate",
         "icon": "$(folder-opened)"
       },
       {
-        "command": "chipmate.v2.retryDeepSeekHarnessRuntime",
-        "title": "重新下载 DeepSeek Harness 运行时",
-        "category": "ChipMate",
-        "icon": "$(cloud-download)"
-      },
-      {
         "command": "chipmate.v2.generateCommentsForSelectedCodeTargets",
-        "title": "为选中源码目标生成高可信注释",
+        "title": "\u4e3a\u9009\u4e2d\u6e90\u7801\u76ee\u6807\u751f\u6210\u9ad8\u53ef\u4fe1\u6ce8\u91ca",
         "category": "ChipMate",
         "icon": "$(comment-discussion)"
       },
       {
         "command": "chipmate.v2.generateCommentsForCurrentFileHeader",
-        "title": "为当前文件生成或修订模块说明",
+        "title": "\u4e3a\u5f53\u524d\u6587\u4ef6\u751f\u6210\u6216\u4fee\u8ba2\u6a21\u5757\u8bf4\u660e",
         "category": "ChipMate",
         "icon": "$(file-code)"
       },
       {
         "command": "chipmate.v2.generateCommentsForCurrentFile",
-        "title": "为当前文件补充高可信注释",
+        "title": "\u4e3a\u5f53\u524d\u6587\u4ef6\u8865\u5145\u9ad8\u53ef\u4fe1\u6ce8\u91ca",
         "category": "ChipMate",
         "icon": "$(files)"
       },
       {
         "command": "chipmate.v2.generateCommentsForSelectedLogicBlock",
-        "title": "为选中逻辑块生成高可信注释",
+        "title": "\u4e3a\u9009\u4e2d\u903b\u8f91\u5757\u751f\u6210\u9ad8\u53ef\u4fe1\u6ce8\u91ca",
         "category": "ChipMate",
         "icon": "$(symbol-event)"
       },
       {
         "command": "chipmate.v2.applyCodeCommentPreview",
-        "title": "应用注释",
+        "title": "\u5e94\u7528\u6ce8\u91ca",
         "category": "ChipMate",
         "icon": "$(check)",
         "enablement": "chipmate.v2.codeComments.previewPending"
       },
       {
         "command": "chipmate.v2.discardCodeCommentPreview",
-        "title": "放弃预览",
+        "title": "\u653e\u5f03\u9884\u89c8",
         "category": "ChipMate",
         "icon": "$(close)",
         "enablement": "chipmate.v2.codeComments.previewPending"
@@ -546,7 +560,7 @@
       },
       {
         "command": "chipmate.v2.addExplorerPathsToQa",
-        "title": "ChipMate: 引用路径到 QA"
+        "title": "ChipMate: \u5f15\u7528\u8def\u5f84\u5230 QA"
       },
       {
         "command": "chipmate.v2.terminalAddToContext",
@@ -609,21 +623,32 @@
       },
       {
         "command": "chipmate.v2.showUpdateLog",
-        "title": "ChipMate: 显示更新日志"
+        "title": "ChipMate: \u663e\u793a\u66f4\u65b0\u65e5\u5fd7"
       },
       {
         "command": "chipmate.v2.diagnostics.submit",
-        "title": "ChipMate: 提交诊断"
+        "title": "ChipMate: \u63d0\u4ea4\u8bca\u65ad"
+      },
+      {
+        "command": "chipmate.v2.diagnostics.copyConversation",
+        "title": "ChipMate: 复制最近对话诊断"
       },
       {
         "command": "chipmate.v2.diagnostics.export",
-        "title": "ChipMate: 保存日志包"
+        "title": "ChipMate: \u4fdd\u5b58\u65e5\u5fd7\u5305"
       },
       {
         "command": "chipmate.v2.scheduledTasks",
-        "title": "定时任务",
+        "title": "\u5b9a\u65f6\u4efb\u52a1",
         "category": "ChipMate",
-        "icon": "$(clock)"
+        "icon": "$(calendar)"
+      },
+      { "command": "chipmate.v2.forgeConnections", "title": "ChipMate: 代码托管连接" },
+      {
+        "command": "chipmate.v2.myPullRequests",
+        "title": "我的 PR",
+        "category": "ChipMate",
+        "icon": "$(git-pull-request)"
       }
     ],
     "submenus": [
@@ -638,6 +663,10 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "chipmate.v2.sidebarTitle.enterpriseAccount",
+          "when": "false"
+        },
         {
           "command": "chipmate.v2.applyCodeCommentPreview",
           "when": "false"
@@ -699,24 +728,24 @@
           "when": "view == chipmate.v2.SidebarProvider"
         },
         {
-          "command": "chipmate.v2.sidebarTitle.agentManagerOpen",
+          "command": "chipmate.v2.scheduledTasks",
           "group": "navigation@2",
           "when": "view == chipmate.v2.SidebarProvider"
         },
         {
-          "command": "chipmate.v2.sidebarTitle.chipmateClawOpen",
+          "command": "chipmate.v2.sidebarTitle.agentManagerOpen",
           "group": "navigation@3",
+          "when": "view == chipmate.v2.SidebarProvider"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.chipmateClawOpen",
+          "group": "navigation@4",
           "when": "view == chipmate.v2.SidebarProvider && !chipmate.v2.internalOffline"
         },
         {
           "command": "chipmate.v2.sidebarTitle.marketplaceButtonClicked",
-          "group": "navigation@4",
-          "when": "view == chipmate.v2.SidebarProvider"
-        },
-        {
-          "command": "chipmate.v2.sidebarTitle.profileButtonClicked",
           "group": "navigation@5",
-          "when": "view == chipmate.v2.SidebarProvider && !chipmate.v2.internalOffline"
+          "when": "view == chipmate.v2.SidebarProvider"
         },
         {
           "command": "chipmate.v2.sidebarTitle.settingsButtonClicked",
@@ -729,9 +758,9 @@
           "when": "view == chipmate.v2.SidebarProvider"
         },
         {
-          "command": "chipmate.v2.scheduledTasks",
-          "when": "view == chipmate.v2.SidebarProvider",
-          "group": "navigation@9"
+          "command": "chipmate.v2.sidebarTitle.enterpriseAccount",
+          "group": "navigation@8",
+          "when": "view == chipmate.v2.SidebarProvider"
         }
       ],
       "scm/title": [
@@ -1086,6 +1115,28 @@
     "configuration": {
       "title": "ChipMate",
       "properties": {
+        "chipmate.v2.prAutopilot.autonomous": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "启用 PR 维护会话的自主工具执行。"
+        },
+        "chipmate.v2.prAutopilot.enabled": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "启用 Gitea PR 自动维护。对应的受信任项目需要保持打开。"
+        },
+        "chipmate.v2.backendMode": {
+          "type": "string",
+          "enum": [
+            "shared",
+            "isolated"
+          ],
+          "default": "shared",
+          "scope": "window",
+          "markdownDescription": "\u5171\u4eab\u6a21\u5f0f\u590d\u7528\u517c\u5bb9\u7a97\u53e3\u7684\u540e\u7aef\u3002\u4ec5\u5728\u6392\u67e5\u517c\u5bb9\u95ee\u9898\u65f6\u9009\u62e9 isolated\uff1b\u4fee\u6539\u540e\u91cd\u8f7d\u7a97\u53e3\u3002\u5171\u4eab\u5931\u8d25\u4e0d\u4f1a\u81ea\u52a8\u542f\u52a8\u72ec\u7acb\u540e\u7aef\u3002"
+        },
         "chipmate.v2.language": {
           "type": "string",
           "default": "zh",
@@ -1116,24 +1167,24 @@
           "enumDescriptions": [
             "Auto (VS Code language)",
             "English",
-            "简体中文",
-            "繁體中文",
-            "한국어",
+            "\u7b80\u4f53\u4e2d\u6587",
+            "\u7e41\u9ad4\u4e2d\u6587",
+            "\ud55c\uad6d\uc5b4",
             "Deutsch",
-            "Español",
-            "Français",
+            "Espa\u00f1ol",
+            "Fran\u00e7ais",
             "Dansk",
-            "日本語",
+            "\u65e5\u672c\u8a9e",
             "Polski",
-            "Русский",
-            "العربية",
+            "\u0420\u0443\u0441\u0441\u043a\u0438\u0439",
+            "\u0627\u0644\u0639\u0631\u0628\u064a\u0629",
             "Norsk",
-            "Português (Brasil)",
-            "ภาษาไทย",
+            "Portugu\u00eas (Brasil)",
+            "\u0e20\u0e32\u0e29\u0e32\u0e44\u0e17\u0e22",
             "Bosanski",
-            "Türkçe",
+            "T\u00fcrk\u00e7e",
             "Nederlands",
-            "Українська",
+            "\u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430",
             "Italiano"
           ]
         },
@@ -1165,26 +1216,26 @@
             "it"
           ],
           "enumDescriptions": [
-            "跟随界面语言 (Sync with UI language)",
+            "\u8ddf\u968f\u754c\u9762\u8bed\u8a00 (Sync with UI language)",
             "English",
-            "简体中文",
-            "繁體中文",
-            "한국어",
+            "\u7b80\u4f53\u4e2d\u6587",
+            "\u7e41\u9ad4\u4e2d\u6587",
+            "\ud55c\uad6d\uc5b4",
             "Deutsch",
-            "Español",
-            "Français",
+            "Espa\u00f1ol",
+            "Fran\u00e7ais",
             "Dansk",
-            "日本語",
+            "\u65e5\u672c\u8a9e",
             "Polski",
-            "Русский",
-            "العربية",
+            "\u0420\u0443\u0441\u0441\u043a\u0438\u0439",
+            "\u0627\u0644\u0639\u0631\u0628\u064a\u0629",
             "Norsk",
-            "Português (Brasil)",
-            "ภาษาไทย",
+            "Portugu\u00eas (Brasil)",
+            "\u0e20\u0e32\u0e29\u0e32\u0e44\u0e17\u0e22",
             "Bosanski",
-            "Türkçe",
+            "T\u00fcrk\u00e7e",
             "Nederlands",
-            "Українська",
+            "\u0423\u043a\u0440\u0430\u0457\u043d\u0441\u044c\u043a\u0430",
             "Italiano"
           ]
         },
@@ -1242,8 +1293,8 @@
         "chipmate.v2.updateCheck.codeCliPath": {
           "type": "string",
           "default": "code",
-          "description": "旧版更新 CLI 路径；当前更新安装由 VS Code 当前窗口和配置文件管理。",
-          "deprecationMessage": "此设置已弃用且不再用于自动更新；无需修改或删除原有配置。"
+          "description": "\u65e7\u7248\u66f4\u65b0 CLI \u8def\u5f84\uff1b\u5f53\u524d\u66f4\u65b0\u5b89\u88c5\u7531 VS Code \u5f53\u524d\u7a97\u53e3\u548c\u914d\u7f6e\u6587\u4ef6\u7ba1\u7406\u3002",
+          "deprecationMessage": "\u6b64\u8bbe\u7f6e\u5df2\u5f03\u7528\u4e14\u4e0d\u518d\u7528\u4e8e\u81ea\u52a8\u66f4\u65b0\uff1b\u65e0\u9700\u4fee\u6539\u6216\u5220\u9664\u539f\u6709\u914d\u7f6e\u3002"
         },
         "chipmate.v2.updateCheck.maxDownloadBytes": {
           "type": "number",
@@ -1318,18 +1369,18 @@
         "chipmate.v2.patentRadar.enabled": {
           "type": "boolean",
           "default": false,
-          "description": "启用 Patent Radar 周期补跑。手动扫描命令不受此开关限制。"
+          "description": "\u542f\u7528 Patent Radar \u5468\u671f\u8865\u8dd1\u3002\u624b\u52a8\u626b\u63cf\u547d\u4ee4\u4e0d\u53d7\u6b64\u5f00\u5173\u9650\u5236\u3002"
         },
         "chipmate.v2.patentRadar.serverBaseUrl": {
           "type": "string",
           "default": "",
-          "description": "独立内网 Patent Server 的 HTTP 或 HTTPS 地址；HTTP 仅用于受控内网。源码和本地证据不会上传到该服务。"
+          "description": "\u72ec\u7acb\u5185\u7f51 Patent Server \u7684 HTTP \u6216 HTTPS \u5730\u5740\uff1bHTTP \u4ec5\u7528\u4e8e\u53d7\u63a7\u5185\u7f51\u3002\u6e90\u7801\u548c\u672c\u5730\u8bc1\u636e\u4e0d\u4f1a\u4e0a\u4f20\u5230\u8be5\u670d\u52a1\u3002"
         },
         "chipmate.v2.patentRadar.scheduleDays": {
           "type": "number",
           "default": 7,
           "minimum": 1,
-          "description": "VS Code 打开工作区时补跑 Patent Radar 的最小间隔天数。"
+          "description": "VS Code \u6253\u5f00\u5de5\u4f5c\u533a\u65f6\u8865\u8dd1 Patent Radar \u7684\u6700\u5c0f\u95f4\u9694\u5929\u6570\u3002"
         },
         "chipmate.v2.patentRadar.analysisModel": {
           "type": [
@@ -1351,16 +1402,16 @@
           "additionalProperties": false,
           "default": null,
           "scope": "resource",
-          "description": "Patent Radar 使用的已连接 Provider 模型。在 ChipMate 设置的专利中心中选择，修改后需重新扫描。"
+          "description": "Patent Radar \u4f7f\u7528\u7684\u5df2\u8fde\u63a5 Provider \u6a21\u578b\u3002\u5728 ChipMate \u8bbe\u7f6e\u7684\u4e13\u5229\u4e2d\u5fc3\u4e2d\u9009\u62e9\uff0c\u4fee\u6539\u540e\u9700\u91cd\u65b0\u626b\u63cf\u3002"
         },
         "chipmate.v2.patentRadar.uploadFullSnapshot": {
           "type": "boolean",
           "default": false,
-          "description": "保留的项目级显式开关。首版 Patent Server 不提供源码上传接口，因此开启后仍不会上传完整源码快照。"
+          "description": "\u4fdd\u7559\u7684\u9879\u76ee\u7ea7\u663e\u5f0f\u5f00\u5173\u3002\u9996\u7248 Patent Server \u4e0d\u63d0\u4f9b\u6e90\u7801\u4e0a\u4f20\u63a5\u53e3\uff0c\u56e0\u6b64\u5f00\u542f\u540e\u4ecd\u4e0d\u4f1a\u4e0a\u4f20\u5b8c\u6574\u6e90\u7801\u5feb\u7167\u3002"
         },
         "chipmate.v2.autocomplete.model": {
           "type": "string",
-          "description": "用于行内补全的模型 ID。已连接的 OpenAI-compatible 提供商自定义模型使用 Qwen FIM 模板；内置模型沿用原有通道。未设置时使用自动策略。"
+          "description": "\u7528\u4e8e\u884c\u5185\u8865\u5168\u7684\u6a21\u578b ID\u3002\u5df2\u8fde\u63a5\u7684 OpenAI-compatible \u63d0\u4f9b\u5546\u81ea\u5b9a\u4e49\u6a21\u578b\u4f7f\u7528 Qwen FIM \u6a21\u677f\uff1b\u5185\u7f6e\u6a21\u578b\u6cbf\u7528\u539f\u6709\u901a\u9053\u3002\u672a\u8bbe\u7f6e\u65f6\u4f7f\u7528\u81ea\u52a8\u7b56\u7565\u3002"
         },
         "chipmate.v2.autocomplete.provider": {
           "type": "string",
@@ -1600,11 +1651,11 @@
             "night-city"
           ],
           "enumDescriptions": [
-            "使用现有插件皮肤。",
-            "使用固定深色的未来风皮肤。"
+            "\u4f7f\u7528\u73b0\u6709\u63d2\u4ef6\u76ae\u80a4\u3002",
+            "\u4f7f\u7528\u56fa\u5b9a\u6df1\u8272\u7684\u672a\u6765\u98ce\u76ae\u80a4\u3002"
           ],
           "default": "default",
-          "description": "选择 ChipMate 自绘页面的皮肤。"
+          "description": "\u9009\u62e9 ChipMate \u81ea\u7ed8\u9875\u9762\u7684\u76ae\u80a4\u3002"
         },
         "chipmate.v2.appearance.motion": {
           "type": "string",
@@ -1615,12 +1666,12 @@
             "immersive"
           ],
           "enumDescriptions": [
-            "关闭装饰动画。",
-            "保留柔和的交互反馈。",
-            "启用边缘流光和状态脉冲。"
+            "\u5173\u95ed\u88c5\u9970\u52a8\u753b\u3002",
+            "\u4fdd\u7559\u67d4\u548c\u7684\u4ea4\u4e92\u53cd\u9988\u3002",
+            "\u542f\u7528\u8fb9\u7f18\u6d41\u5149\u548c\u72b6\u6001\u8109\u51b2\u3002"
           ],
           "default": "immersive",
-          "description": "未来风皮肤的装饰动效强度，遵循 VS Code 减少动态效果设置。"
+          "description": "\u672a\u6765\u98ce\u76ae\u80a4\u7684\u88c5\u9970\u52a8\u6548\u5f3a\u5ea6\uff0c\u9075\u5faa VS Code \u51cf\u5c11\u52a8\u6001\u6548\u679c\u8bbe\u7f6e\u3002"
         },
         "chipmate.v2.fontSize": {
           "type": "number",
@@ -1713,6 +1764,11 @@
           "default": true,
           "description": "Show decode speed and time to first token for the latest completed response."
         },
+        "chipmate.v2.chat.promptPredictionEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "\u6839\u636e\u5f53\u524d\u5bf9\u8bdd\u9884\u6d4b\u4e0b\u4e00\u6761\u6d88\u606f\uff0c\u4f1a\u4f7f\u7528\u5f53\u524d\u6a21\u578b\u4ea7\u751f\u989d\u5916\u8c03\u7528\u3002"
+        },
         "chipmate.v2.chat.shiftTabCyclesVariant": {
           "type": "boolean",
           "default": true,
@@ -1745,13 +1801,12 @@
           "type": "string",
           "default": "",
           "scope": "resource",
-          "markdownDescription": "高可信 C/C++ 代码注释使用的模型，格式为 `providerID/modelID`。留空时使用当前 CLI 主模型；不会降级使用小模型。"
+          "markdownDescription": "\u9ad8\u53ef\u4fe1 C/C++ \u4ee3\u7801\u6ce8\u91ca\u4f7f\u7528\u7684\u6a21\u578b\uff0c\u683c\u5f0f\u4e3a `providerID/modelID`\u3002\u7559\u7a7a\u65f6\u4f7f\u7528\u5f53\u524d CLI \u4e3b\u6a21\u578b\uff1b\u4e0d\u4f1a\u964d\u7ea7\u4f7f\u7528\u5c0f\u6a21\u578b\u3002"
         }
       }
     }
   },
   "scripts": {
-    "package:dsh-runtimes": "bun script/package-dsh-runtimes.ts",
     "prepare:cli-binary": "bun script/local-bin.ts",
     "compile": "bun run prepare:cli-binary -- --force && bun run rebuild-sdk && bun run typecheck && bun run lint && node esbuild.js",
     "watch": "bun run rebuild-sdk && bun run --parallel watch:esbuild watch:tsc",
@@ -1809,8 +1864,6 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "22.x",
     "@types/qrcode": "^1.5.6",
-    "@types/react": "18.3.1",
-    "@types/react-dom": "18.3.0",
     "@types/ws": "8.18.1",
     "@types/yazl": "^2.4.5",
     "@types/yauzl": "^3.4.0",
@@ -1836,18 +1889,6 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
-    "@deepseek-ai/cordis": "4.0.1",
-    "@deepseek-ai/cordis-plugin-loader": "1.0.2",
-    "@deepseek-ai/dsh-client-connection": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-modules": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-runtime": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-schema-form": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-ui-attachment": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-ui-conversation": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-ui-primitives": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-ui-slots": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-web": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-web-react": "0.1.0-rc.6",
     "@chipmate/skill-spec": "workspace:*",
     "@kobalte/core": "catalog:",
     "fuzzysort": "3.1.0",
@@ -1877,8 +1918,6 @@
     "marked": "catalog:",
     "openai": "^4.85.4",
     "quick-lru": "^7.0.0",
-    "react": "18.2.0",
-    "react-dom": "18.2.0",
     "simple-git": "3.36.0",
     "solid-js": "^1.9.11",
     "uri-js": "^4.4.1",

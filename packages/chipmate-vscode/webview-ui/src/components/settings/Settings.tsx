@@ -721,6 +721,7 @@ const Settings: Component<SettingsProps> = (props) => {
             <Tabs.Content value="providers" data-ui="settings-content">
               <Panel title={language.t("settings.providers.title")}>
                 <ProvidersTab />
+                <Button variant="secondary" onClick={() => vscode.postMessage({ type: "openForgeConnections" })}>代码托管连接</Button>
               </Panel>
             </Tabs.Content>
             <Tabs.Content value="chipmateServer" data-ui="settings-content">

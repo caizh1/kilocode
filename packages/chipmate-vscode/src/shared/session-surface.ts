@@ -1,4 +1,6 @@
 import type { ReviewCommentData } from "./review-comments"
+import type { DraftTraceKind } from "./conversation-trace"
+import type { TextSelection } from "./text-selections"
 
 export type ChatSurfaceKind = "sidebar" | "main-editor"
 
@@ -19,9 +21,8 @@ export type SessionSurfaceCredential = {
 
 export type SessionSurfaceMutationRejectionReason =
   | "target-mismatch"
-  | "task-mismatch"
-  | "lease-mismatch"
   | "invalid-token"
+  | "storage-maintenance"
 
 export type SessionSurfaceImage = {
   id: string
@@ -37,6 +38,8 @@ export type SessionSurfaceDraftContent = {
   reviewComments: ReviewCommentData[]
   images: SessionSurfaceImage[]
   references: string[]
+  pastChats?: Array<{ id: string; title: string; updated: number; token: string }>
+  selections?: TextSelection[]
   inputScrollTop: number
   selection?: {
     providerID: string
@@ -45,11 +48,7 @@ export type SessionSurfaceDraftContent = {
     variant?: string
     override?: boolean
   }
-  deepSeekHarness?: {
-    text: string
-    mode: "queue" | "steer"
-    answers: Record<string, { selected: string[]; custom: string; skipped: boolean }>
-  }
+
 }
 
 export type SessionSurfaceDraft = {
@@ -60,6 +59,11 @@ export type SessionSurfaceDraft = {
   content: SessionSurfaceDraftContent
 }
 
+/** 滚动位置是视图状态，变化时不生成下一份待发送内容。 */
+export function sameSubmissionDraft(left: SessionSurfaceDraftContent, right: SessionSurfaceDraftContent) {
+  return JSON.stringify({ ...left, inputScrollTop: 0 }) === JSON.stringify({ ...right, inputScrollTop: 0 })
+}
+
 export type SessionSurfaceState = {
   key: SessionSurfaceKey
   phase: SessionSurfacePhase
@@ -68,23 +72,24 @@ export type SessionSurfaceState = {
   draftRevision: number
   title?: string
   directory?: string
-  mode: "qa" | "deepseek-harness"
-  taskId?: string
-  dshLease: boolean
+  storageMaintenance?: boolean
 }
 
 export type MainEditorPanelStateV1 = {
   sessionSurfaceVersion: 1
   key: SessionSurfaceKey
   directory?: string
-  mode: "qa" | "deepseek-harness"
-  taskId?: string
   title?: string
   draftRevision: number
 }
 
 export type SessionSurfaceWebviewMessage =
-  | { type: "sessionSurface.active"; key: SessionSurfaceKey }
+  | {
+      type: "sessionSurface.active"
+      key: SessionSurfaceKey
+      operationId?: string
+      knownDraft?: { generation: string; revision: number }
+    }
   | { type: "sessionSurface.ready"; key: SessionSurfaceKey; draftRevision: number; ownershipEpoch?: number }
   | { type: "sessionSurface.openMain"; key: SessionSurfaceKey }
   | { type: "sessionSurface.returnToSidebar"; key: SessionSurfaceKey }
@@ -93,6 +98,7 @@ export type SessionSurfaceWebviewMessage =
       type: "sessionSurface.draft.update"
       key: SessionSurfaceKey
       clientSeq: number
+      operationId?: string
       token?: SessionOwnershipToken
       content: SessionSurfaceDraftContent
     }
@@ -100,6 +106,8 @@ export type SessionSurfaceWebviewMessage =
       type: "sessionSurface.draft.flush"
       key: SessionSurfaceKey
       clientSeq: number
+      operationId?: string
+      observesWrite?: boolean
       token?: SessionOwnershipToken
     }
   | { type: "sessionSurface.draft.flushFailed"; key: SessionSurfaceKey }
@@ -112,20 +120,31 @@ export type SessionSurfaceExtensionMessage =
       pinnedKey?: SessionSurfaceKey
     }
   | { type: "sessionSurface.state"; state: SessionSurfaceState }
+  | {
+      type: "sessionSurface.binding"
+      operationId: string
+      generation: string
+      state: SessionSurfaceState
+      draft?: SessionSurfaceDraft
+    }
+  | { type: "sessionSurface.bindingFailed"; operationId: string; key: SessionSurfaceKey }
   | { type: "sessionSurface.select"; key: SessionSurfaceKey }
   | { type: "sessionSurface.draft.flushRequested"; key: SessionSurfaceKey }
-  | { type: "sessionSurface.dsh.detachRequested"; key: SessionSurfaceKey; taskId: string }
   | { type: "sessionSurface.draft.snapshot"; draft: SessionSurfaceDraft }
   | {
       type: "sessionSurface.draft.ack"
       key: SessionSurfaceKey
       clientSeq: number
+      operationId?: string
+      draftKind?: DraftTraceKind
       revision: number
     }
   | {
       type: "sessionSurface.draft.rejected"
       key: SessionSurfaceKey
       clientSeq: number
+      operationId?: string
+      draftKind?: DraftTraceKind
       state: SessionSurfaceState
     }
   | {
@@ -163,24 +182,6 @@ const SESSION_SURFACE_MUTATIONS = new Set([
   "persistModelSelection",
   "clearModelSelection",
   "persistVariant",
-  "chipmateDeepSeekHarness.activate",
-  "chipmateDeepSeekHarness.deactivate",
-  "chipmateDeepSeekHarness.refresh",
-  "chipmateDeepSeekHarness.transport.request",
-  "chipmateDeepSeekHarness.projectionReady",
-  "chipmateDeepSeekHarness.projectionFailed",
-  "chipmateDeepSeekHarness.detached",
-  "chipmateDeepSeekHarness.modelSelected",
-  "chipmateDeepSeekHarness.selectionRequested",
-  "chipmateDeepSeekHarness.confirmProviderSwitch",
-  "chipmateDeepSeekHarness.cancelProviderSwitch",
-  "chipmateDeepSeekHarness.stop",
-  "chipmateDeepSeekHarness.restart",
-  "chipmateDeepSeekHarness.retryRuntime",
-  "chipmateDeepSeekHarness.createPreferredSession",
-  "chipmateDeepSeekHarness.createMinimalSession",
-  "chipmateDeepSeekHarness.openMappedSession",
-  "chipmateDeepSeekHarness.returnToActiveSession",
 ])
 
 export function isSessionSurfaceMutation(value: unknown): value is string {

@@ -14,7 +14,14 @@ export const Definition = Schema.Struct({
   agent: Schema.String,
   model: Schema.Struct({ providerID: Schema.String, modelID: Schema.String }),
   variant: Schema.optional(Schema.String),
+  sessionMode: Schema.optional(Schema.Literals(["bound", "new"])),
   sessionID: Schema.optional(Schema.String),
+  resources: Schema.optional(
+    Schema.Struct({
+      files: Schema.optional(Schema.Array(Schema.String)),
+      skills: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ),
   timeoutMinutes: Schema.Int,
 })
 export const Command = Schema.Struct({
@@ -46,6 +53,8 @@ export const Task = Schema.Struct({
   status: Schema.Literals(["enabled", "paused", "finished", "deleted"]),
   nextAt: Schema.NullOr(Schema.Number),
   createdAt: Schema.Number,
+  source: Schema.optional(Schema.Struct({ sessionID: Schema.String, messageID: Schema.String })),
+  pauseReason: Schema.optional(Schema.String),
 })
 export const Run = Schema.Struct({
   directory: Schema.String,
@@ -71,6 +80,7 @@ export const Run = Schema.Struct({
   messageID: Schema.String,
   owner: Schema.String,
   snapshot: Definition,
+  source: Schema.optional(Schema.Struct({ sessionID: Schema.String, messageID: Schema.String })),
   missedCount: Schema.optional(Schema.Number),
   missedThrough: Schema.optional(Schema.Number),
 })

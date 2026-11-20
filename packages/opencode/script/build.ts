@@ -419,14 +419,8 @@ for (const item of targets) {
     // chipmate_change end
     format: "esm",
     minify: true,
-    // chipmate_change start - disable code-splitting to avoid a Bun 1.3.14 codegen bug.
-    // With splitting:true Bun emits cross-chunk re-exports like `import{vn as G9}` whose
-    // binding isn't top-level, so the compiled binary crashes at startup on the baseline
-    // target: "SyntaxError: Exported binding 'G9' needs to refer to a top-level declared
-    // variable." (Bun oven-sh/bun#25621, #5344, #7265; also opencode#23349). Fixed upstream
-    // in Bun#26089, post-1.3.14. Splitting only deduped shared code between the entrypoints;
-    // turning it off inlines per entrypoint and produces a valid binary.
-    splitting: false,
+    // chipmate_change start - 仓库固定新版 Bun；共用模块只嵌入一次，按入口加载。
+    splitting: true,
     // chipmate_change end
     compile: {
       autoloadBunfig: false,
@@ -435,7 +429,7 @@ for (const item of targets) {
       autoloadPackageJson: true,
       target: compileTarget,
       outfile: `dist/${name}/bin/chipmate`, // chipmate_change
-      execArgv: [`--user-agent=chipmate/${Script.version}`, "--use-system-ca", "--"], // chipmate_change
+      execArgv: [`--user-agent=chipmate/${Script.version}`, "--use-system-ca", "--smol", "--"], // chipmate_change
       windows: {},
     },
     // chipmate_change start - packages/app was removed; no embedded web UI
@@ -484,7 +478,7 @@ for (const item of targets) {
       autoloadPackageJson: true,
       target: compileTarget,
       outfile: `dist/${name}/bin/${indexingProcessName}`,
-      execArgv: [`--user-agent=chipmate/${Script.version}`, "--use-system-ca", "--"],
+      execArgv: [`--user-agent=chipmate/${Script.version}`, "--use-system-ca", "--smol", "--"],
       windows: {},
     },
     entrypoints: ["./src/chipmate/indexing-process.ts"],

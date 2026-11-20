@@ -4,10 +4,11 @@ import { Icon } from "@chipmate/chipmate-ui/icon"
 import { Progress } from "@chipmate/chipmate-ui/progress"
 import { useLanguage } from "../../context/language"
 import { useSession } from "../../context/session"
-import { compactionDisplayState, type CompactionStatus, type CompactionState } from "../../context/compaction-activity"
+import { type CompactionStatus, type CompactionState } from "../../context/compaction-activity"
 import { formatWorkingElapsed } from "../shared/working-indicator-utils"
 
 interface CompactionStatusCardProps {
+  messageID: string
   status: CompactionStatus
 }
 
@@ -16,15 +17,17 @@ export const CompactionStatusCard: Component<CompactionStatusCardProps> = (props
   const session = useSession()
   const [now, setNow] = createSignal(Date.now())
 
+  const display = createMemo(() => session.compactionDisplay(props.messageID, props.status, now()))
+  const state = createMemo(() => display().state)
+  const running = () => state() === "running"
+
   createEffect(() => {
-    if (props.status.state !== "running") return
+    if (!running()) return
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1_000)
     onCleanup(() => clearInterval(timer))
   })
 
-  const state = createMemo(() => compactionDisplayState(props.status, session.statusInfo(), now()))
-  const running = () => state() === "running"
   const retryingWithoutThinking = () =>
     running() && (props.status.phase === "retrying" || props.status.attemptMode === "none")
   const completed = () => props.status.completedUnits ?? 0
@@ -32,7 +35,7 @@ export const CompactionStatusCard: Component<CompactionStatusCardProps> = (props
   const determinate = () => running() && total() >= 2 && completed() <= total()
   const percent = () => (determinate() ? Math.min(100, Math.floor((completed() / total()) * 100)) : undefined)
   const elapsedSeconds = () => {
-    const end = props.status.completedAt ?? now()
+    const end = props.status.completedAt ?? display().completedAt ?? now()
     return Math.max(0, Math.floor((end - props.status.startedAt) / 1_000))
   }
   const elapsed = () => formatWorkingElapsed(elapsedSeconds(), language.t)

@@ -5,6 +5,11 @@ import type { paths } from "./market-api"
 type Path = keyof paths
 
 export const MARKET_ENDPOINTS = [
+  "/api/v1/ai/config",
+  "/api/v1/ai/requests",
+  "/api/v1/ai/summary",
+  "/api/v1/ai/requests/batch",
+  "/api/v1/ai/{route}/{operation}",
   "/api/v1/diagnostics/bundles",
   "/api/v1/diagnostics/bundles/{id}",
   "/api/v1/diagnostics/bundles/{id}/archive",

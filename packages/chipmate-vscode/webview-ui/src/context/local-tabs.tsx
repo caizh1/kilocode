@@ -12,6 +12,7 @@ import {
 import { useServer } from "./server"
 import { useSession } from "./session"
 import { useVSCode } from "./vscode"
+import { measureWebviewStall } from "./conversation-trace"
 import {
   PENDING_TAB_PREFIX,
   addPendingTab,
@@ -45,6 +46,8 @@ interface LocalTabsState extends Record<string, unknown> {
 interface LocalTabsValue {
   ids: Accessor<string[]>
   active: Accessor<string | undefined>
+  selecting: Accessor<string | undefined>
+  waitingForSelection: Accessor<boolean>
   pending: Accessor<string | undefined>
   add: () => Promise<string | undefined>
   open: (id: string) => Promise<boolean>
@@ -72,6 +75,9 @@ export const LocalTabsProvider: ParentComponent = (props) => {
   const init = restoreTabs(saved?.sidebarSessionTabIDs, saved?.sidebarActiveSessionTabID, pending)
   const [ids, setIds] = createSignal(init.ids)
   const [active, setActive] = createSignal(init.active)
+  const [selecting, setSelecting] = createSignal<string>()
+  const [waitingForSelection, setWaitingForSelection] = createSignal(false)
+  let selection = 0
   const [cloud, setCloud] = createSignal<string>()
   const fresh = new Set<string>()
   const current = (): LocalTabState => ({ ids: ids(), active: active() })
@@ -138,10 +144,37 @@ export const LocalTabsProvider: ParentComponent = (props) => {
     return id && isDraftTab(id) ? id : undefined
   })
 
-  const select = (id: string) =>
-    enqueue(async () => (ids().includes(id) ? transitionNow({ ...current(), active: id }) : false))
+  const select = (id: string) => {
+    const operationId = crypto.randomUUID()
+    const selected = ++selection
+    const started = performance.now()
+    const currentSelection = () => selected === selection
+    const stop = measureWebviewStall((elapsed) => vscode.trace({ stage: "webview-stall", operationId, elapsed }))
+    setSelecting(id)
+    setWaitingForSelection(false)
+    const timer = setTimeout(() => {
+      if (currentSelection()) setWaitingForSelection(true)
+    }, 200)
+    vscode.trace({ stage: "switch-click", operationId, sessionID: active(), targetSessionID: id })
+    return enqueue(async () => {
+      try {
+        if (!currentSelection() || !ids().includes(id)) {
+          vscode.trace({ stage: "switch-superseded", operationId, targetSessionID: id })
+          return false
+        }
+        return await transitionNow({ ...current(), active: id }, operationId, currentSelection, started)
+      } finally {
+        stop()
+        clearTimeout(timer)
+        if (selected === selection) {
+          setSelecting(undefined)
+          setWaitingForSelection(false)
+        }
+      }
+    })
+  }
 
-  const transitionNow = async (next: LocalTabState) => {
+  const transitionNow = async (next: LocalTabState, operationId?: string, currentSelection = () => true, started?: number) => {
     const key = surfaceKey(next.active)
     if (!key) {
       apply(next)
@@ -154,14 +187,23 @@ export const LocalTabsProvider: ParentComponent = (props) => {
       return true
     }
     try {
-      await surface.switchActive(key)
+      await surface.switchActive(key, operationId, currentSelection, started)
     } catch (error) {
+      if (!currentSelection()) {
+        if (operationId) vscode.trace({ stage: "switch-superseded", operationId, targetSessionID: key.id })
+        return false
+      }
+      if (operationId) vscode.trace({ stage: "switch-save-failed", operationId, targetSessionID: key.id })
       showToast({
         variant: "error",
         title: "草稿保存失败，未切换会话",
         description: error instanceof Error ? error.message : "当前输入已保留，请重试",
       })
       window.dispatchEvent(new CustomEvent("focusPrompt", { detail: { preserveCollapsed: true } }))
+      return false
+    }
+    if (!currentSelection()) {
+      if (operationId) vscode.trace({ stage: "switch-superseded", operationId, targetSessionID: key.id })
       return false
     }
     apply(next)
@@ -196,6 +238,7 @@ export const LocalTabsProvider: ParentComponent = (props) => {
           : await transitionNow(next)
         : (apply(next), true)
       if (!switched) return false
+      if (!isDraftTab(id)) session.releaseSessionCache(id)
       if (isDraftTab(id)) {
         if (session.isSubmitting(id) || isPendingSend(id)) discardPendingDraft(id)
         queueMicrotask(() => deletePendingDraft(id))
@@ -206,7 +249,8 @@ export const LocalTabsProvider: ParentComponent = (props) => {
   const closeOthers = (id: string) =>
     enqueue(async () => {
       const before = active()
-      const removed = ids().filter((tab) => tab !== id && isDraftTab(tab))
+      const closed = ids().filter((tab) => tab !== id)
+      const removed = closed.filter(isDraftTab)
       const next = closeOtherTabs(current(), id)
       const discardedCurrent = before !== id && before !== undefined && isDraftTab(before)
       const switched =
@@ -216,6 +260,7 @@ export const LocalTabsProvider: ParentComponent = (props) => {
             ? (apply(next), focusDirect(next.active), true)
             : await transitionNow(next)
       if (!switched) return false
+      for (const tab of closed) if (!isDraftTab(tab)) session.releaseSessionCache(tab)
       for (const pending of removed) {
         if (session.isSubmitting(pending) || isPendingSend(pending)) discardPendingDraft(pending)
       }
@@ -351,6 +396,8 @@ export const LocalTabsProvider: ParentComponent = (props) => {
         ids,
         active,
         pending: activePending,
+        selecting,
+        waitingForSelection,
         add,
         open,
         openAfter,

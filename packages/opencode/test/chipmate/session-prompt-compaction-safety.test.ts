@@ -5,7 +5,12 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { SessionProjector } from "@opencode-ai/core/session/projector"
 import { describe, expect } from "bun:test"
-import { Effect, Layer } from "effect"
+import { Effect, Layer, Exit, Cause, Deferred, Fiber } from "effect"
+import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
+import { jsonSchema, type Tool } from "ai"
+import * as TurnChanges from "../../src/chipmate/turn-changes/runtime"
+import { ChipMateCompactionStatus } from "../../src/chipmate/session/compaction-status"
+import { InstanceState } from "../../src/effect/instance-state"
 import { Database } from "@opencode-ai/core/database/database"
 import { Agent as AgentSvc } from "../../src/agent/agent"
 import { BackgroundJob } from "../../src/background/job"
@@ -124,6 +129,8 @@ const lsp = Layer.succeed(
 const memoryNode = LayerNode.make({ service: MemoryService.Service, layer: MemoryService.layer, deps: [] })
 const serverNode = LayerNode.make({ service: TestLLMServer, layer: TestLLMServer.layer, deps: [] })
 const root = LayerNode.group([
+  EffectFlock.node,
+  TurnChanges.node,
   SessionPrompt.node,
   Session.node,
   SessionProjector.node,
@@ -165,18 +172,285 @@ const root = LayerNode.group([
   serverNode,
 ])
 
-function makeHttp() {
-  return LayerNode.compile(root, [
+function makeHttp(snapshot?: Layer.Layer<Snapshot.Service>) {
+  const replacements = [
     [SessionSummary.node, summary],
     [Plugin.node, plugin],
     [LSP.node, lsp],
     [MCP.node, mcp],
     [RuntimeFlags.node, RuntimeFlags.layer()],
     [ChipMateSessions.node, ChipMateSessions.testLayer],
-  ])
+  ] as const
+  return snapshot
+    ? LayerNode.compile(root, [...replacements, [Snapshot.node, snapshot]] as const)
+    : LayerNode.compile(root, replacements)
 }
 
 const it = testEffect(makeHttp())
+
+it.live(
+  "收尾锁超时不在同一轮重复等待，锁恢复后仍可完成记录并继续",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const sessions = yield* Session.Service
+        const flock = yield* EffectFlock.Service
+        const context = yield* InstanceState.context
+        const root = context.project.vcs === "git" ? context.worktree : context.directory
+        const chat = yield* sessions.create({ title: "收尾锁恢复" })
+        const first = yield* user(chat.id, "第一轮")
+        yield* TurnChanges.enter(chat.id, first.id)
+        const ready = Promise.withResolvers<void>()
+        const release = Promise.withResolvers<void>()
+        const tools: Record<string, Tool> = {
+          read: {
+            inputSchema: jsonSchema({ type: "object" }),
+            execute: async () => {
+              ready.resolve()
+              await release.promise
+              return "工具已结束"
+            },
+          },
+        }
+        yield* TurnChanges.wrapTools(tools, chat.id)
+        const pending = Promise.resolve(tools.read!.execute!({}, { toolCallId: "pending-read", messages: [] }))
+        yield* Effect.promise(() => ready.promise)
+        let attempts = 0
+        const finish = yield* TurnChanges.complete(chat.id, Exit.fail(new Error("任务失败"))).pipe(
+          Effect.provideService(EffectFlock.Service, {
+            ...flock,
+            acquire: (key, directory) =>
+              key === `turn-changes:${root}`
+                ? Effect.suspend(() => {
+                    attempts++
+                    return Effect.fail(new EffectFlock.LockTimeoutError({ key }))
+                  })
+                : flock.acquire(key, directory),
+          }),
+          Effect.forkChild,
+        )
+        const early = yield* Fiber.await(finish).pipe(Effect.timeoutOption("100 millis"))
+        release.resolve()
+        yield* Effect.promise(() => pending)
+        yield* Fiber.await(finish)
+        expect(early._tag).toBe("None")
+        expect(attempts).toBe(1)
+        const next = yield* user(chat.id, "继续")
+        yield* TurnChanges.enter(chat.id, next.id)
+        const previous = yield* TurnChanges.get(chat.id, first.id)
+        expect(previous?.phase).not.toBe("running")
+        expect(previous?.outcome).toBe("error")
+        yield* TurnChanges.complete(chat.id, Exit.succeed(undefined))
+        const completed = yield* TurnChanges.get(chat.id, next.id)
+        expect(completed?.phase).not.toBe("running")
+      }),
+      { git: true, config: providerCfg },
+    ),
+  15_000,
+)
+
+it.live(
+  "本轮记录等待其他进程的锁时，停止不会等待整个不可中断事务",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const context = yield* InstanceState.context
+        const root = context.project.vcs === "git" ? context.worktree : context.directory
+        const flock = yield* EffectFlock.Service
+        const turns = yield* TurnChanges.Service
+        const sessions = yield* Session.Service
+        const chat = yield* sessions.create({ title: "本轮锁竞争" })
+        const input = yield* user(chat.id, "停止等待")
+        const ready = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const owner = yield* flock
+          .withLock(
+            Deferred.succeed(ready, undefined).pipe(Effect.andThen(Deferred.await(release))),
+            `turn-changes:${root}`,
+          )
+          .pipe(Effect.forkChild)
+        yield* Deferred.await(ready)
+        const pending = yield* turns.enter(chat.id, input.id).pipe(Effect.forkChild)
+        yield* Effect.sleep("100 millis")
+        yield* Fiber.interrupt(pending).pipe(Effect.forkChild)
+        const stopped = yield* Fiber.await(pending).pipe(Effect.timeoutOption("500 millis"))
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.await(owner)
+        yield* Fiber.await(pending)
+        expect(stopped._tag).toBe("Some")
+        if (
+          stopped._tag === "Some" &&
+          (!Exit.isFailure(stopped.value) || !Cause.hasInterruptsOnly(stopped.value.cause))
+        )
+          console.info("锁等待意外结果", Exit.isFailure(stopped.value) ? Cause.pretty(stopped.value.cause) : "执行成功")
+        if (stopped._tag === "Some")
+          expect(Exit.isFailure(stopped.value) && Cause.hasInterruptsOnly(stopped.value.cause)).toBe(true)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  15_000,
+)
+
+const lockFailure = testEffect(
+  makeHttp(
+    Layer.suspend(() => {
+      let calls = 0
+      return Layer.mock(Snapshot.Service)({
+        track: () =>
+          ++calls === 1
+            ? Effect.succeed(undefined)
+            : Effect.die(new EffectFlock.LockTimeoutError({ key: "snapshot:recovery-test" })),
+        patch: (hash: string) => Effect.succeed({ hash, files: [] }),
+      })
+    }),
+  ),
+)
+
+it.live(
+  "精简等待资源锁时可以停止，状态落为中断且下一轮可继续",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* ({ llm }) {
+        const sessions = yield* Session.Service
+        const prompt = yield* SessionPrompt.Service
+        const compaction = yield* SessionCompaction.Service
+        const status = yield* SessionStatus.Service
+        const flock = yield* EffectFlock.Service
+        const context = yield* InstanceState.context
+        const root = context.project.vcs === "git" ? context.worktree : context.directory
+        const chat = yield* sessions.create({ title: "精简等待锁停止" })
+        const original = yield* user(chat.id, "原始任务")
+        yield* assistant(chat.id, original.id)
+        yield* compaction.create({ sessionID: chat.id, agent: "code", model: ref, auto: false })
+        const ready = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const owner = yield* flock
+          .withLock(
+            Deferred.succeed(ready, undefined).pipe(Effect.andThen(Deferred.await(release))),
+            `turn-changes:${root}`,
+          )
+          .pipe(Effect.forkChild)
+        yield* Deferred.await(ready)
+        const pending = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.forkChild)
+        yield* Effect.gen(function* () {
+          while ((yield* status.get(chat.id)).type !== "busy") yield* Effect.sleep("10 millis")
+        }).pipe(Effect.timeout("2 seconds"))
+        yield* Effect.sleep("100 millis")
+        const stop = yield* prompt.cancel(chat.id).pipe(Effect.forkChild)
+        const stopped = yield* Fiber.await(stop).pipe(Effect.timeoutOption("500 millis"))
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.await(owner)
+        yield* Fiber.await(pending)
+        expect(stopped._tag).toBe("Some")
+        expect((yield* status.get(chat.id)).type).toBe("idle")
+        const messages = yield* sessions.messages({ sessionID: chat.id })
+        const marker = messages.flatMap((message) => message.parts).find((part) => ChipMateCompactionStatus.value(part))
+        expect(ChipMateCompactionStatus.value(marker)?.state).toBe("interrupted")
+        expect(ChipMateCompactionStatus.value(marker)?.completedAt).toBeNumber()
+        yield* llm.text("继续成功")
+        const result = yield* prompt.prompt({
+          sessionID: chat.id,
+          agent: "code",
+          model: ref,
+          parts: [{ type: "text", text: "继续" }],
+        })
+        expect(result.parts.some((part) => part.type === "text" && part.text === "继续成功")).toBe(true)
+      }),
+      { git: true, config: providerCfg },
+    ),
+  15_000,
+)
+
+lockFailure.live(
+  "处理器创建时锁超时也会结束助手消息并释放会话",
+  () =>
+    provideTmpdirServer(
+      Effect.fnUntraced(function* () {
+        const prompt = yield* SessionPrompt.Service
+        const sessions = yield* Session.Service
+        const status = yield* SessionStatus.Service
+        const chat = yield* sessions.create({ title: "锁失败收尾回归" })
+        const input = yield* user(chat.id, "继续任务")
+        const result = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.exit)
+        expect(Exit.isFailure(result)).toBe(true)
+        expect((yield* status.get(chat.id)).type).toBe("idle")
+        const messages = yield* sessions.messages({ sessionID: chat.id })
+        const answer = messages.findLast(
+          (message) => message.info.role === "assistant" && message.info.parentID === input.id,
+        )
+        expect(answer?.info.role).toBe("assistant")
+        if (answer?.info.role !== "assistant") throw new Error("缺少已结算的助手消息")
+        expect(answer.info.time.completed).toBeNumber()
+        expect(answer.info.finish).toBe("error")
+        expect(answer.info.error?.name).toBe("UnknownError")
+      }),
+      { git: true, config: providerCfg },
+    ),
+  15_000,
+)
+
+for (const failure of [1, 2]) {
+  const compactionFailure = testEffect(
+    makeHttp(
+      Layer.suspend(() => {
+        let calls = 0
+        return Layer.mock(Snapshot.Service)({
+          track: () =>
+            ++calls === failure
+              ? Effect.die(new EffectFlock.LockTimeoutError({ key: "snapshot:compaction-recovery" }))
+              : Effect.succeed(undefined),
+          patch: (hash: string) => Effect.succeed({ hash, files: [] }),
+        })
+      }),
+    ),
+  )
+  compactionFailure.live(
+    `精简在${failure === 1 ? "本轮建立" : "处理器建立"}时锁失败会持久化终态且可以继续`,
+    () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ llm }) {
+          const sessions = yield* Session.Service
+          const prompt = yield* SessionPrompt.Service
+          const compaction = yield* SessionCompaction.Service
+          const status = yield* SessionStatus.Service
+          const chat = yield* sessions.create({ title: "精简锁失败恢复" })
+          const original = yield* user(chat.id, "保留原始任务")
+          yield* assistant(chat.id, original.id, { text: "已有的工作结果" })
+          yield* compaction.create({ sessionID: chat.id, agent: "code", model: ref, auto: false })
+          const failed = yield* prompt.loop({ sessionID: chat.id }).pipe(Effect.exit)
+          expect(Exit.isFailure(failed)).toBe(true)
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+          const messages = yield* sessions.messages({ sessionID: chat.id })
+          const marker = messages
+            .flatMap((message) => message.parts)
+            .find((part) => ChipMateCompactionStatus.value(part))
+          const value = ChipMateCompactionStatus.value(marker)
+          expect(value?.state).toBe("failed")
+          expect(value?.completedAt).toBeNumber()
+          const summary = messages.findLast((message) => message.info.role === "assistant" && message.info.summary)
+          if (failure === 2) {
+            if (summary?.info.role !== "assistant") throw new Error("精简错误缺少摘要终态")
+            expect(summary.info.finish).toBe("error")
+            expect(summary.info.time.completed).toBeNumber()
+          }
+          expect(yield* llm.calls).toBe(0)
+          yield* llm.text("已从失败精简恢复")
+          const recovered = yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "code",
+            model: ref,
+            parts: [{ type: "text", text: "继续原始任务" }],
+          })
+          expect(recovered.parts.some((part) => part.type === "text" && part.text === "已从失败精简恢复")).toBe(true)
+          expect(yield* llm.calls).toBe(1)
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+          expect(JSON.stringify((yield* llm.inputs).at(-1)?.messages)).toContain("保留原始任务")
+        }),
+        { git: true, config: providerCfg },
+      ),
+    15_000,
+  )
+}
 
 const cfg = {
   provider: {
@@ -319,6 +593,32 @@ const file = Effect.fn("prompt-safety.file")(function* (
 })
 
 describe("SessionPrompt compaction safety", () => {
+  it.live(
+    "关闭自动精简时在本地结束超限请求，不发送模型请求或遗留忙碌状态",
+    () =>
+      provideTmpdirServer(
+        Effect.fnUntraced(function* ({ llm }) {
+          const prompt = yield* SessionPrompt.Service
+          const sessions = yield* Session.Service
+          const status = yield* SessionStatus.Service
+          const chat = yield* sessions.create({ title: "手动精简边界" })
+          const answer = yield* prompt.prompt({
+            sessionID: chat.id,
+            agent: "code",
+            model: ref,
+            parts: [{ type: "text", text: "超长上下文".repeat(100_000) }],
+          })
+          expect(yield* llm.calls).toBe(0)
+          expect(answer.info.role === "assistant" && answer.info.error?.name).toBe("ContextOverflowError")
+          if (answer.info.role !== "assistant") throw new Error("超限请求未生成错误终态")
+          expect(answer.info.time.completed).toBeNumber()
+          expect((yield* status.get(chat.id)).type).toBe("idle")
+        }),
+        { git: true, config: (url) => ({ ...providerCfg(url), compaction: { auto: false } }) },
+      ),
+    15_000,
+  )
+
   it.live("compacts estimated outgoing context before the provider request", () =>
     provideTmpdirServer(
       Effect.fnUntraced(function* ({ llm }) {

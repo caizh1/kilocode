@@ -50,14 +50,6 @@
 - Windows 内网基线默认仅保留 `en` fallback 和 `zh`，不捆绑 FFmpeg 和 source map；必须包含离线 ripgrep、LanceDB、Tree-sitter、CLI、扩展运行时以及所有当前 webview bundle。
 - `script/build.ts` 的最终 archive 审计是必需/禁止文件的唯一真源。新增 bundle、sidecar 或 runtime 资源时更新脚本和测试，不在 `AGENTS.md` 维护第二份文件清单。
 
-### ChipMate DeepSeek Harness 运行时分发
-
-- ChipMate DeepSeek Harness 使用的 Windows 和 Linux 官方 DSH 运行时由 ChipMate Server 发行镜像统一内置并通过运行时接口分发。ChipMate Server 只负责托管和分发；下载后的官方 DSH 必须在用户本机及对应工作区中执行。
-- 禁止把完整官方 DSH 运行时、运行时 ZIP、为官方 DSH 单独捆绑的 Node 运行时或 `bin/dsh-runtime/**` 打入 VSIX。`packages/chipmate-vscode/dsh-runtime/` 仅用于构建和校验官方运行时归档，不属于 VSIX 内容。
-- VSIX 只允许包含当前目标平台的 `bin/dsh-runtime-lock.json`、生命周期 Supervisor，以及下载、校验、安装和启动本机官方 DSH 所需的代码。锁文件不得同时包含 Windows、Linux 或其他非当前目标平台。
-- 扩展必须从 ChipMate Server 下载与 VSIX 锁文件逐字段匹配的运行时，在临时目录完成完整性与归档安全校验后原子安装到本机缓存。版本、目标、SHA-256、大小或文件清单哈希不一致时必须拒绝使用。
-- ChipMate Server 不可用、下载失败或运行时校验失败时，禁止回退到 VSIX 内置运行时、半成品缓存或普通 ChipMate Agent。`script/build.ts` 的归档审计必须继续拒绝 `extension/bin/dsh-runtime/**`，并验证锁文件只包含当前目标平台。
-
 ## Embedding 与索引默认值
 
 - 内网默认配置为 `openai-compatible`、`qwen3-embedding-8b`、`dimensionMode: auto` 和 `lancedb`。

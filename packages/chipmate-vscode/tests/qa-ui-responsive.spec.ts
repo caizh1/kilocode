@@ -618,13 +618,66 @@ test("QA composer keeps sparse optional-control combinations deterministic", asy
 test("QA composer exposes semantic send, speech, and busy stop actions", async ({ page }) => {
   await load(page, "prompt-input--qa-all-controls-send", 420)
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible()
-  await expect(page.getByRole("button", { name: /^Start voice input/ })).toBeVisible()
   await expect(page.locator(".prompt-send-button .codicon-send")).toBeVisible()
+  await page.getByRole("button", { name: "More options" }).click()
+  await expect(page.getByRole("menuitem", { name: /^Start voice input/ })).toBeVisible()
 
   await load(page, "prompt-input--qa-all-controls-stop", 420)
   await expect(page.getByRole("button", { name: "Stop" })).toBeVisible()
   await expect(page.locator(".prompt-stop-button .codicon-debug-stop")).toBeVisible()
   await expect(page.locator(".prompt-send-button")).toHaveCount(0)
+})
+
+test("QA narrow composer separates the overflow and submit hit areas", async ({ page }) => {
+  const composer = page.locator('[data-ui="qa-composer"]')
+  const model = composer.locator(".prompt-selector-trigger--model")
+  const more = composer.locator('[data-ui="qa-action-more"]')
+  const submit = composer.locator('[data-ui="qa-action-submit"]')
+  const menu = page.locator('[data-ui="qa-action-more-menu"]')
+
+  for (const { action, width, theme, zoom } of [
+    { action: "send", width: 170, theme: "dark-modern", zoom: 1 },
+    { action: "send", width: 200, theme: "dark-modern", zoom: 1 },
+    { action: "send", width: 420, theme: "dark-modern", zoom: 1 },
+    { action: "send", width: 420, theme: "light-modern", zoom: 1.25 },
+    { action: "stop", width: 320, theme: "hc-black", zoom: 1 },
+  ]) {
+    await load(page, `prompt-input--qa-all-controls-${action}`, width, theme)
+    await page.evaluate((value) => (document.documentElement.style.zoom = String(value)), zoom)
+    await expect(composer).toHaveAttribute("data-compact-tools", "true")
+    await expect(composer.locator('[data-ui="qa-action-sandbox"]')).toBeHidden()
+    await expect(more).toBeVisible()
+    await expect(submit).toBeVisible()
+
+    const modelBox = (await model.boundingBox())!
+    const menuBox = (await more.boundingBox())!
+    const submitBox = (await submit.boundingBox())!
+    const composerBox = (await composer.boundingBox())!
+    expect(
+      submitBox.x - (menuBox.x + menuBox.width),
+      `${action} / ${width}px / ${theme} / ${zoom} 下的按钮间距`,
+    ).toBeGreaterThanOrEqual(4)
+    expect(submitBox.x + submitBox.width).toBeLessThanOrEqual(composerBox.x + composerBox.width)
+    expect(Math.abs(menuBox.y - submitBox.y), `${width}px 下三点菜单和发送区域同行`).toBeLessThanOrEqual(2)
+    expect(
+      modelBox.x + modelBox.width <= menuBox.x || modelBox.y + modelBox.height <= menuBox.y,
+      `${width}px 下模型选择器与三点菜单分离`,
+    ).toBe(true)
+
+    await more.click()
+    await expect(menu).toBeVisible()
+    await expect(menu.getByRole("menuitem", { name: /sandbox/i })).toBeVisible()
+    await page.keyboard.press("Escape")
+    await expect(more).toBeFocused()
+    await expect(menu).toBeHidden()
+
+    if (action === "stop") {
+      await page.keyboard.press("Tab")
+      await expect(submit).toBeFocused()
+      await submit.press("Enter")
+      await expect(page.locator('[data-ui="qa-abort-count"]')).toHaveText("1")
+    }
+  }
 })
 
 test("QA input panel preserves its draft, cursor, scroll, focus, and session-local collapsed state", async ({

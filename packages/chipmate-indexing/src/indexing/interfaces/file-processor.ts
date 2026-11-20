@@ -27,6 +27,7 @@ export type ScanProgressEvent =
     }
 
 export interface ICodeParser {
+  dispose?(): Promise<void>
   parseFile(
     filePath: string,
     options?: {

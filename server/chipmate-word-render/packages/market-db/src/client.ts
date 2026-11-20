@@ -1,3 +1,4 @@
+import type { AiOperation } from "./ai-audit.ts"
 import type { DiagnosticOperation } from "./diagnostics-repo.ts"
 import { Worker } from "node:worker_threads"
 import type { AdminChange, AdminChangeResult, AdminItem } from "./model.ts"
@@ -91,6 +92,8 @@ export class MarketDb {
       if (code !== 0 && this.pending.size > 0) this.fail(new Error(`market-db worker exited with code ${code}`))
     })
   }
+
+  aiAudit<T = unknown>(input: AiOperation) { return this.call<T>("aiAudit", input) }
 
   diagnostics<T = unknown>(input: DiagnosticOperation) { return this.call<T>("diagnostics", input) }
 
@@ -227,6 +230,10 @@ export class MarketDb {
     return this.call<boolean>("revokeAccessToken", { hash, now })
   }
 
+  inspectRefreshToken(input: AccessTokenLookup) {
+    return this.call<RefreshTokenResult>("inspectRefreshToken", input)
+  }
+
   rotateRefreshToken(input: RefreshTokenRotation) {
     return this.call<RefreshTokenResult>("rotateRefreshToken", input)
   }
@@ -280,8 +287,8 @@ export class MarketDb {
     return this.call<PublicationItem | undefined>("getPublication", input)
   }
 
-  publications(ownerId: string) {
-    return this.call<PublicationItem[]>("publications", ownerId)
+  publications(ownerId: string, offset = 0, limit = 100) {
+    return this.call<PublicationItem[]>("publications", { ownerId, offset, limit })
   }
 
   putPublicationPatches(input: PublicationPatchesInput) {

@@ -46,6 +46,7 @@ export type Request =
       input: { query: string; directoryPrefix?: string }
     }
   | { type: "request"; id: number; method: "documentSearch"; input: DocumentSearchInput }
+  | { type: "request"; id: number; method: "rebuild"; input: undefined }
   | { type: "request"; id: number; method: "rebuildDocuments"; input: undefined }
   | { type: "request"; id: number; method: "documentDiagnostics"; input: { runId: string } }
   | { type: "request"; id: number; method: "queryEvidence"; input: QueryEvidenceInput }
@@ -57,6 +58,7 @@ export type Result =
   | { type: "result"; id: number; method: "updateConfig"; ok: true; value: IndexingStatus }
   | { type: "result"; id: number; method: "search"; ok: true; value: VectorStoreSearchResult[] }
   | { type: "result"; id: number; method: "documentSearch"; ok: true; value: DocumentSearchResult[] }
+  | { type: "result"; id: number; method: "rebuild"; ok: true; value: IndexingStatus }
   | { type: "result"; id: number; method: "rebuildDocuments"; ok: true; value: IndexingStatus }
   | {
       type: "result"
@@ -76,6 +78,7 @@ export type Log = {
 }
 
 export type Event =
+  | { type: "event"; event: "activity"; data: boolean }
   | { type: "event"; event: "status"; data: IndexingStatus }
   | { type: "event"; event: "telemetry"; data: IndexingTelemetryEvent }
   | { type: "event"; event: "resource"; data: IndexingResource }
@@ -89,6 +92,7 @@ const methods = new Set<string>([
   "updateConfig",
   "search",
   "documentSearch",
+  "rebuild",
   "rebuildDocuments",
   "documentDiagnostics",
   "queryEvidence",
@@ -110,6 +114,7 @@ export function isIndexingMessage(value: unknown): value is Message {
   if (!record(value)) return false
   if (value.type === "event") {
     return (
+      value.event === "activity" ||
       value.event === "status" ||
       value.event === "telemetry" ||
       value.event === "resource" ||

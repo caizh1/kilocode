@@ -37,6 +37,7 @@ import { IndexingRunLock } from "../run-lock"
 import { constrained, type IndexingPressure } from "../memory"
 import type { IgnoreMatcher } from "../shared/load-ignore"
 import { isBinary } from "../shared/is-binary"
+import { NativeWatcher } from "./native-watcher"
 
 const log = Log.create({ service: "file-watcher" })
 const WATCHER_READY_TIMEOUT_MS = 30_000
@@ -50,7 +51,7 @@ const GENERATION_FINALIZE_BATCH_SIZE = 64
  */
 export class FileWatcher implements IFileWatcher {
   private ignoreInstance?: IgnoreMatcher
-  private watcher?: ChokidarFSWatcher
+  private watcher?: ChokidarFSWatcher | NativeWatcher
   private accumulatedEvents: Map<string, { path: string; type: "create" | "change" | "delete" }> = new Map()
   private batchProcessDebounceTimer?: NodeJS.Timeout
   private readonly BATCH_DEBOUNCE_DELAY_MS = 500
@@ -160,8 +161,31 @@ export class FileWatcher implements IFileWatcher {
    * removing the dependency on VS Code's file system watcher API.
    */
   async initialize(): Promise<void> {
+    if (this.watcher instanceof NativeWatcher) return
     if (this.ready) {
       await this.ready
+      return
+    }
+
+    if ((process.platform === "darwin" || process.platform === "win32") && process.env.CHIPMATE_INDEXING_WATCHER_READY_TIMEOUT_MS !== "0") {
+      this.watcher = new NativeWatcher(this.workspacePath, {
+        ignored: (file) => {
+          const relative = generateRelativeIgnorePath(file, this.workspacePath)
+          return !!relative && (FileIgnore.match(relative) || (this.ignoreInstance?.ignores(relative) ?? false))
+        },
+        event: (file, type) => this.handleFileEvent(file, type),
+        reconcile: () => {
+          if (this.reconcile) return
+          this.reconcile = true
+          if (this.collecting) this.onDidFinishBatchProcessing.fire({ processedFiles: [] })
+        },
+        error: (error) => {
+          this.batchError = error
+          this.reconcile = true
+          log.warn("recursive file watcher error; requesting index recovery", { workspacePath: this.workspacePath, error })
+          this.onDidFinishBatchProcessing.fire({ processedFiles: [], batchError: error })
+        },
+      })
       return
     }
 
@@ -345,7 +369,7 @@ export class FileWatcher implements IFileWatcher {
       const started = Date.now()
       let timedOut = false
       while (this.accumulatedEvents.size > 0 || this.drainTask || this.batchProcessDebounceTimer) {
-        if (this.accumulatedEvents.size > limit || Date.now() - started >= timeout) {
+        if (!this.collecting || this.accumulatedEvents.size > limit || Date.now() - started >= timeout) {
           timedOut = true
           break
         }

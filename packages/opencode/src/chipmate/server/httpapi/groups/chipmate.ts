@@ -105,6 +105,7 @@ export const ChipMatePaths = {
   sessionExport: `${root}/session/:sessionID/export`,
   historyMigrationPrepare: `${root}/history-migration/prepare`,
   historyMigrationRelease: `${root}/history-migration/release`,
+  historyMigrationRenew: `${root}/history-migration/renew`,
 } as const
 
 export const ChipMateApi = HttpApi.make("chipmate")
@@ -344,6 +345,16 @@ export const ChipMateApi = HttpApi.make("chipmate")
           OpenApi.annotations({
             identifier: "chipmate.historyMigration.release",
             summary: "Release local chat history migration gate",
+          }),
+        ),
+        HttpApiEndpoint.post("historyMigrationRenew", ChipMatePaths.historyMigrationRenew, {
+          query: WorkspaceRoutingQuery,
+          payload: HistoryMigrationReleasePayload,
+          success: described(Schema.Boolean, "维护门禁续期结果"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "chipmate.historyMigration.renew",
+            summary: "续期本地数据维护门禁",
           }),
         ),
       )

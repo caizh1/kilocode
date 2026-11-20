@@ -84,6 +84,7 @@ type EmbeddingRecoveryBudget = {
 type DocumentWatchEvent = "file" | "addDir" | "unlinkDir"
 
 export type DocumentIndexServiceOptions = {
+  collectionName?: string
   autoRefresh?: boolean
   debounceMs?: number
   maxLatencyMs?: number
@@ -180,6 +181,11 @@ export class DocumentIndexService {
   setRefreshPaused(paused: boolean): void {
     this.refreshPaused = paused
     if (!paused && this.appliedRefreshRevision < this.refreshRevision) this.runRefreshPump()
+  }
+
+  async freezeStorage(): Promise<void> {
+    this.setRefreshPaused(true)
+    await Promise.all([this.task, this.refreshTask])
   }
 
   async rebuild(trigger: IndexingTelemetryTrigger = "manual"): Promise<void> {
@@ -982,7 +988,7 @@ export class DocumentIndexService {
       embedderModel: this.config.currentModelId ?? "default",
       embeddingDimension: this.config.currentModelDimension ?? 0,
       vectorStoreProvider: this.config.getConfig().vectorStoreProvider ?? "lancedb",
-      collectionName: this.store?.getCollectionName?.() ?? "documents",
+      collectionName: this.options.collectionName ?? this.store?.getCollectionName?.() ?? "documents",
       ignoreFingerprint: digest(
         JSON.stringify({
           cfg,

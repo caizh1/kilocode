@@ -43,6 +43,7 @@ import { LLMAISDK } from "./llm/ai-sdk"
 import { LLMNativeRuntime } from "./llm/native-runtime"
 import { LLMRequestPrep } from "./llm/request"
 import { RequestTrace, type RequestIdentity } from "@/chipmate/provider/request-diagnostics" // chipmate_change
+import { streamRateLimitError } from "@/chipmate/session/rate-limit" // chipmate_change
 
 const log = Log.create({ service: "llm" }) // chipmate_change
 
@@ -50,6 +51,7 @@ export const OUTPUT_TOKEN_MAX = ProviderTransform.OUTPUT_TOKEN_MAX
 
 export type StreamInput = {
   diagnostic?: RequestIdentity // chipmate_change - immutable identity for this retry attempt
+  retryModelRateLimit?: boolean // chipmate_change
   user: SessionV1.User
   sessionID: string
   parentSessionID?: string
@@ -243,6 +245,13 @@ const live: Layer.Layer<
         return yield* Effect.fail(new ChipMateSessionOverflow.PreflightError())
       }
       const prepared = { ...base, tools, params: { ...base.params, maxOutputTokens } }
+      // chipmate_change start - 原生与 SDK 路径共享任务审计关联，不包含消息正文
+      if (process.env.CHIPMATE_PLATFORM === "vscode") Object.assign(prepared.headers, {
+        "x-chipmate-session": encodeURIComponent(input.sessionID),
+        "x-chipmate-operation": encodeURIComponent(input.user.id),
+        "x-chipmate-feature": encodeURIComponent(input.agent.name),
+      })
+      // chipmate_change end
       // chipmate_change end
       // chipmate_change start - keep a trusted no-side-effect invalid executor only for targeted DSML repair
       const repair =
@@ -449,7 +458,7 @@ const live: Layer.Layer<
           input.trace.failure(error.error) // chipmate_change - preserve the bounded, redacted cause chain without request bodies
         },
         // Copilot returns the authoritative billed amount only in provider-specific response fields.
-        includeRawChunks: input.model.providerID.includes("github-copilot"),
+        includeRawChunks: input.model.providerID.includes("github-copilot") || input.retryModelRateLimit === true, // chipmate_change
         async experimental_repairToolCall(failed) {
           const lower = failed.toolCall.toolName.trim().toLowerCase() // chipmate_change
           if (lower !== failed.toolCall.toolName && prepared.tools[lower]) {
@@ -584,7 +593,15 @@ const live: Layer.Layer<
             return Stream.fromAsyncIterable(result.result.fullStream, (e) =>
               e instanceof Error ? e : new Error(String(e)),
             ).pipe(
-              Stream.mapEffect((event) => LLMAISDK.toLLMEvents(state, event)),
+              // chipmate_change start - some compatible SDKs omit structured codes from their error events
+              Stream.mapEffect((event) => {
+                if (input.retryModelRateLimit && event.type === "raw") {
+                  const error = streamRateLimitError(event.rawValue, trace.retryHeaders)
+                  if (error) return Effect.fail(error)
+                }
+                return LLMAISDK.toLLMEvents(state, event)
+              }),
+              // chipmate_change end
               Stream.flatMap((events) => Stream.fromIterable(events)),
               Stream.tap((event) => Effect.sync(() => trace.observe(event))), // chipmate_change
               Stream.mapError((error) => trace.failure(error)), // chipmate_change

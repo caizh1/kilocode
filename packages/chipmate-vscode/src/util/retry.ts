@@ -26,6 +26,11 @@ export function retryable(status: number): boolean {
   return status >= 500
 }
 
+export function commandConflictCode(error: unknown) {
+  if (!error || typeof error !== "object" || !("code" in error)) return
+  if (error.code === "command_id_conflict" || error.code === "command_result_unknown") return error.code
+}
+
 /**
  * Extract a retry delay (in ms) from standard response headers.
  *

@@ -1,6 +1,6 @@
-import { describe, test, expect, beforeEach, mock } from "bun:test"
+import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test"
 import { join } from "path"
-import { mkdtemp } from "fs/promises"
+import { mkdtemp, rm } from "fs/promises"
 import { tmpdir } from "os"
 
 const mockLoadParsers = mock()
@@ -17,10 +17,13 @@ import { CodeParser, codeParser } from "../../../../src/indexing/processors/pars
 import { loadRequiredLanguageParsers } from "../../../../src/tree-sitter/languageParser"
 import { parseMarkdown } from "../../../../src/tree-sitter/markdownParser"
 
+const deleteTree = mock(() => undefined)
+
 const mockLanguageParser = {
   js: {
     parser: {
       parse: mock((content: string) => ({
+        delete: deleteTree,
         rootNode: {
           text: content,
           startPosition: { row: 0 },
@@ -44,6 +47,7 @@ describe("CodeParser", () => {
   beforeEach(async () => {
     tempDir = await mkdtemp(join(tmpdir(), "parser-test-"))
 
+    deleteTree.mockClear()
     mockLoadParsers.mockReset()
     mockParseMarkdown.mockReset()
     mockLanguageParser.js.parser.parse.mockReset()
@@ -51,6 +55,7 @@ describe("CodeParser", () => {
 
     // Restore default implementations after reset
     mockLanguageParser.js.parser.parse.mockImplementation((content: string) => ({
+      delete: deleteTree,
       rootNode: {
         text: content,
         startPosition: { row: 0 },
@@ -63,6 +68,48 @@ describe("CodeParser", () => {
 
     parser = new CodeParser()
     mockLoadParsers.mockResolvedValue(mockLanguageParser as any)
+  })
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true })
+  })
+
+  test("释放等待在途加载完成且拒绝新解析", async () => {
+    const gate = Promise.withResolvers<any>()
+    const destroyParser = mock(() => undefined)
+    const destroyQuery = mock(() => undefined)
+    mockLoadParsers.mockReturnValue(gate.promise)
+    const running = parser.parseFile("test.js", { content: "const x = 1;" })
+    const stopping = parser.dispose()
+    expect(destroyParser).not.toHaveBeenCalled()
+    await expect(parser.parseFile("new.js", { content: "const x = 1;" })).rejects.toThrow("解析器已释放")
+    gate.resolve({
+      js: {
+        parser: { parse: mockLanguageParser.js.parser.parse, delete: destroyParser },
+        query: { captures: mockLanguageParser.js.query.captures, delete: destroyQuery },
+      },
+    })
+    await running
+    await stopping
+    await parser.dispose()
+    expect(deleteTree).toHaveBeenCalledTimes(1)
+    expect(destroyParser).toHaveBeenCalledTimes(1)
+    expect(destroyQuery).toHaveBeenCalledTimes(1)
+  })
+
+  test("空结果和回退均释放语法树", async () => {
+    await parser.parseFile("test.js", { content: "const x = 1;" })
+    await parser.parseFile("test.js", { content: "const value = 1;".repeat(100) })
+    expect(deleteTree).toHaveBeenCalledTimes(2)
+  })
+
+  test("捕获异常仍释放语法树", async () => {
+    const failure = new Error("测试捕获失败")
+    mockLanguageParser.js.query.captures.mockImplementation(() => {
+      throw failure
+    })
+    await expect(parser.parseFile("test.js", { content: "const x = 1;" })).rejects.toThrow(failure)
+    expect(deleteTree).toHaveBeenCalledTimes(1)
   })
 
   describe("parseFile", () => {
@@ -341,6 +388,7 @@ describe("CodeParser", () => {
       mockLanguageParser.js.query.captures.mockReset()
 
       mockLanguageParser.js.parser.parse.mockImplementation((content: string) => ({
+        delete: deleteTree,
         rootNode: {
           text: content,
           startPosition: { row: 0 },
@@ -946,6 +994,7 @@ This content verifies that processing continues after multiple oversized lines.`
       mockLanguageParser.js.query.captures.mockReset()
 
       mockLanguageParser.js.parser.parse.mockImplementation((content: string) => ({
+        delete: deleteTree,
         rootNode: {
           text: content,
           startPosition: { row: 0 },

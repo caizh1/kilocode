@@ -4,6 +4,7 @@ import {
   dirName,
   buildHighlightSegments,
   atEnd,
+  orderedListEdit,
   insertSpacedText,
   isPromptBlocked,
   isPromptBusy,
@@ -13,6 +14,46 @@ import {
   applySandboxState,
   applySandboxStates,
 } from "../../webview-ui/src/components/chat/prompt-input-utils"
+
+describe("QA 自动续编号", () => {
+  it.each([
+    ["9. 第九项", "\n10. "],
+    ["\t09)  第九项", "\n\t10)  "],
+    ["3、第三项", "\n4、"],
+  ])("沿用编号格式和缩进：%s", (value, next) => {
+    expect(orderedListEdit(value, value.length)).toEqual({ start: value.length, end: value.length, text: next })
+  })
+
+  it("可在正文中间拆分一行，并保留已有的后续编号", () => {
+    const value = "介绍\n2. 左右\n6. 尾项"
+    const cursor = value.indexOf("右")
+    expect(orderedListEdit(value, cursor)).toEqual({ start: cursor, end: cursor, text: "\n3. " })
+  })
+
+  it("空项仅移除编号及其尾部空白", () => {
+    const value = "4、正文\n  5、 \n结束"
+    const cursor = value.indexOf("\n结束")
+    expect(orderedListEdit(value, cursor)).toEqual({ start: value.indexOf("5"), end: cursor, text: "" })
+    expect(orderedListEdit("1.", 2)).toEqual({ start: 0, end: 2, text: "" })
+  })
+
+  it.each([
+    "1.25 米",
+    "2)函数",
+    "版本 1. 内容",
+    "普通文本",
+    "1. ```text",
+    "```text\n1. 代码",
+    "- ~~~text\n  1. 代码",
+    "````\n```\n1. 代码",
+  ])("此行不续号：%s", (value) => expect(orderedListEdit(value, value.length)).toBeUndefined())
+
+  it("光标在编号内时不续号，代码围栏结束后恢复", () => {
+    expect(orderedListEdit("10. 正文", 1)).toBeUndefined()
+    const value = "~~~text\n1. 代码\n~~~~\n1. 正文"
+    expect(orderedListEdit(value, value.length)?.text).toBe("\n2. ")
+  })
+})
 
 describe("applySandboxState", () => {
   const state = (enabled: boolean, revision: number, sessionID = "ses_1", directory = "/repo") => ({

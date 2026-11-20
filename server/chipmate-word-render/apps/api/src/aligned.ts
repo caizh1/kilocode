@@ -1,6 +1,6 @@
 import { diagnosticCapabilities } from "./diagnostics.ts"
+import { verifiedSkillArchive } from "./skill-download.ts"
 import { createHash, randomBytes, randomUUID } from "node:crypto"
-import { createReadStream } from "node:fs"
 import type { FastifyInstance, FastifyReply } from "fastify"
 import type {
   AnalyticsEvent,
@@ -379,7 +379,7 @@ export function registerAligned(app: FastifyInstance, db: MarketDb, opts: Aligne
   app.get("/api/v1/skills", async (req, reply) => {
     const query = req.query as Query
     const limit = clamp(query.limit, 20)
-    const offset = clamp(query.cursor, 0, 0)
+    const offset = cursor(query.cursor)
     const version = await db.version()
     const search = {
       ...(query.q ? { q: query.q } : {}),
@@ -439,7 +439,9 @@ export function registerAligned(app: FastifyInstance, db: MarketDb, opts: Aligne
 
   app.get("/api/v1/skills/:id/releases/:revision", async (req, reply) => {
     const params = req.params as Params
-    const item = await db.release(params.id, positive(params.revision))
+    const revision = positive(params.revision)
+    if (!revision) return problem(reply, 400, "VALIDATION_FAILED", "版本必须是正整数。")
+    const item = await db.release(params.id, revision)
     if (!item) return missing(reply, "Skill release not found.")
     return reply.send(release(item))
   })
@@ -474,7 +476,7 @@ export function registerAligned(app: FastifyInstance, db: MarketDb, opts: Aligne
         return problem(reply, 400, "VALIDATION_FAILED", "A valid Idempotency-Key is required.")
       }
       if (!Buffer.isBuffer(req.body) || req.body.length === 0)
-        return problem(reply, 400, "VALIDATION_FAILED", "A gzip Skill archive is required.")
+        return problem(reply, 400, "VALIDATION_FAILED", "请上传非空的 Skill 压缩包。")
       const run = await db.startPublication({
         id: `publication-${randomUUID()}`,
         ownerId: principal.user.id,
@@ -532,7 +534,12 @@ export function registerAligned(app: FastifyInstance, db: MarketDb, opts: Aligne
   app.get("/api/v1/me/publications", async (req, reply) => {
     try {
       const principal = await identity.principal(req)
-      return reply.send((await db.publications(principal.user.id)).map(publication))
+      const query = req.query as Query
+      const limit = clamp(query.limit, 100)
+      const offset = cursor(query.cursor)
+      const items = await db.publications(principal.user.id, offset, limit + 1)
+      if (items.length > limit) reply.header("x-next-cursor", String(offset + limit))
+      return reply.send(items.slice(0, limit).map(publication))
     } catch (err) {
       return marketError(reply, err)
     }
@@ -771,8 +778,14 @@ export function registerAligned(app: FastifyInstance, db: MarketDb, opts: Aligne
   app.get("/api/v1/skills/:id/releases/:revision/archive", async (req, reply) => {
     if (req.headers.range) return reply.header("accept-ranges", "none").code(416).send()
     const params = req.params as Params
-    const release = await db.release(params.id, positive(params.revision))
+    const revision = positive(params.revision)
+    if (!revision) return problem(reply, 400, "VALIDATION_FAILED", "版本必须是正整数。")
+    const release = await db.release(params.id, revision)
     if (!release) return missing(reply, "Skill release not found.")
+    let stream: Awaited<ReturnType<typeof verifiedSkillArchive>>
+    try { stream = await verifiedSkillArchive(release) } catch {
+      return problem(reply, 503, "ARCHIVE_UNAVAILABLE", "历史归档不可用或完整性校验失败，请联系管理员恢复该版本。")
+    }
     if (req.method === "GET") {
       reply.raw.once("finish", () => {
         void db
@@ -791,7 +804,7 @@ export function registerAligned(app: FastifyInstance, db: MarketDb, opts: Aligne
       .header("cache-control", "no-store")
       .header("accept-ranges", "none")
       .header("x-content-sha256", release.sha256)
-      .send(createReadStream(release.archivePath))
+      .send(stream)
   })
 
   app.get("/api/v1/status", async (req, reply) => {
@@ -1016,11 +1029,11 @@ function marketError(reply: FastifyReply, err: unknown) {
   if (err instanceof IdentityError) return sendIdentityError(reply, err)
   const message = err instanceof Error ? err.message : String(err)
   if (message.includes("OWNERSHIP_REQUIRED"))
-    return problem(reply, 403, "OWNERSHIP_REQUIRED", "The current user does not own this publication.")
+    return problem(reply, 403, "OWNERSHIP_REQUIRED", "当前用户不是该 Skill 或发布记录的作者。")
   if (message.includes("IDEMPOTENCY_CONFLICT"))
-    return problem(reply, 409, "IDEMPOTENCY_CONFLICT", "Idempotency key was already used for different content.")
+    return problem(reply, 409, "IDEMPOTENCY_CONFLICT", "本次请求标识已用于其他内容，请重新选择归档后提交。")
   if (message.includes("STALE_PUBLICATION"))
-    return problem(reply, 409, "STALE_PUBLICATION", "A newer publication already exists.")
+    return problem(reply, 409, "STALE_PUBLICATION", "该发布记录已过期，请刷新后操作当前版本。")
   if (message.includes("CONFLICT")) return problem(reply, 409, "CONFLICT", message.replace(/^CONFLICT:\s*/, ""))
   if (message.includes("VALIDATION_FAILED"))
     return problem(reply, 400, "VALIDATION_FAILED", message.replace(/^VALIDATION_FAILED:\s*/, ""))
@@ -1146,6 +1159,11 @@ function origin(req: Parameters<Identity["write"]>[0]) {
 function positive(value: string | undefined) {
   const number = Number(value)
   return Number.isSafeInteger(number) && number > 0 ? number : undefined
+}
+
+function cursor(value: string | undefined) {
+  const number = Number(value)
+  return Number.isSafeInteger(number) && number >= 0 ? number : 0
 }
 
 function clamp(value: string | undefined, fallback: number, minimum = 1) {

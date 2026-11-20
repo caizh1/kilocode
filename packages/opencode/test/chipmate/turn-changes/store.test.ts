@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { rejects } from "node:assert/strict"
 import * as fs from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"
@@ -33,6 +34,172 @@ async function setup(files: Record<string, string | Buffer>) {
 const source = Array.from({ length: 40 }, (_, index) => `第 ${index + 1} 行\n`).join("")
 
 describe("按轮审阅和安全撤销", () => {
+  test.skipIf(process.platform === "win32")(
+    "相同的非标准权限只存一份，按引用清理，重启后仍以各轮的起始权限撤销",
+    async () => {
+      const t = await setup({ "private.c": "原始内容" })
+      const file = path.join(t.root, "private.c")
+      const dir = path.join(t.store.storage, "permissions")
+      const reopened = () => new TurnStore(t.root, t.store.storage, t.store.gitdir)
+      await fs.chmod(file, 0o644)
+      await t.begin("普通权限")
+      await t.finish("普通权限")
+      const record = (session: string, message: string) =>
+        Bun.file(path.join(t.store.storage, t.store.key(session, message) + ".json")).json()
+      expect((await record("会话", "普通权限")).permissions).toBeUndefined()
+      expect((await record("会话", "普通权限")).permissionBaseline).toBeUndefined()
+
+      await fs.chmod(file, 0o600)
+      const tree = await t.snapshot()
+      for (const session of ["甲", "乙"]) {
+        await t.store.begin(session, "相同基线", tree)
+        await t.store.capture(session, "相同基线", tree, "completed")
+      }
+      const first = await record("甲", "相同基线")
+      expect(first.permissions).toBeUndefined()
+      expect(first.permissionBaseline).toMatch(/^[a-f0-9]{64}$/)
+      expect((await record("乙", "相同基线")).permissionBaseline).toBe(first.permissionBaseline)
+      expect(await fs.readdir(dir)).toHaveLength(1)
+      await reopened().remove("甲")
+      expect(await fs.readdir(dir)).toHaveLength(1)
+
+      // 0600 与 0640 有相同 Git 树，不能仅凭树 ID 复用上一轮的权限。
+      await fs.chmod(file, 0o640)
+      expect(await t.snapshot()).toBe(tree)
+      await t.store.begin("丙", "修改", tree)
+      expect((await record("丙", "修改")).permissionBaseline).not.toBe(first.permissionBaseline)
+      await fs.writeFile(file, "新内容")
+      await fs.chmod(file, 0o664)
+      await reopened().capture("丙", "修改", await t.snapshot(), "completed")
+      const summary = await reopened().get("丙", "修改")
+      const reverted = await reopened().mutate("丙", "修改", {
+        action: "revert",
+        requestID: "撤销",
+        revision: summary!.revision,
+      })
+      expect(await t.read("private.c")).toBe("原始内容")
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o640)
+      await reopened().mutate("丙", "修改", { action: "restore", requestID: "恢复", revision: reverted.revision })
+      expect(await t.read("private.c")).toBe("新内容")
+      expect((await fs.stat(file)).mode & 0o777).toBe(0o664)
+      await reopened().remove("丙")
+      expect(await fs.readdir(dir)).toEqual([first.permissionBaseline + ".json.gz"])
+      await reopened().remove("乙")
+      expect(await fs.readdir(dir)).toHaveLength(0)
+    },
+  )
+
+  test.skipIf(process.platform === "win32")("Git 忽略执行位时仍还原真实权限，特殊路径作为普通键处理", async () => {
+    const t = await setup({ "run.sh": "原始脚本", ["__proto__"]: "私有内容" })
+    const script = path.join(t.root, "run.sh")
+    const special = path.join(t.root, "__proto__")
+    await fs.chmod(script, 0o755)
+    await fs.chmod(special, 0o600)
+    await t.snapshot()
+    await Process.run(["git", "config", "core.filemode", "false"], { cwd: t.root })
+    await fs.chmod(script, 0o644)
+    await t.begin()
+    await t.edit("run.sh", "修改脚本")
+    await fs.chmod(script, 0o755)
+    await fs.rm(special)
+    await t.finish()
+    await t.store.mutate("会话", "第一轮", {
+      action: "revert",
+      requestID: "精确权限",
+      revision: (await t.get()).revision,
+    })
+    expect((await fs.stat(script)).mode & 0o777).toBe(0o644)
+    expect((await fs.stat(special)).mode & 0o777).toBe(0o600)
+  })
+
+  test.skipIf(process.platform === "win32")("旧版内联权限的未收尾记录可以精确撤销和恢复重命名文件", async () => {
+    const t = await setup({ "original.c": source })
+    const original = path.join(t.root, "original.c")
+    const renamed = path.join(t.root, "renamed.c")
+    await fs.chmod(original, 0o600)
+    await t.begin()
+    const file = path.join(t.store.storage, t.store.key("会话", "第一轮") + ".json")
+    const legacy = await Bun.file(file).json()
+    delete legacy.permissionBaseline
+    legacy.permissions = { "original.c": 0o600 }
+    await Files.atomic(file, JSON.stringify(legacy))
+    await fs.rename(original, renamed)
+    await fs.chmod(renamed, 0o640)
+    const reopened = new TurnStore(t.root, t.store.storage, t.store.gitdir)
+    await reopened.capture("会话", "第一轮", await t.snapshot(), "completed")
+    const summary = await t.get()
+    const compact = await Bun.file(file).json()
+    expect(compact.permissions).toBeUndefined()
+    expect(compact.permissionBaseline).toMatch(/^[a-f0-9]{64}$/)
+    const reverted = await reopened.mutate("会话", "第一轮", {
+      action: "revert",
+      requestID: "撤销",
+      revision: summary.revision,
+    })
+    expect(await fs.readFile(original, "utf8")).toBe(source)
+    expect((await fs.stat(original)).mode & 0o777).toBe(0o600)
+    await reopened.mutate("会话", "第一轮", { action: "restore", requestID: "恢复", revision: reverted.revision })
+    expect(await fs.readFile(renamed, "utf8")).toBe(source)
+    expect((await fs.stat(renamed)).mode & 0o777).toBe(0o640)
+  })
+
+  test.skipIf(process.platform === "win32")("旧记录压缩失败仍能读写历史和精确权限", async () => {
+    const t = await setup({ "private.c": "旧内容" })
+    await fs.chmod(path.join(t.root, "private.c"), 0o600)
+    await t.begin()
+    await t.edit("private.c", "修改内容")
+    await t.finish()
+    const file = path.join(t.store.storage, t.store.key("会话", "第一轮") + ".json")
+    const legacy = await Bun.file(file).json()
+    legacy.permissions = { "private.c": 0o600 }
+    delete legacy.permissionBaseline
+    await Files.atomic(file, JSON.stringify(legacy))
+    const dir = path.join(t.store.storage, "permissions")
+    await fs.rm(dir, { recursive: true })
+    // 路径被占用时不能写入新基线，原始记录和操作仍然可用。
+    await fs.writeFile(dir, "占用目录名")
+    const before = await fs.readFile(file)
+    const summary = await t.get()
+    expect(await fs.readFile(file)).toEqual(before)
+    expect(summary.canRevert).toBe(true)
+    const reverted = await t.store.mutate("会话", "第一轮", {
+      action: "revert",
+      requestID: "旧记录撤销",
+      revision: summary.revision,
+    })
+    expect(reverted.canRestore).toBe(true)
+    expect(await t.read("private.c")).toBe("旧内容")
+    expect((await fs.stat(path.join(t.root, "private.c"))).mode & 0o777).toBe(0o600)
+  })
+
+  test.skipIf(process.platform === "win32")("删除会话不循权限目录链接清理外部文件", async () => {
+    const t = await setup({ "sample.txt": "内容" })
+    await t.begin()
+    await t.finish()
+    const outside = path.join(t.root, "external")
+    await fs.mkdir(outside)
+    const file = path.join(outside, "a".repeat(64) + ".json.gz")
+    await fs.writeFile(file, "外部数据")
+    const dir = path.join(t.store.storage, "permissions")
+    await fs.rm(dir, { recursive: true, force: true })
+    await fs.symlink(outside, dir)
+    await t.store.remove("会话")
+    expect(await fs.readFile(file, "utf8")).toBe("外部数据")
+  })
+
+  test.skipIf(process.platform === "win32")("私有权限基线损坏时禁止结算，不用普通权限替代", async () => {
+    const t = await setup({ "private.c": "原始内容" })
+    await fs.chmod(path.join(t.root, "private.c"), 0o600)
+    await t.begin()
+    const dir = path.join(t.store.storage, "permissions")
+    const [name] = await fs.readdir(dir)
+    await fs.writeFile(path.join(dir, name), "损坏的权限基线")
+    await t.edit("private.c", "用户内容")
+    await rejects(t.finish())
+    expect((await t.get()).canRevert).toBe(false)
+    expect(await t.read("private.c")).toBe("用户内容")
+  })
+
   test("没有 Git 或快照的只读记录仍可随会话删除", async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "chipmate-turn-test-"))
     temporary.push(directory)

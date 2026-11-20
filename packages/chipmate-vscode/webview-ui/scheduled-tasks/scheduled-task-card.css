@@ -1,0 +1,130 @@
+[data-component="scheduled-task-card"] {
+  --card-accent: var(--vscode-testing-iconPassed, #69bd86);
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--card-accent) 55%, transparent);
+  border-radius: 8px;
+  background: linear-gradient(
+    140deg,
+    color-mix(in srgb, var(--card-accent) 13%, var(--titanium-deep, var(--background-base))),
+    color-mix(in srgb, var(--card-accent) 7%, var(--titanium-deep, var(--background-base)))
+  );
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--card-accent) 10%, transparent);
+  color: var(--text-base);
+  font: 14px/1.5 var(--font-family-sans);
+  min-width: 0;
+}
+[data-component="scheduled-task-card"][data-state="error"] {
+  --card-accent: var(--vscode-errorForeground, #e1847d);
+}
+[data-component="scheduled-task-card"][data-state="muted"] {
+  --card-accent: var(--text-weak, #99a6b4);
+}
+.schedule-card-heading,
+.schedule-card-title,
+.schedule-card-actions,
+.schedule-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.schedule-card-heading {
+  justify-content: space-between;
+  gap: 10px;
+}
+.schedule-card-title {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+.schedule-card-title > .codicon,
+.schedule-card-title > strong {
+  color: var(--card-accent);
+}
+.schedule-card-title .codicon {
+  font-size: 18px;
+}
+.schedule-card-meta {
+  color: var(--text-weak);
+  font-size: 12px;
+  gap: 6px 16px;
+  margin-top: 6px;
+}
+.schedule-card-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+[data-component="scheduled-task-card"] [data-component="button"] {
+  border: 1px solid var(--border-base);
+  border-radius: 6px;
+}
+[data-component="scheduled-task-card"] p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 7px 0 0;
+  max-height: 160px;
+  overflow: auto;
+}
+.schedule-card-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+@media (max-width: 420px) {
+  .schedule-card-actions {
+    flex-basis: 100%;
+  }
+}
+
+[data-component="scheduled-task-card"] .schedule-card-actions [data-component="button"] {
+  min-height: 26px;
+  padding: 4px 10px;
+  font-size: 12px;
+  background: linear-gradient(
+    160deg,
+    var(--titanium-raised, var(--surface-raised-base)),
+    var(--titanium-glass, var(--surface-raised-base))
+  );
+  border-color: var(--titanium-line-strong, var(--border-base));
+  box-shadow: inset 0 1px 0 var(--titanium-highlight, transparent);
+}
+[data-component="scheduled-task-card"] .schedule-card-actions [data-variant="primary"] {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--titanium-accent, #1f72c6) 74%, #008dff),
+    var(--titanium-accent, #1f72c6)
+  );
+  border-color: color-mix(in srgb, var(--titanium-accent, #1f72c6) 65%, #61bfff);
+  color: white;
+}
+.schedule-card-actions [data-component="button"]:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.schedule-card-actions [data-component="button"]:focus-visible {
+  outline: 2px solid var(--titanium-focus, var(--vscode-focusBorder));
+  outline-offset: 2px;
+}
+
+.schedule-card-prompt {
+  margin-top: 10px;
+  border-top: 1px solid var(--border-base);
+  padding-top: 8px;
+}
+.schedule-card-prompt summary {
+  cursor: pointer;
+  font-size: 12px;
+}
+.schedule-card-prompt summary:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+.schedule-card-prompt pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow: auto;
+  font: inherit;
+  margin: 8px 0 0;
+}

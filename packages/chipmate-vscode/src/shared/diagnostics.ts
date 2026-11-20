@@ -1,3 +1,4 @@
+import type { WebviewTraceBatch } from "./conversation-trace"
 export type DiagnosticMode = "submit" | "export"
 export type DiagnosticPhase =
   | "collecting"
@@ -26,6 +27,7 @@ export interface DiagnosticState {
   canSave?: boolean
 }
 export type DiagnosticRequest =
+  | WebviewTraceBatch
   | { type: "diagnostics.start"; options: DiagnosticOptions }
   | {
       type: "diagnostics.cancel" | "diagnostics.retry" | "diagnostics.save" | "diagnostics.open" | "diagnostics.copy"

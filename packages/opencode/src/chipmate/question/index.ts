@@ -2,7 +2,6 @@ import { Deferred, Effect } from "effect"
 import { InstanceState } from "@/effect/instance-state"
 import * as Log from "@opencode-ai/core/util/log"
 import { SessionID } from "@/session/schema"
-import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue"
 
 /**
  * ChipMate-specific helpers for the shared `@/question` module.
@@ -57,17 +56,5 @@ export namespace ChipMateQuestion {
     Effect.gen(function* () {
       if (!input.pending.delete(input.id)) return
       yield* input.publishRejected()
-    })
-
-  /**
-   * Auto-dismiss when a newer prompt is already queued on this session — a
-   * tool that calls `Question.ask` after the queue event would otherwise block
-   * the run while the user waits for their queued prompt to take over.
-   */
-  export const guardFollowup = <E>(sessionID: SessionID, makeError: () => E) =>
-    Effect.gen(function* () {
-      if (!ChipMateSessionPromptQueue.hasFollowup(sessionID)) return
-      log.info("auto-dismissed — followup queued", { sessionID })
-      return yield* Effect.fail(makeError())
     })
 }

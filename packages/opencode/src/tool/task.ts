@@ -1,3 +1,4 @@
+import { inheritEditorSession } from "@/chipmate/editor-ownership" // chipmate_change
 import * as Tool from "./tool"
 import DESCRIPTION from "./task.txt"
 import { ToolJsonSchema } from "./json-schema"
@@ -213,6 +214,7 @@ export const TaskTool = Tool.define(
         }))
       // chipmate_change end
       // chipmate_change start - rebuild in-memory ancestry and inherit confinement after creation/resume
+      inheritEditorSession(nextSession.id, ctx.sessionID) // chipmate_change
       ChipMateSession.register({ id: nextSession.id, parentID: ctx.sessionID, platform })
       yield* SandboxPolicy.inherit(ctx.sessionID, nextSession.id, fallback).pipe(
         Effect.provideService(Config.Service, config),

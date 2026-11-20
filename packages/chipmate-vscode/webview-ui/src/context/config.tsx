@@ -192,6 +192,7 @@ export const ConfigProvider: ParentComponent = (props) => {
     if (message.type === "chatSettingsLoaded") {
       mergeSettings({
         "chat.shiftTabCyclesVariant": message.settings.shiftTabCyclesVariant,
+        "chat.promptPredictionEnabled": message.settings.promptPredictionEnabled ?? true,
       })
       return true
     }
@@ -301,7 +302,7 @@ export const ConfigProvider: ParentComponent = (props) => {
                 message: language.t("settings.saveBar.protocolMismatch"),
                 details: language.t("settings.saveBar.protocolMismatchDetails"),
               }
-          : { message: message.message, details: message.details },
+            : { message: message.message, details: message.details },
       )
       return
     }

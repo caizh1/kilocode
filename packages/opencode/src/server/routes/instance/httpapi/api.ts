@@ -1,3 +1,4 @@
+import { PrAutopilotApi } from "@/chipmate/server/httpapi/groups/pr-autopilot" // chipmate_change
 import { ScheduledTaskApi } from "@/chipmate/server/httpapi/groups/scheduled-task" // chipmate_change
 import { TurnChangesApi } from "@/chipmate/server/httpapi/groups/turn-changes" // chipmate_change
 import { Schema } from "effect"
@@ -35,6 +36,7 @@ import { CommitMessageApi } from "@/chipmate/server/httpapi/groups/commit-messag
 import { BackgroundProcessApi } from "@/chipmate/server/httpapi/groups/background-process"
 import { ConfigConsoleApi } from "@/chipmate/server/httpapi/groups/config-console"
 import { DesignDocApi } from "@/chipmate/server/httpapi/groups/design-doc"
+import { PromptPredictionApi } from "@/chipmate/server/httpapi/groups/prompt-prediction"
 import { EnhancePromptApi } from "@/chipmate/server/httpapi/groups/enhance-prompt"
 import { IndexingApi } from "@/chipmate/server/httpapi/groups/indexing"
 import { InstanceReloadApi } from "@/chipmate/server/httpapi/groups/instance-reload"
@@ -106,10 +108,12 @@ export const InstanceHttpApi = HttpApi.make("opencode-instance")
   .addHttpApi(BranchNameApi)
   .addHttpApi(TurnChangesApi)
   .addHttpApi(ScheduledTaskApi) // chipmate_change
+  .addHttpApi(PrAutopilotApi) // chipmate_change
   .addHttpApi(CommitMessageApi)
   .addHttpApi(ConfigConsoleApi)
   .addHttpApi(DesignDocApi)
   .addHttpApi(EnhancePromptApi)
+  .addHttpApi(PromptPredictionApi)
   .addHttpApi(IndexingApi)
   .addHttpApi(InstanceReloadApi)
   .addHttpApi(InteractiveTerminalApi)

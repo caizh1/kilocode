@@ -135,3 +135,6 @@ export type {
 } from "./interfaces/file-processor"
 
 export type { ICacheManager } from "./interfaces/cache"
+
+export { workspaceIndexEntries, workspaceIndexLayout } from "./storage-layout"
+export { loadLanceDB } from "./vector-store/lancedb-loader"

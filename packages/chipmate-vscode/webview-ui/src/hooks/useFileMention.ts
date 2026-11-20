@@ -33,6 +33,14 @@ export interface FileMention {
   sessionPicker: Accessor<boolean>
   /** Directory-scoped past chats shown in the session picker. */
   sessionCandidates: Accessor<SessionSearchItem[]>
+  sessionLoading: Accessor<boolean>
+  sessionError: Accessor<string | undefined>
+  sessionHasMore: Accessor<boolean>
+  searchSessions: (query: string) => void
+  includeArchived: Accessor<boolean>
+  setIncludeArchived: (value: boolean) => void
+  loadMoreSessions: () => void
+  retrySessions: () => void
   mentionResults: Accessor<MentionResult[]>
   mentionIndex: Accessor<number>
   showMention: Accessor<boolean>
@@ -89,7 +97,7 @@ export interface FileMention {
    * Seed mentioned past chats (e.g. from a reverted message's session
    * attachments), then prune against `text`.
    */
-  seedSessions: (sessions: SessionSearchItem[], text: string) => void
+  seedSessions: (sessions: SessionSearchItem[], text: string, replace?: boolean) => void
   /** Insert a session picked from the past-chat picker as an @-mention. */
   selectSession: (
     session: SessionSearchItem,
@@ -111,6 +119,14 @@ export function useFileMention(
   const [mentionIndex, setMentionIndex] = createSignal(0)
   const [sessionPicker, setSessionPicker] = createSignal(false)
   const [sessionCandidates, setSessionCandidates] = createSignal<SessionSearchItem[]>([])
+  const [sessionLoading, setSessionLoading] = createSignal(false)
+  const [sessionError, setSessionError] = createSignal<string>()
+  const [nextCursor, setNextCursor] = createSignal<{ updated: number; id: string }>()
+  const [includeArchived, updateIncludeArchived] = createSignal(false)
+  let sessionQuery = ""
+  let sessionTimer: ReturnType<typeof setTimeout> | undefined
+  let pendingSession: { requestId: string; scope: string | undefined; append: boolean } | undefined
+  let retryAppend = false
   let workspaceDir = ""
   // Accumulates every path ever mentioned so syncMentionedPaths can
   // rediscover them after a native undo restores the text.
@@ -141,14 +157,21 @@ export function useFileMention(
 
   const unsubscribe = vscode.onMessage((message) => {
     if (message.type === "sessionSearchResult") {
-      if (message.requestId !== `session-search-${sessionSearchCounter}`) return
-      // Most recently updated first; with a query the List re-ranks by fuzzy score.
-      setSessionCandidates(
-        message.sessions
-          .map((session) => ({ ...session, title: sessionMentionText(session.title) }))
-          .filter((session) => session.title)
-          .sort((a, b) => b.updated - a.updated),
-      )
+      const pending = pendingSession
+      if (!sessionPicker() || pending?.requestId !== message.requestId || pending.scope !== sessionID?.()) return
+      pendingSession = undefined
+      setSessionLoading(false)
+      setSessionError(message.error)
+      if (message.error) return
+      setNextCursor(message.nextCursor)
+      setSessionCandidates((current) => {
+        const items = new Map((pending.append ? current : []).map((session) => [session.id, session]))
+        for (const raw of message.sessions) {
+          const title = sessionMentionText(raw.title)
+          if (title) items.set(raw.id, { ...raw, title })
+        }
+        return [...items.values()]
+      })
       return
     }
     if (message.type !== "fileSearchResult") return
@@ -162,6 +185,7 @@ export function useFileMention(
 
   onCleanup(() => {
     unsubscribe()
+    if (sessionTimer) clearTimeout(sessionTimer)
     if (fileSearchTimer) clearTimeout(fileSearchTimer)
     if (pendingArrowSnap) clearTimeout(pendingArrowSnap.timer)
   })
@@ -183,10 +207,12 @@ export function useFileMention(
   const closeMention = () => {
     setMentionQuery(null)
     setMentionResults([])
-    setSessionPicker(false)
+    closeSessionPicker()
   }
 
   const closeSessionPicker = () => {
+    if (sessionTimer) clearTimeout(sessionTimer)
+    pendingSession = undefined
     setSessionPicker(false)
   }
 
@@ -195,19 +221,49 @@ export function useFileMention(
     setMentionedSessions(() => _syncMentionedSessions(knownSessions, text))
   }
 
-  // The past-chat picker searches a directory-scoped session list client-side
-  // (fuzzysort via the chipmate-ui List component, same as the Agent Manager
-  // session search). Candidates are refetched each time the picker opens.
-  const openSessionPicker = () => {
-    setSessionPicker(true)
-    sessionSearchCounter++
-    const id = sessionID?.()
+  const requestSessions = (append = false) => {
+    if (!sessionPicker()) return
+    const scope = sessionID?.()
+    const requestId = `session-search-${++sessionSearchCounter}`
+    retryAppend = append
+    pendingSession = { requestId, scope, append }
+    setSessionLoading(true)
+    setSessionError(undefined)
     vscode.postMessage({
       type: "requestSessionSearch",
-      requestId: `session-search-${sessionSearchCounter}`,
-      ...(id ? { sessionID: id } : {}),
+      requestId,
+      sessionID: scope,
+      query: sessionQuery,
+      cursor: append ? nextCursor() : undefined,
+      includeArchived: includeArchived(),
     })
   }
+
+  const searchSessions = (query: string, debounce = true) => {
+    if (sessionTimer) clearTimeout(sessionTimer)
+    sessionQuery = query
+    pendingSession = undefined
+    setSessionCandidates([])
+    setNextCursor(undefined)
+    setSessionError(undefined)
+    setSessionLoading(true)
+    if (debounce) sessionTimer = setTimeout(() => requestSessions(), FILE_SEARCH_DEBOUNCE_MS)
+    else requestSessions()
+  }
+
+  const openSessionPicker = () => {
+    setSessionPicker(true)
+    updateIncludeArchived(false)
+    searchSessions("", false)
+  }
+
+  let activeScope = sessionID?.()
+  createEffect(() => {
+    const scope = sessionID?.()
+    if (scope === activeScope) return
+    activeScope = scope
+    closeMention()
+  })
 
   const selectMention = (
     result: MentionResult,
@@ -543,10 +599,11 @@ export function useFileMention(
     syncMentionedPaths(text)
   }
 
-  const seedSessions = (sessions: SessionSearchItem[], text: string) => {
+  const seedSessions = (sessions: SessionSearchItem[], text: string, replace = false) => {
+    if (replace) knownSessions.clear()
     for (const session of sessions) {
-      const token = sessionMentionText(session.title)
-      if (token) knownSessions.set(token, { ...session, title: token })
+      const token = session.token ?? sessionMentionText(session.title)
+      if (token) knownSessions.set(token, session)
     }
     syncMentionedPaths(text)
   }
@@ -556,6 +613,19 @@ export function useFileMention(
     mentionedSessions,
     sessionPicker,
     sessionCandidates,
+    sessionLoading,
+    sessionError,
+    sessionHasMore: () => Boolean(nextCursor()),
+    searchSessions,
+    includeArchived,
+    setIncludeArchived: (value) => {
+      updateIncludeArchived(value)
+      searchSessions(sessionQuery, false)
+    },
+    loadMoreSessions: () => {
+      if (!sessionLoading() && nextCursor()) requestSessions(true)
+    },
+    retrySessions: () => requestSessions(retryAppend),
     mentionResults,
     mentionIndex,
     showMention,

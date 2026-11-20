@@ -4,10 +4,29 @@ import { errorChain, type ErrorDetail } from "./errors"
 const sensitive =
   /(?:api.?key|authorization|cookie|password|passwd|secret|access.?token|refresh.?token|credential|headers?|prompt|completion|reasoning|content|body|input|output|command|arguments|env|config)$/i
 const allowed =
-  /^(?:code|status|statusCode|state|phase|stage|reason|finishReason|type|name|message|error|err|cause|stack|service|source|event|time|timestamp|level|runId|requestId|operationId|gatewayRequestId|parentSessionID|rootSessionID|sessionID|sessionId|messageID|modelID|providerID|model|provider|duration|elapsed|attempt|retry|count|total|size|bytes|version|platform|arch|pid|signal|exitCode|expected|enabled|available|dimension|dimensions|expectedDimension|actualDimension|tokens|inputTokens|outputTokens|cachedTokens|errorCount|staleCount|skippedCount|indexedFiles|totalFiles|runID|startedAt|completedAt|category|location|file|directory|workspace|workspaceId|profileId|remoteName|connectionState|cliHash|cliArch|windowId|truncated|dropped|textLength|reasoningLength|boundaryEligible|fallbackUsed|workerBudgetTokenLimit|budget|limit|used|result|ok|data|details|diagnostics|issueSummary|pipelines|recentErrors|notices|codeGraph|rag|documents|summary|checkedAt|httpStatus|errno|syscall|address|port|configuredDimension|dimensionMode|vectorStore|embeddingModel|hasProxy|strictSSL|extraCaConfigured|extensionVersion|vscodeVersion|packageTarget|hostname|tool|toolName|running|partial|sourceCount|records|from|to|nameHash|samples|diagnosticRunId|processedFiles|percent|lastFullScanAt|validFileCount|detail|created|completed|input|output|reasoning|cache|read|write)$/i
+  /^(?:code|status|statusCode|state|phase|stage|reason|finishReason|type|name|message|error|err|cause|stack|service|source|event|time|timestamp|level|runId|requestId|operationId|gatewayRequestId|parentSessionID|rootSessionID|sessionID|sessionId|messageID|modelID|providerID|model|provider|duration|remainingMs|elapsed|attempt|retry|count|total|size|bytes|version|platform|arch|pid|signal|exitCode|expected|enabled|available|dimension|dimensions|expectedDimension|actualDimension|tokens|inputTokens|outputTokens|cachedTokens|errorCount|staleCount|skippedCount|indexedFiles|totalFiles|runID|startedAt|completedAt|category|location|file|directory|workspace|workspaceId|profileId|remoteName|connectionState|cliHash|cliArch|windowId|truncated|dropped|textLength|reasoningLength|boundaryEligible|fallbackUsed|workerBudgetTokenLimit|budget|limit|used|result|ok|data|details|diagnostics|issueSummary|pipelines|recentErrors|notices|codeGraph|rag|documents|summary|checkedAt|httpStatus|errno|syscall|address|port|configuredDimension|dimensionMode|vectorStore|embeddingModel|hasProxy|strictSSL|extraCaConfigured|extensionVersion|vscodeVersion|packageTarget|hostname|tool|toolName|running|partial|sourceCount|records|from|to|nameHash|samples|diagnosticRunId|processedFiles|percent|lastFullScanAt|validFileCount|detail|created|completed|input|output|reasoning|cache|read|write|sequence|clientSeq|revision|parentID|targetSessionID|role|recordedAt|webviewRunId|stage|conversation)$/i
 
 export function anonymous(value: string, salt = "chipmate-diagnostics") {
   return createHash("sha256").update(salt).update("\0").update(value).digest("hex").slice(0, 16)
+}
+
+const conversationFields = new Set([
+  "resultMessageID", "partID", "surfaceId", "draftKind", "observesWrite", "streamEvidence", "visibility", "hasText", "timeZone",
+  "trigger",
+])
+const timeZones = new Map<string, string | undefined>()
+
+function canonicalTimeZone(value: unknown) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_+\-/]{1,80}$/.test(value)) return
+  if (!timeZones.has(value)) {
+    try {
+      timeZones.set(value, new Intl.DateTimeFormat("en", { timeZone: value }).resolvedOptions().timeZone)
+    } catch {
+      timeZones.set(value, undefined)
+    }
+    if (timeZones.size > 64) timeZones.delete(timeZones.keys().next().value!)
+  }
+  return timeZones.get(value)
 }
 
 export function redactText(value: string, salt = "chipmate-diagnostics", limit = 8192): string {
@@ -46,7 +65,12 @@ export function sanitize(value: unknown, salt = "chipmate-diagnostics", depth = 
   if (typeof value !== "object" || !value) return undefined
   const result: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(value)) {
-    if (sensitive.test(key) || !allowed.test(key)) continue
+    if (sensitive.test(key) || (!allowed.test(key) && !conversationFields.has(key))) continue
+    if (key === "timeZone") {
+      const timeZone = canonicalTimeZone(item)
+      if (timeZone) result[key] = timeZone
+      continue
+    }
     if (/^(file|directory|workspace|hostname|address)$/i.test(key) && typeof item === "string") {
       result[key] = item.startsWith("[标识:")
         ? item

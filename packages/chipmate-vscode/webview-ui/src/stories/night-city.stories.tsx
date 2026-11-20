@@ -91,7 +91,10 @@ export const Chat: StoryObj = {
       currentVariant: variant,
       selectVariant: setVariant,
       currentSessionID: active,
-      selectSession: setActive,
+      historyWindowed: () => false,
+    loadRecentMessages: () => {},
+    releaseSessionCache: () => {},
+    selectSession: setActive,
       clearCurrentSession: () => setActive(undefined),
       agents: () => [
         { name: "code", description: "编写代码", mode: "primary" as const },

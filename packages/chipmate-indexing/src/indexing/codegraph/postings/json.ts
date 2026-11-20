@@ -1,10 +1,12 @@
-import { createReadStream, createWriteStream, existsSync, readFileSync } from "node:fs"
+import { createWriteStream, existsSync } from "node:fs"
 import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import { once } from "node:events"
 import path from "node:path"
-import { createInterface } from "node:readline"
+import { postingLines } from "./lines"
 import { encodeBoundedJson } from "../bounded-json"
+import { writeManifest } from "../manifest-writer"
+import { ManifestCache } from "../manifest-cache"
 import { cleanupRoot, emptyCleanupStats, list, rel as relpath, removeSafe } from "../../cleanup"
 import {
   CODE_GRAPH_PARSER_VERSION,
@@ -34,13 +36,15 @@ import type {
 import { copy, dict, own } from "../dict"
 import { buildPostingsDocument } from "./builder"
 import { tokenizeQuery } from "./tokenizer"
+import { graphIndexEntry } from "../../storage-layout"
 import { normalizeWorkspace, workspaceKey } from "../../workspace-key"
 
 const k1 = 1.2
 const b = 0.75
 const bucketCount = 64
 const rangeChunk = 512
-const cacheLimit = 64 * 1024 * 1024
+// 与图谱正文分别限制为 8 MiB，避免两个重型 worker 各保留整批已写入的正文。
+const cacheLimit = 8 * 1024 * 1024
 const log = Log.create({ service: "codepostings-storage" })
 type ScanState = "never" | "interrupted" | "complete" | "needs-rebuild"
 
@@ -54,6 +58,7 @@ type DocHeader = Omit<CodePostingsDocument, "terms">
 export class CodePostingsJsonStorage implements ICodePostingsStorage {
   private readonly workspace: string
   private readonly key: string
+  private readonly manifests = new ManifestCache<CodePostingsManifest>()
   private manifest?: CodePostingsManifest
   private stage?: CodePostingsManifest
   private old?: CodePostingsManifest
@@ -68,6 +73,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
   private invalid = false
   private rebuilding = false
   private queue: Promise<void> = Promise.resolve()
+  private unchanged = false
   private checkpointFiles = 0
   private checkpointAt = 0
   private migrated = false
@@ -77,6 +83,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
     private readonly opts: {
       workspacePath: string
       cacheDirectory: string
+      compact?: boolean
       clock?: () => Date
     },
   ) {
@@ -117,17 +124,19 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
         updatedAt,
       }
       record.docParts = [await this.writeDoc(record.docFile, doc)]
+      this.unchanged = false
       manifest.records[rel] = record
       this.remember(record, doc)
       this.markSeen(rel)
-      this.refresh(manifest, updatedAt)
+      manifest.documentCount += existing?.status === "ok" ? 0 : 1
+      manifest.updatedAt = updatedAt
       if (this.rebuilding) await this.checkpoint(manifest)
       else await this.commitActive(manifest, doc)
     })
   }
 
   public async removeFilePostings(filePath: string): Promise<void> {
-    await this.markFilePostingsStatus(filePath, "stale")
+    await this.mark(filePath, "stale", {}, true)
   }
 
   public async markFilePostingsStatus(
@@ -135,12 +144,23 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
     status: Exclude<CodePostingsFileRecordStatus, "ok">,
     input: CodePostingsStatusInput = {},
   ): Promise<void> {
+    await this.mark(filePath, status, input)
+  }
+
+  private async mark(
+    filePath: string,
+    status: Exclude<CodePostingsFileRecordStatus, "ok">,
+    input: CodePostingsStatusInput,
+    removal = false,
+  ): Promise<void> {
     await this.enqueue(async () => {
       if (!this.canWrite()) return
       const rel = this.relative(filePath)
       const manifest = this.active()
       const existing = own(manifest.records, rel)
       const updatedAt = this.now()
+      // 迟到或重复删除不应重新生成倒排派生数据。
+      if (status === "stale" && (existing?.status === "stale" || (removal && !existing))) return
       const record: CodePostingsFileRecord = {
         filePath: rel,
         docFile: existing?.docFile ?? this.docName(rel, manifest.dataGeneration),
@@ -150,10 +170,12 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
       const hash = input.fileHash ?? existing?.fileHash
       if (hash) record.fileHash = hash
       if (input.error) record.error = input.error.slice(0, 500)
+      this.unchanged = false
       manifest.records[rel] = record
       this.forget(existing)
       if (status !== "stale") this.markSeen(rel)
-      this.refresh(manifest, updatedAt)
+      if (existing?.status === "ok") manifest.documentCount--
+      manifest.updatedAt = updatedAt
       if (this.rebuilding) await this.checkpoint(manifest)
       else await this.commitActive(manifest)
     })
@@ -264,6 +286,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
     await this.enqueue(async () => {
       this.migrated = true
       await rm(this.root, { recursive: true, force: true })
+      this.manifests.clear()
       this.manifest = this.empty()
       this.stage = undefined
       this.old = undefined
@@ -293,6 +316,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
       })
       if (decision.action === "reuse") return decision
       await rm(this.root, { recursive: true, force: true })
+      this.manifests.clear()
       this.manifest = this.empty()
       this.stage = undefined
       this.old = undefined
@@ -366,8 +390,9 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
       this.scan = undefined
       await this.migrateLegacy()
       const current = this.load()
-      this.stage =
-        this.loadStage() ?? (this.needsRebuild() ? this.empty(globalThis.crypto.randomUUID()) : this.scanBase(current))
+      const staged = this.loadStage()
+      this.unchanged = !staged && !!current.lastFullScanAt && !this.needsRebuild()
+      this.stage = staged ?? (this.needsRebuild() ? this.empty(globalThis.crypto.randomUUID()) : this.scanBase(current))
       this.stage.dataGeneration ??= globalThis.crypto.randomUUID()
       this.seen = new Set()
       this.checkpointFiles = 0
@@ -392,8 +417,11 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
       this.pruneUnseen(manifest)
       manifest.lastFullScanAt = now
       this.refresh(manifest, now)
-      await this.commit(manifest, this.stageManifestPath)
+      if (this.unchanged) await this.atomicJson(this.stageManifestPath, manifest)
+      else await this.commit(manifest, this.stageManifestPath)
       await rename(this.stageManifestPath, this.manifestPath)
+      this.manifests.forget(this.stageManifestPath)
+      this.manifests.written(this.manifestPath, manifest)
       this.manifest = manifest
       this.stage = undefined
       this.seen = undefined
@@ -461,7 +489,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
   private async readDoc(record: CodePostingsFileRecord): Promise<CodePostingsDocument | undefined> {
     const part = record.docParts?.[0]
     if (!part) return undefined
-    const lines = createInterface({ input: createReadStream(path.join(this.root, part.path)), crlfDelay: Infinity })
+    const lines = postingLines(path.join(this.root, part.path))
     let header: DocHeader | undefined
     const terms = dict<CodePostingsTermDocument>()
     for await (const line of lines) {
@@ -500,7 +528,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
     const merged = new Map<string, CodePostingsTermDocument>()
     for (const part of manifest.termParts ?? []) {
       if (!keys.has(part.key)) continue
-      const lines = createInterface({ input: createReadStream(path.join(this.root, part.path)), crlfDelay: Infinity })
+      const lines = postingLines(path.join(this.root, part.path))
       for await (const line of lines) {
         if (!line) continue
         const value = JSON.parse(line) as TermLine
@@ -538,7 +566,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
   private async checkpoint(manifest: CodePostingsManifest): Promise<void> {
     this.checkpointFiles += 1
     const now = Date.now()
-    if (this.checkpointFiles < 64 && now - this.checkpointAt < 2_000) return
+    if (this.checkpointFiles < Math.max(64, manifest.documentCount / 20) && now - this.checkpointAt < 2_000) return
     manifest.docParts = Object.values(manifest.records).flatMap((record) => record.docParts ?? [])
     await this.writeStageManifest()
     this.checkpointFiles = 0
@@ -584,11 +612,11 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
       if (record.status !== "ok") continue
       const doc = await this.doc(record)
       if (!doc) {
+        this.unchanged = false
         delete manifest.records[rel]
         continue
       }
-      record.fileHash = doc.fileHash
-      record.documentLength = doc.documentLength
+      manifest.records[rel] = { ...record, fileHash: doc.fileHash, documentLength: doc.documentLength }
       for (const [term, item] of Object.entries(doc.terms)) {
         for (const chunk of chunks(item.ranges)) {
           const value: TermLine = { term, document: { ...item, ranges: chunk } }
@@ -630,7 +658,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
   }
 
   private get root() {
-    return path.join(this.opts.cacheDirectory, CODE_POSTINGS_STORAGE_DIR, this.key, CODE_POSTINGS_STORAGE_VERSION_DIR)
+    return path.join(this.opts.cacheDirectory, graphIndexEntry(CODE_POSTINGS_STORAGE_DIR, this.key, this.opts.compact), CODE_POSTINGS_STORAGE_VERSION_DIR)
   }
 
   private get legacyRoot() {
@@ -673,6 +701,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
     for (const rel of Object.keys(manifest.records)) {
       if (this.seen.has(rel)) continue
       this.forget(manifest.records[rel])
+      this.unchanged = false
       delete manifest.records[rel]
     }
   }
@@ -760,13 +789,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
   }
 
   private readManifestFile(file: string): CodePostingsManifest | undefined {
-    if (!existsSync(file)) return undefined
-    try {
-      return JSON.parse(readFileSync(file, "utf-8")) as CodePostingsManifest
-    } catch (err) {
-      void err
-      return undefined
-    }
+    return this.manifests.read(file)
   }
 
   private compatibility(manifest: CodePostingsManifest | undefined, root = this.root): IndexingCompatibilityDecision {
@@ -842,9 +865,10 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
       diagnostics: [...(manifest.diagnostics ?? [])],
       ...(manifest.dataGeneration ? { dataGeneration: manifest.dataGeneration } : {}),
       ...(manifest.lastFullScanAt ? { lastFullScanAt: manifest.lastFullScanAt } : {}),
-      records: copy(structuredClone(manifest.records ?? {})),
-      docParts: structuredClone(manifest.docParts ?? []),
-      termParts: structuredClone(manifest.termParts ?? []),
+      // 单条记录按替换写入，扫描仅复制目录，避免复制全部历史记录。
+      records: copy(manifest.records ?? {}),
+      docParts: manifest.docParts ?? [],
+      termParts: manifest.termParts ?? [],
     }
   }
 
@@ -912,7 +936,7 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
     const key = record.docParts?.map((part) => part.path).join("\0")
     if (!key) return
     const bytes = record.docParts?.reduce((sum, part) => sum + part.estimatedBytes, 0) ?? 0
-    if (bytes > cacheLimit) return
+    if (!Number.isFinite(bytes) || bytes <= 0 || bytes > cacheLimit) return
     const old = this.cache.get(key)
     if (old) this.cacheBytes -= old.bytes
     this.cache.delete(key)
@@ -944,6 +968,12 @@ export class CodePostingsJsonStorage implements ICodePostingsStorage {
   }
 
   private async atomicJson(file: string, value: unknown): Promise<void> {
+    if (file === this.manifestPath || file === this.stageManifestPath) {
+      this.manifests.forget(file)
+      await writeManifest(file, value as Record<string, unknown>)
+      this.manifests.written(file, value as CodePostingsManifest)
+      return
+    }
     await mkdir(path.dirname(file), { recursive: true })
     const tmp = `${file}.${globalThis.crypto.randomUUID()}.tmp`
     await writeFile(tmp, encodeBoundedJson(value, { label: "code postings JSON" }))

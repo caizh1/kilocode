@@ -27,6 +27,7 @@ type Run = {
   messageID: MessageID
   pending: Set<Promise<unknown>>
   closing: boolean
+  outcome?: "completed" | "interrupted" | "error"
   wrote?: boolean
   deleted?: boolean
 }
@@ -53,7 +54,10 @@ const locked = <A, E, R>(work: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const { store } = yield* context
     const flock = yield* EffectFlock.Service
-    return yield* flock.withLock(work, `turn-changes:${store.root}`).pipe(Effect.orDie)
+    // 事务本体可保持不可中断，但等待另一任务的锁必须响应停止，且不能迟到后重新进入事务。
+    return yield* Effect.scoped(
+      flock.acquire(`turn-changes:${store.root}`).pipe(Effect.interruptible, Effect.andThen(work), Effect.orDie),
+    )
   })
 const emit = (run: Pick<Run, "sessionID" | "messageID">) =>
   EffectBridge.fromPromise(() =>
@@ -218,6 +222,7 @@ export const finish = (sessionID: SessionID, outcome: "completed" | "interrupted
       return
     }
     run.closing = true
+    run.outcome ??= outcome
     yield* locked(
       Effect.gen(function* () {
         const { store } = yield* context
@@ -236,7 +241,7 @@ export const finish = (sessionID: SessionID, outcome: "completed" | "interrupted
           yield* Effect.promise(() =>
             store.phase(sessionID, run.messageID, "unavailable", "Agent 终端或后台进程仍在运行，无法确认写入已停止"),
           )
-        yield* Effect.promise(() => store.capture(sessionID, run.messageID, after, outcome, run.wrote === true))
+        yield* Effect.promise(() => store.capture(sessionID, run.messageID, after, run.outcome, run.wrote === true))
         if (run.deleted) yield* Effect.promise(() => store.remove(sessionID))
         yield* emit(run)
       }),
@@ -248,6 +253,11 @@ export const finish = (sessionID: SessionID, outcome: "completed" | "interrupted
         yield* Effect.logError("本轮修改收尾失败，保留执行记录并禁止撤销", { cause: Cause.pretty(cause) })
         const run = runs.get(sessionID)
         if (!run) return
+        // 状态写入失败也不能让尚未结束的工具越过队列边界。
+        while (run.pending.size) yield* Effect.promise(() => Promise.allSettled([...run.pending]))
+        // 同一把锁已用尽等待预算；不要在错误收尾中再等待五分钟。保留记录，后续请求可以重新收尾。
+        const error = Cause.squash(cause)
+        if (error instanceof EffectFlock.LockTimeoutError && error.key === `turn-changes:${run.root}`) return
         yield* locked(
           Effect.gen(function* () {
             const { store } = yield* context

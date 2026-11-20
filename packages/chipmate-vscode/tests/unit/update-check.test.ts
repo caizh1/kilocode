@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, mock } from "bun:test"
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test"
+import { Flock } from "@opencode-ai/core/util/flock"
 import * as vscode from "vscode"
 import * as fs from "node:fs/promises"
 import * as os from "node:os"
@@ -57,6 +58,137 @@ afterEach(async () => {
 })
 
 describe("UpdateCheckService", () => {
+  it("更新后按实际运行版本回收历史包，关闭自动检查也生效", async () => {
+    const old = await setup({ info: [INSTALL_AND_RELOAD] })
+    const dir = path.dirname(old.final("0.0.17"))
+    await fs.mkdir(dir)
+    const obsolete = ["0.0.9", "0.0.16", "0.0.17-rc.2", "0.0.16_build.1"].map(old.final)
+    const keep = [
+      old.final("0.0.18"),
+      old.final("0.0.17_build.2"),
+      path.join(dir, "another.extension-0.0.9.vsix"),
+      path.join(dir, "notes.txt"),
+    ]
+    const body = await vsix()
+    old.fetch.mockResolvedValueOnce(json(manifest({ sha256: sha(body), sizeBytes: body.length })))
+    old.fetch.mockResolvedValueOnce(new Response(body))
+    await old.service.checkAuto()
+    expect(old.commands).toContain("workbench.action.reloadWindow")
+    expect(await exists(old.final("0.0.17"))).toBe(true)
+    old.service.dispose()
+    await Promise.all([...obsolete, ...keep].map((file) => fs.writeFile(file, "历史缓存样本")))
+
+    const current = await setup({ root: old.root, version: "0.0.17", config: { enabled: false } })
+    await current.service.checkOnStartup()
+    await current.service.checkOnStartup()
+    expect(await fs.readdir(dir).then((files) => files.sort())).toEqual(keep.map((file) => path.basename(file)).sort())
+    expect(current.fetch).not.toHaveBeenCalled()
+  })
+
+  it("连续推迟升级时只在新包通过校验后回收旧候选，并保留待重载的包", async () => {
+    const env = await setup({ info: [INSTALL_AND_RELOAD] })
+    const offer = async (version: string, valid = true) => {
+      const body = await vsix({ version })
+      env.fetch.mockResolvedValueOnce(json(manifest({ version, sha256: valid ? sha(body) : "0".repeat(64), sizeBytes: body.length })))
+      env.fetch.mockResolvedValueOnce(new Response(body))
+      await env.state.update(LAST_AUTO_KEY, 0)
+      await env.service.checkAuto()
+    }
+    await offer("0.0.17")
+    await offer("0.0.18")
+    await offer("0.0.19", false)
+    expect(await exists(env.final("0.0.18"))).toBe(true)
+    expect(await exists(env.final("0.0.19"))).toBe(false)
+    await offer("0.0.19")
+    expect(await exists(env.final("0.0.17"))).toBe(true)
+    expect(await exists(env.final("0.0.18"))).toBe(false)
+    expect(await exists(env.final("0.0.19"))).toBe(true)
+  })
+
+  it("新版启动清理会等待其他窗口的原生安装读完 VSIX", async () => {
+    const old = await setup({ info: [INSTALL_AND_RELOAD] })
+    const body = await vsix()
+    old.fetch.mockResolvedValueOnce(json(manifest({ sha256: sha(body), sizeBytes: body.length })))
+    old.fetch.mockResolvedValueOnce(new Response(body))
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<void>()
+    old.install.mockImplementation(async (file) => {
+      started.resolve()
+      await finish.promise
+      expect(await fs.readFile(file)).toEqual(body)
+    })
+    const installing = old.service.checkAuto()
+    await started.promise
+    const current = await setup({ root: old.root, version: "0.0.17", config: { enabled: false } })
+    const waited = Promise.withResolvers<void>()
+    const original = Flock.withLock
+    const lock = spyOn(Flock, "withLock").mockImplementation((key, task, options) =>
+      original(key, task, { ...options, onWait: () => waited.resolve() }),
+    )
+    const cleaning = current.service.checkOnStartup()
+    try {
+      expect(await Promise.race([waited.promise.then(() => "等待"), cleaning.then(() => "已结束")])).toBe("等待")
+      expect(await exists(old.final("0.0.17"))).toBe(true)
+    } finally {
+      finish.resolve()
+      await Promise.all([installing, cleaning])
+      lock.mockRestore()
+    }
+    expect(await exists(old.final("0.0.17"))).toBe(false)
+    expect(current.commands).toContain("workbench.action.reloadWindow")
+  })
+
+  it.skipIf(process.platform === "win32")("缓存目录是符号链接时不清理目标目录", async () => {
+    const env = await setup({ config: { enabled: false } })
+    const outside = path.join(env.root, "personal")
+    await fs.mkdir(outside)
+    const file = path.join(outside, path.basename(env.final("0.0.16")))
+    await fs.writeFile(file, "用户文件")
+    await fs.symlink(outside, path.dirname(env.final("0.0.16")))
+    await env.service.checkOnStartup()
+    expect(await fs.readFile(file, "utf8")).toBe("用户文件")
+  })
+
+  it("等待其他窗口释放缓存时取消更新，不下载、不安装", async () => {
+    const env = await setup()
+    env.fetch.mockResolvedValueOnce(json(manifest()))
+    const candidate = await env.service.probeManual()
+    if (candidate.status !== "available") throw new Error("未取得测试更新")
+    const lease = await Flock.acquire("chipmate-update-cache", { dir: path.join(env.root, "state", "locks") })
+    try {
+      const result = env.service.installManual(candidate.candidateId)
+      env.service.cancelDownload()
+      expect(await result).toMatchObject({ status: "error", code: "download" })
+    } finally {
+      await lease.release()
+    }
+    expect(env.fetch).toHaveBeenCalledTimes(1)
+    expect(env.install).not.toHaveBeenCalled()
+  })
+
+  it("只清理已退出进程的过期下载，跳过链接、目录和未知文件", async () => {
+    const env = await setup({ config: { checkOnStartup: false }, now: () => Date.now() })
+    const dir = path.dirname(env.final("0.0.16"))
+    await fs.mkdir(dir)
+    const past = Date.now() - 2 * 86400_000
+    const expired = env.final("0.0.18") + `.2147483647.${past}.tmp`
+    const live = env.final("0.0.18") + `.${process.pid}.${past}.tmp`
+    const recent = env.final("0.0.18") + `.2147483647.${Date.now()}.tmp`
+    const unknown = env.final("0.0.15") + ".tmp"
+    await Promise.all([expired, live, recent, unknown].map((file) => fs.writeFile(file, "下载片段")))
+    await Promise.all([expired, live].map((file) => fs.utimes(file, past / 1000, past / 1000)))
+    const outside = path.join(env.root, "personal.vsix")
+    await fs.writeFile(outside, "用户文件")
+    const link = env.final("0.0.14")
+    const folder = env.final("0.0.13")
+    await fs.mkdir(folder)
+    if (process.platform !== "win32") await fs.symlink(outside, link)
+    await env.service.checkOnStartup()
+    expect(await exists(expired)).toBe(false)
+    for (const file of [outside, folder, live, recent, unknown]) expect(await exists(file)).toBe(true)
+    if (process.platform !== "win32") expect((await fs.lstat(link)).isSymbolicLink()).toBe(true)
+  })
+
   it("does not throw from startup checks when the service is unreachable", async () => {
     const env = await setup()
     env.fetch.mockImplementation(async () => {
@@ -722,6 +854,8 @@ describe("update-check version comparison", () => {
 
 async function setup(
   opts: {
+    root?: string
+    version?: string
     config?: Config
     info?: unknown[]
     warning?: unknown[]
@@ -731,8 +865,8 @@ async function setup(
     now?: () => number
   } = {},
 ) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "chipmate-update-check-"))
-  roots.push(root)
+  const root = opts.root ?? await fs.mkdtemp(path.join(os.tmpdir(), "chipmate-update-check-"))
+  if (!opts.root) roots.push(root)
   const state = memento(opts.receiptError)
   const warnings: string[] = []
   const info: Array<{ message: string; items: unknown[] }> = []
@@ -749,7 +883,7 @@ async function setup(
       packageJSON: {
         publisher: "chipmate",
         name: "chipmate",
-        version: "0.0.16",
+        version: opts.version ?? "0.0.16",
         chipmatePackageTarget: opts.target ?? TARGET,
       },
     },

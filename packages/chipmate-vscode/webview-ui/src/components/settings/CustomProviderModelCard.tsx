@@ -11,7 +11,7 @@ export type Translator = ReturnType<typeof useLanguage>["t"]
 export type EnableThinkingValue = undefined | boolean
 export type ThinkingTypeValue = undefined | "enabled" | "disabled" | "adaptive"
 export type SplitReasoningValue = undefined | boolean
-export type ReasoningEffortValue = undefined | "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
+export type ReasoningEffortValue = undefined | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
 export type OutputEffortValue = undefined | "low" | "medium" | "high" | "xhigh" | "max"
 export type ChatTemplateArgsValue = undefined | boolean
 export type Modality = "text" | "audio" | "image" | "video" | "pdf"
@@ -75,6 +75,7 @@ const REASONING_EFFORT_OPTIONS: SelectOption<ReasoningEffortValue>[] = [
   { value: "medium", labelKey: "provider.custom.models.variants.reasoningEffort.medium" },
   { value: "high", labelKey: "provider.custom.models.variants.reasoningEffort.high" },
   { value: "xhigh", labelKey: "provider.custom.models.variants.reasoningEffort.xhigh" },
+  { value: "max", labelKey: "provider.custom.models.variants.reasoningEffort.max" },
 ]
 
 const OUTPUT_EFFORT_OPTIONS: SelectOption<OutputEffortValue>[] = [

@@ -1,3 +1,4 @@
+import { enterpriseFetch } from "../services/enterprise-login"
 /**
  * Fetch available models from an OpenAI-compatible /models endpoint.
  * Runs in the extension host — no CLI backend dependency.
@@ -65,7 +66,7 @@ export async function fetchOpenAIModels(opts: Options): Promise<ModelEntry[]> {
 
   report("开始")
   try {
-    const response = await fetch(url, {
+    const response = await enterpriseFetch(url, {
       method: "GET",
       headers,
       signal: AbortSignal.timeout(budget),

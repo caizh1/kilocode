@@ -212,9 +212,10 @@ function active(messages: Message[], status: SessionStatusInfo, parts?: (msg: Me
     const resumable = msg.finish === "tool-calls" || msg.finish === "unknown"
     const running = latest && status.type !== "idle" && resumable
     latest = false
-    if (typeof msg.time?.completed === "number" && !running) continue
-    if (msg.error) continue
-    if (msg.finish && !resumable) continue
+    // 终态是历史边界；不能越过它复活更早的残留助手消息。
+    if (typeof msg.time?.completed === "number" && !running) return undefined
+    if (msg.error) return undefined
+    if (msg.finish && !resumable) return undefined
     if (!msg.parentID) break
     const id = target(messages, i, msg.parentID, parts)
     const parent = messages.find((item) => item.id === id)
@@ -253,9 +254,9 @@ export function activeUserMessageID(
   status: SessionStatusInfo,
   parts?: (msg: Message) => Message["parts"],
 ) {
+  if (status.type === "idle") return undefined
   const id = active(messages, status, parts)
   if (id) return id
-  if (status.type === "idle") return undefined
   return pending(messages, parts)
 }
 

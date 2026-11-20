@@ -235,42 +235,26 @@ const cssPackageResolvePlugin = {
   },
 }
 
-/**
- * The official Cordis Loader keeps its Node fallback in the same published
- * module as the browser `internal` seam. ChipMate always supplies the official
- * DSH ClientModuleSystem before creating any entry, so the fallback is
- * unreachable in the QA webview; this shim prevents a Node builtin from being
- * bundled into that browser-only transport adapter.
- *
- * @type {import('esbuild').Plugin}
- */
-const cordisBrowserNodeModulePlugin = {
-  name: "cordis-browser-node-module",
-  setup(build) {
-    build.onResolve({ filter: /^node:module$/ }, () => ({ path: "node:module", namespace: "cordis-browser-shim" }))
-    build.onLoad({ filter: /.*/, namespace: "cordis-browser-shim" }, () => ({
-      contents: "export const createRequire = () => { throw new Error('Cordis Node fallback is unavailable in the ChipMate QA webview') }",
-      loader: "js",
-    }))
-  },
-}
-
 function createBrowserWebviewContext(entryPoint, outfile) {
+  // 聊天页保留依赖原有动态导入，避免每次开页解析所有语言语法和图表实现。
+  const split = entryPoint === "webview-ui/src/index.tsx"
   return esbuild.context({
     entryPoints: [entryPoint],
     bundle: true,
-    format: "iife",
+    format: split ? "esm" : "iife",
+    splitting: split,
     minify: production,
+    // Chromium 控制台会保留对象参数及其页面上下文；生产页面只保留警告与错误。
+    pure: production ? ["console.log", "console.debug", "console.info"] : [],
     sourcemap: !production,
     sourcesContent: false,
     platform: "browser",
-    outfile,
+    ...(split
+      ? { outdir: path.dirname(outfile), entryNames: path.basename(outfile, ".js"), chunkNames: "chunks/[name]-[hash]" }
+      : { outfile }),
     logLevel: "silent",
     define: {
       ...define,
-      "process.env.CORDIS_SHARED": "undefined",
-      "process.execArgv": "[]",
-      "process.versions.node": '"0"',
     },
     loader: {
       ".woff": "file",
@@ -283,7 +267,6 @@ function createBrowserWebviewContext(entryPoint, outfile) {
       markdownWorkerUrlPlugin,
       svgSpritePlugin,
       cssPackageResolvePlugin,
-      cordisBrowserNodeModulePlugin,
       internalLocalePrunePlugin,
       solidPlugin(),
       esbuildProblemMatcherPlugin,
@@ -354,6 +337,8 @@ async function main() {
     sourcemap: !production,
     sourcesContent: false,
     platform: "node",
+    // 兼容较早的扩展宿主，转译跨进程锁释放资源时使用的 await using。
+    supported: { using: false },
     outfile: "dist/extension.js",
     external: ["vscode"],
     logLevel: "silent",
@@ -378,6 +363,7 @@ async function main() {
 
   // Build Patent Radar 本地证据评审面板。
   const scheduledTasksCtx = await createBrowserWebviewContext("webview-ui/scheduled-tasks/index.tsx", "dist/scheduled-tasks.js")
+  const prAutopilotCtx = await createBrowserWebviewContext("webview-ui/pr-autopilot/index.tsx", "dist/pr-autopilot.js")
   const patentRadarCtx = await createBrowserWebviewContext(
     "webview-ui/patent-radar/index.tsx",
     "dist/patent-radar.js",
@@ -408,6 +394,7 @@ async function main() {
       designDocCtx.watch(),
       patentRadarCtx.watch(),
       scheduledTasksCtx.watch(),
+      prAutopilotCtx.watch(),
       shikiWorkerCtx.watch(),
       markdownShikiWorkerCtx.watch(),
     ])
@@ -421,6 +408,7 @@ async function main() {
       designDocCtx.rebuild(),
       patentRadarCtx.rebuild(),
       scheduledTasksCtx.rebuild(),
+      prAutopilotCtx.rebuild(),
       diffViewerCtx.rebuild(),
       diffVirtualCtx.rebuild(),
       shikiWorkerCtx.rebuild(),
@@ -438,6 +426,7 @@ async function main() {
       designDocCtx.dispose(),
       patentRadarCtx.dispose(),
       scheduledTasksCtx.dispose(),
+      prAutopilotCtx.dispose(),
       shikiWorkerCtx.dispose(),
       markdownShikiWorkerCtx.dispose(),
     ])

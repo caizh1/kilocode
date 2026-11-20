@@ -243,5 +243,6 @@ export const chipmateHandlers = HttpApiBuilder.group(InstanceHttpApi, "chipmate"
       .handle("sessionExport", sessionExport)
       .handle("historyMigrationPrepare", historyMigrationPrepare)
       .handle("historyMigrationRelease", historyMigrationRelease)
+      .handle("historyMigrationRenew", ({ payload }) => Effect.succeed(HistoryMigrationMaintenance.renew(payload.token)))
   }),
 )

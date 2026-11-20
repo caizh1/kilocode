@@ -57,8 +57,8 @@ export const DocumentSearchTool = Tool.define(
         )
         if (!ChipMateIndexing.documentReady()) return unavailable(maxPackChars, undefined, ctx.agent)
         const status = yield* Effect.promise(() => ChipMateIndexing.current())
-        const state = status.pipelines?.documents.state
-        if (state === "Disabled" || state === "Error") return unavailable(maxPackChars, state, ctx.agent)
+        const initial = status.pipelines?.documents.state
+        if (initial === "Disabled" || initial === "Error") return unavailable(maxPackChars, initial, ctx.agent)
 
         yield* ctx.ask({
           permission: "document_search",
@@ -71,12 +71,15 @@ export const DocumentSearchTool = Tool.define(
           },
         })
 
-        const results = yield* Effect.promise(() =>
+        const results = yield* Effect.promise((signal) =>
           ChipMateIndexing.searchDocuments(params.query, {
             ...(prefix ? { directoryPrefix: prefix } : {}),
             maxResults,
-          }),
+          }, signal),
         )
+        if (!ChipMateIndexing.documentReady()) return unavailable(maxPackChars, undefined, ctx.agent)
+        const state = (yield* Effect.promise(() => ChipMateIndexing.current())).pipelines?.documents.state
+        if (state === "Disabled" || state === "Error") return unavailable(maxPackChars, state, ctx.agent)
 
         if (results.length === 0) {
           if (state === "In Progress" || state === "Standby") {

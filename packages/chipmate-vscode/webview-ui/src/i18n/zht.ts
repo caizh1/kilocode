@@ -4,6 +4,9 @@ type Keys = keyof typeof en
 
 import { dict as fallback } from "./en"
 export const anacondaDesktopDict = {
+  "settings.display.prediction.title": "顯示提示詞預測",
+  "settings.display.prediction.description": "根據目前對話預測下一條訊息，會使用目前模型產生額外呼叫。",
+  "prompt.prediction.accept": "Tab 接受",
   "provider.anaconda.title.connect": "連接 Anaconda Desktop",
   "provider.anaconda.title.manage": "管理 Anaconda Desktop",
   "provider.anaconda.status.checking": "正在檢查 Anaconda Desktop...",
@@ -54,7 +57,18 @@ export const anacondaDesktopDict = {
 } as const
 
 export const dict = {
+
   ...fallback,
+  "chat.selection.add": "加入對話",
+  "chat.selection.copy": "複製",
+  "chat.selection.copyFailed": "複製失敗，請重試",
+  "chat.selection.label": "所選文字",
+  "chat.selection.numbered": "所選文字 {{number}}",
+  "chat.selection.remove": "移除第 {{number}} 個所選文字附件",
+  "chat.selection.reveal": "定位至原文",
+  "chat.selection.unavailable": "暫時無法定位原文",
+  "chat.selection.tooLarge": "引用內容超出目前輸入容量，請縮小選取範圍",
+
   ...anacondaDesktopDict,
   "command.category.suggested": "建議",
   "command.category.view": "檢視",
@@ -409,6 +423,15 @@ export const dict = {
   "prompt.thinking.tooltip": "推理強度",
   "prompt.action.attachFile": "附加檔案",
   "prompt.attachment.remove": "移除附件",
+  "prompt.pastChats.title": "歷史對話",
+  "prompt.pastChats.search": "搜尋歷史對話",
+  "prompt.pastChats.loading": "正在載入歷史對話…",
+  "prompt.pastChats.empty": "找不到相符的歷史對話",
+  "prompt.pastChats.includeArchived": "包含已封存",
+  "prompt.pastChats.archived": "已封存",
+  "prompt.pastChats.more": "繼續載入",
+  "prompt.pastChats.retry": "重試",
+  "prompt.pastChats.error": "無法載入歷史對話，請重試。",
   "prompt.action.send": "傳送",
   "prompt.action.send.blocked": "請先回答或忽略待處理的問題",
   "prompt.action.send.selectModel": "請先選擇模型再傳送",
@@ -1172,6 +1195,7 @@ export const dict = {
   "session.surface.status.returning": "正在收回側欄…",
   "session.surface.status.restoring": "正在恢復目前工作階段…",
   "session.surface.status.disconnected": "連線已中斷，完成核對前不可編輯",
+  "session.surface.status.storageMaintenance": "正在儲存草稿並準備資料最佳化",
   "session.surface.status.deleted": "目前工作階段已刪除",
   "session.surface.deleted.title": "工作階段已刪除",
   "session.surface.deleted.detail": "此分頁已進入唯讀終態，可以安全關閉。",
@@ -2164,8 +2188,6 @@ export const dict = {
   "chat.navigation.loadingEarlier": "正在載入更早的輸入…",
   "chat.navigation.empty": "目前對話尚無使用者輸入",
   "chat.navigation.noMatches": "沒有相符的輸入",
-  "chat.deepseekHarness.session.opening": "正在開啟官方會話…",
-  "chat.deepseekHarness.session.untitled": "未命名官方會話",
   "settings.experimental.dsml.title": "DSML 工具呼叫相容解析",
   "settings.experimental.dsml.description": "僅為選定的 Provider 和模型修復洩漏的 DeepSeek DSML 工具呼叫",
   "settings.experimental.dsmlModel.title": "DSML 目標模型",

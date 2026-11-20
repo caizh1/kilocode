@@ -14,13 +14,15 @@ import { EffectBridge } from "@/effect/bridge"
 import { runInEditor, editorOwner } from "../editor-ownership"
 import { ChipMateSessionPromptQueue } from "../session/prompt-queue"
 import { GlobalBus } from "@/bus/global"
-import { RunChanged } from "./events"
+import { RunChanged, TaskChanged } from "./events"
 export { TaskChanged } from "./events"
 import { Bus } from "@/bus"
 import { Instance } from "../instance"
 import type { ScheduledRun } from "@opencode-ai/core/chipmate/scheduler/types"
 import { markTurn, releaseTurn, guardTurn } from "./execution"
 import { makeStore, type Scope as TaskScope } from "./store"
+import { boundSession } from "./binding"
+import { sessionMode, taskPrompt } from "@opencode-ai/core/chipmate/scheduler/session"
 
 export const makeRuntime = Effect.gen(function* () {
   const { db } = yield* Database.Service
@@ -36,7 +38,8 @@ export const makeRuntime = Effect.gen(function* () {
 
   const launch = (scope: TaskScope, value: ScheduledRun) =>
     Effect.gen(function* () {
-      const owner = value.snapshot.sessionID ? editorOwner(value.snapshot.sessionID) : undefined
+      const bound = sessionMode(value.snapshot) === "bound"
+      const owner = bound && value.snapshot.sessionID ? editorOwner(value.snapshot.sessionID) : undefined
       if (owner && !value.owner.startsWith(`${owner}:`)) {
         value.status = "queued"
         value.reason = "等待目标会话的执行窗口"
@@ -83,8 +86,17 @@ export const makeRuntime = Effect.gen(function* () {
         const execute = Effect.gen(function* () {
           yield* provider.getModel(model.providerID, model.modelID)
           yield* agents.get(value.snapshot.agent)
-          const session = value.snapshot.sessionID
-            ? yield* sessions.get(SessionID.make(value.snapshot.sessionID))
+          const session = bound
+            ? yield* boundSession(scope, value.snapshot.sessionID!).pipe(
+                Effect.catchCause((cause) =>
+                  Effect.gen(function* () {
+                    const reason = `绑定会话已失效，后续计划已暂停。${Cause.pretty(cause).slice(0, 500)}`
+                    if (yield* store.invalidate(scope, value, reason))
+                      yield* Effect.promise(() => Bus.publish(context, TaskChanged, { taskID: value.taskID }))
+                    return yield* Effect.die(new Error(reason))
+                  }),
+                ),
+              )
             : yield* sessions.create({
                 title: `${value.snapshot.name} · ${new Date(value.scheduledAt).toLocaleString("zh-CN", { timeZone: value.snapshot.timezone })}`,
                 metadata: { scheduledTaskID: value.taskID, scheduledRunID: value.id },
@@ -138,7 +150,7 @@ export const makeRuntime = Effect.gen(function* () {
                 agent: value.snapshot.agent,
                 model,
                 variant: value.snapshot.variant,
-                parts: [{ type: "text", text: value.snapshot.prompt }],
+                parts: [{ type: "text", text: taskPrompt(value.snapshot) }],
               })
               .pipe(runInEditor(session.id, cancel())),
             monitor,

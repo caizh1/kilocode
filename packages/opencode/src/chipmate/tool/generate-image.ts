@@ -201,7 +201,11 @@ export const GenerateImageTool = Tool.define(
 
           const response = yield* http.execute(
             HttpClientRequest.post(req.url).pipe(
-              HttpClientRequest.setHeaders(req.headers),
+              HttpClientRequest.setHeaders({ ...req.headers, ...(process.env.CHIPMATE_PLATFORM === "vscode" ? {
+                "x-chipmate-feature": "image-generation",
+                "x-chipmate-session": ctx.sessionID,
+                "x-chipmate-operation": ctx.callID ?? crypto.randomUUID(),
+              } : {}) }),
               HttpClientRequest.bodyText(req.body, "application/json"),
             ),
           )

@@ -96,3 +96,20 @@ for (const skin of ["default", "night-city"]) {
     expect((await spinner.screenshot({ animations: "allow" })).equals(still)).toBe(true)
   })
 }
+
+test("登录页主视觉遵循 VS Code 动效设置", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.goto("/iframe.html?id=chipmate-enterprise-login--default&viewMode=story")
+  const crystal = page.locator(".enterprise-login__crystal")
+  await expect(crystal).toHaveCSS("animation-name", "none")
+
+  await page.evaluate(() => document.body.setAttribute("data-vscode-theme-id", "验收主题"))
+  await expect(crystal).toHaveCSS("animation-duration", "7s")
+  await expect(crystal).toHaveCSS("animation-iteration-count", "infinite")
+  const first = await crystal.evaluate((element) => getComputedStyle(element).transform)
+  await expect.poll(() => crystal.evaluate((element) => getComputedStyle(element).transform)).not.toBe(first)
+
+  await page.evaluate(() => document.body.classList.add("vscode-reduce-motion"))
+  await expect(crystal).toHaveCSS("animation-name", "none")
+  await expect(crystal).toHaveCSS("transform", "none")
+})

@@ -1,9 +1,10 @@
 import * as vscode from "vscode"
 import { join } from "node:path"
-import { DiagnosticStore, type DiagnosticRecord } from "@opencode-ai/core/chipmate/diagnostics/store"
+import { CONVERSATION_LIMIT, STORE_LIMIT, DiagnosticStore, type DiagnosticRecord } from "@opencode-ai/core/chipmate/diagnostics/store"
 import { anonymous } from "@opencode-ai/core/chipmate/diagnostics/redact"
 
 let store: DiagnosticStore | undefined
+let conversation: DiagnosticStore | undefined
 export function initializeDiagnostics(context: vscode.ExtensionContext) {
   const salt = anonymous(context.globalStorageUri.fsPath)
   store = new DiagnosticStore({
@@ -11,6 +12,7 @@ export function initializeDiagnostics(context: vscode.ExtensionContext) {
     source: "extension",
     workspace: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? "",
     salt,
+    maxBytes: STORE_LIMIT - CONVERSATION_LIMIT,
   })
   store.append("扩展诊断已初始化", {
     extensionVersion: context.extension.packageJSON.version,
@@ -20,10 +22,29 @@ export function initializeDiagnostics(context: vscode.ExtensionContext) {
     remoteName: vscode.env.remoteName ?? "local",
   })
   const current = store
+  const traces = new DiagnosticStore({
+    ...store.context, root: join(store.context.root, "conversation"), maxBytes: CONVERSATION_LIMIT, batch: true,
+  })
+  conversation = traces
+  traces.append("对话诊断", { stage: "host-start" }, "INFO", "conversation.host")
+  // 宿主卡住时还来不及处理 Webview 请求，独立采样才能留下接收之前的停顿。
+  let tick = performance.now()
+  const eventLoop = setInterval(() => {
+    const now = performance.now()
+    const delayed = Math.round(now - tick - 250)
+    tick = now
+    if (delayed >= 50) traces.append("对话诊断", {
+      stage: "host-event-loop", elapsed: delayed,
+    }, "INFO", "conversation.host")
+  }, 250)
+  eventLoop.unref()
   context.subscriptions.push({
     dispose() {
+      clearInterval(eventLoop)
       current.append("扩展诊断结束")
       void current.flush()
+      void traces.flush()
+      if (conversation === traces) conversation = undefined
       if (store === current) store = undefined
     },
   })
@@ -34,6 +55,9 @@ export function diagnostic(event: string, data?: unknown, level: DiagnosticRecor
 }
 export function diagnosticStore() {
   return store
+}
+export function conversationStore() {
+  return conversation
 }
 export function diagnosticsEnvironment() {
   return store

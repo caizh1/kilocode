@@ -2,6 +2,7 @@ import path from "path"
 import os from "os"
 import { randomUUID } from "crypto"
 import { Context, Effect, Function, Layer, Option, Schedule, Schema } from "effect"
+import { Pull, Result } from "effect" // chipmate_change
 import type { FileSystem, Scope } from "effect"
 import type { PlatformError } from "effect/PlatformError"
 import { FSUtil } from "../fs-util"
@@ -14,9 +15,15 @@ export namespace EffectFlock {
   // Errors
   // ---------------------------------------------------------------------------
 
+  // chipmate_change start - 保留锁类别，避免用户只看到空白的错误名称。
   export class LockTimeoutError extends Schema.TaggedErrorClass<LockTimeoutError>()("LockTimeoutError", {
     key: Schema.String,
-  }) {}
+  }) {
+    override get message() {
+      return `等待资源锁超过 5 分钟：${this.key}`
+    }
+  }
+  // chipmate_change end
 
   export class LockCompromisedError extends Schema.TaggedErrorClass<LockCompromisedError>()("LockCompromisedError", {
     detail: Schema.String,
@@ -218,14 +225,23 @@ export namespace EffectFlock {
 
       // -- retry wrapper (preserves Handle type) --
 
-      const acquireHandle = (lockfile: string, key: string): Effect.Effect<Handle, LockError> =>
-        tryAcquireLockDir(lockfile, key).pipe(
-          Effect.retry({
-            while: (err) => err._tag === "NotAcquired",
-            schedule: retrySchedule,
-          }),
-          Effect.catchTag("NotAcquired", () => Effect.fail(new LockTimeoutError({ key }))),
-        )
+      // chipmate_change start - 只保护单次原子获取与清理注册，退避等待必须能被停止。
+      const acquireHandle = (lockfile: string, key: string): Effect.Effect<Handle, LockError, Scope.Scope> =>
+        Effect.gen(function* () {
+          const wait = yield* Schedule.toStepWithSleep(retrySchedule)
+          while (true) {
+            const attempt = yield* tryAcquireLockDir(lockfile, key).pipe(
+              Effect.tap((handle) => Effect.addFinalizer(() => release(handle))),
+              // 在离开原子段之前清除内部失败状态，防止取消被包装成 NotAcquired。
+              Effect.result,
+              Effect.uninterruptible,
+            )
+            if (Result.isSuccess(attempt)) return attempt.success
+            if (attempt.failure._tag !== "NotAcquired") return yield* Effect.fail(attempt.failure)
+            yield* wait(undefined).pipe(Pull.catchDone(() => Effect.fail(new LockTimeoutError({ key }))))
+          }
+        })
+      // chipmate_change end
 
       // -- release --
 
@@ -256,8 +272,7 @@ export namespace EffectFlock {
 
         const lockfile = path.join(lockDir, Hash.fast(key) + ".lock")
 
-        // acquireRelease: acquire is uninterruptible, release is guaranteed
-        const handle = yield* Effect.acquireRelease(acquireHandle(lockfile, key), (handle) => release(handle))
+        const handle = yield* acquireHandle(lockfile, key) // chipmate_change - 成功获取时已原子注册释放
 
         // Heartbeat fiber — scoped, so it's interrupted before release runs
         yield* fs

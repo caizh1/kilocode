@@ -41,7 +41,7 @@ import { isBinary } from "../shared/is-binary"
 import { scannerExtensions } from "../shared/supported-extensions"
 
 const log = Log.create({ service: "indexing-scanner" })
-const CODE_GRAPH_WORKER_CONCURRENCY = 2
+const CODE_GRAPH_WORKER_CONCURRENCY = 1
 const CODE_GRAPH_WORKER_MAX = 16
 const GENERATION_FINALIZE_BATCH_SIZE = 64
 
@@ -790,10 +790,14 @@ export class DirectoryScanner implements IDirectoryScanner {
         }
       })
 
-    for (let index = 0; index < supportedPaths.length; index += this.windowSize(target)) {
+    for (let index = 0; index < supportedPaths.length;) {
       const window = supportedPaths.slice(index, index + this.windowSize(target))
       await Promise.all(window.map(parseFile))
-      await Promise.resolve()
+      // 等待期间压力级别可能改变；只能按实际完成的窗口推进，不能重新计算步长。
+      index += window.length
+      // 并发数与窗口已经限制在途分配；让出事件循环供取消和资源采样运行。
+      // 不再给每个已缓存文件固定等待，避免低内存模式把增量校验拖成数十分钟。
+      await new Promise<void>((resolve) => setImmediate(resolve))
     }
     log.info("finished parsing scan candidates", {
       workspacePath: scanWorkspace,

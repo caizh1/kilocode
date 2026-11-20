@@ -70,7 +70,7 @@ export class CodeIndexManager {
   private _documentService: DocumentIndexService | undefined
   private _documentGate: DocumentIndexStatus | undefined
   private _documentStop: Promise<void> = Promise.resolve()
-  private _batch?: { generation: number; code: boolean; task: Promise<void> }
+  private _batch?: { generation: number; code: boolean; task: Promise<void>; controller: AbortController }
   private _start?: Promise<void>
   private _documentsChanged = false
   private _cancellation = 0
@@ -108,10 +108,12 @@ export class CodeIndexManager {
     public readonly workspacePath: string,
     private readonly cacheDirectory: string,
     public readonly baselinePath?: string,
+    private readonly admission?: { run(work: () => Promise<void>, signal: AbortSignal): Promise<void>; activity(busy: boolean): void },
+    private readonly storage?: { compact?: boolean; baselineRoot?: string; runtime?: PreparedEmbeddingRuntime; identity?: string },
   ) {
     this._stateManager = new CodeIndexStateManager()
-    this._graphStorage = new CodeGraphJsonStorage({ workspacePath, cacheDirectory })
-    this._postingsStorage = new CodePostingsJsonStorage({ workspacePath, cacheDirectory })
+    this._graphStorage = new CodeGraphJsonStorage({ workspacePath, cacheDirectory, compact: storage?.compact })
+    this._postingsStorage = new CodePostingsJsonStorage({ workspacePath, cacheDirectory, compact: storage?.compact })
     this._analysisService = new CodeIndexAnalysisService(
       this._graphStorage,
       this._postingsStorage,
@@ -228,6 +230,7 @@ export class CodeIndexManager {
     this._generation += 1
     const generation = this._generation
     if (batch) {
+      batch.controller.abort(new Error("索引配置已更新"))
       this._orchestrator?.stopWatcher?.()
       this._orchestrator?.cancelIndexing?.()
     }
@@ -268,6 +271,7 @@ export class CodeIndexManager {
         if (this.current(generation)) this.waiting()
       },
     })
+    if (this.admission && this.current(generation)) this.waiting()
   }
 
   private async graphFallback(err: unknown, trigger: IndexingTelemetryTrigger, reason: string): Promise<void> {
@@ -717,6 +721,11 @@ export class CodeIndexManager {
       try {
         const graphReady = this.graphScanState() === "complete"
         log.info("recreating indexing services", { workspacePath: this.workspacePath })
+        // 主项目尚未落盘时，工作树只建立 Code Graph；不重复探测 embedding 或创建向量运行时。
+        if (this.baselinePath && !(await new CacheManager(this.storage?.baselineRoot ?? this.cacheDirectory, this.baselinePath).stamp())) {
+          await this.waitWithGraph(generation, "background")
+          return { requiresRestart }
+        }
         await this._recreateServices(undefined, generation)
         if (!this.current(generation)) {
           this._orchestrator?.cancelIndexing()
@@ -833,6 +842,7 @@ export class CodeIndexManager {
   }
 
   public cancelIndexing(): void {
+    this._batch?.controller.abort(new Error("索引已取消"))
     this._stopped = true
     this._cancellation += 1
     this._start = undefined
@@ -886,12 +896,14 @@ export class CodeIndexManager {
   public async dispose(): Promise<void> {
     if (this._disposed) return
     this._disposed = true
+    this._batch?.controller.abort(new Error("索引实例正在退出"))
     this._cancellation += 1
     this._generation += 1
     this.clearRetryTimer()
     this.clearBaselineRetry()
     this._retryTask = undefined
-    await Promise.all([
+    const results = await Promise.allSettled([
+      this._batch?.task,
       this._orchestrator?.shutdown?.(),
       this._baselineStore?.close?.(),
       this._fallbackStore?.close?.(),
@@ -900,6 +912,34 @@ export class CodeIndexManager {
     this._codeGraph.dispose("manager-disposed")
     this._stateManager.dispose()
     this._telemetry.dispose()
+    const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map((result) => result.reason)
+    if (errors.length) throw new AggregateError(errors, "索引资源释放失败")
+  }
+
+  /** 固定已提交的数据供迁移期间的查询使用。 */
+  public async freezeStorage(): Promise<PreparedEmbeddingRuntime | undefined> {
+    this._stopped = true
+    this.clearRetryTimer()
+    this.clearBaselineRetry()
+    await this._flow
+    await this._batch?.task
+    await this._baselineRefresh
+    await this._orchestrator?.freezeStorage()
+    await this._documentService?.freezeStorage()
+    await this.checkpoint()
+    return this._runtime
+  }
+
+  public async verifyRelocation(previous: CodeIndexManager): Promise<void> {
+    await this._batch?.task
+    const current = this.getCurrentStatus()
+    const original = previous.getCurrentStatus()
+    if (current.systemStatus === "Error" || (original.systemStatus === "Indexed" && current.systemStatus !== "Indexed")) {
+      throw new Error(current.message || "目标索引尚未就绪")
+    }
+    if (previous.getDocumentStatus().state === "Complete" && this.getDocumentStatus().state !== "Complete") {
+      throw new Error("目标文档索引尚未就绪")
+    }
   }
 
   public checkpoint(): Promise<void> {
@@ -1091,7 +1131,7 @@ export class CodeIndexManager {
       this._postingsStorage,
     )
 
-    const { scanner, fileWatcher, ragMeta } = factory.createGraphServices(this._cacheManager!, ignoreInstance)
+    const { parser, scanner, fileWatcher, ragMeta } = factory.createGraphServices(this._cacheManager!, ignoreInstance)
     const orchestrator = new CodeIndexOrchestrator(
       this._configManager!,
       this._stateManager,
@@ -1103,6 +1143,14 @@ export class CodeIndexManager {
       this.cacheDirectory,
       ragMeta,
       (event) => this.handleTelemetry(event),
+      undefined,
+      undefined,
+      parser,
+      async () => {
+        await this._batch?.task
+        if (this._disposed || this._orchestrator !== orchestrator) return
+        await this.startIndexing()
+      },
     )
     orchestrator.setMemoryPressure(this._pressure)
     try {
@@ -1151,8 +1199,9 @@ export class CodeIndexManager {
     const baselinePath = this.baselinePath
 
     const task = (async () => {
-      const cache = new CacheManager(this.cacheDirectory, baselinePath)
+      const cache = new CacheManager(this.storage?.baselineRoot ?? this.cacheDirectory, baselinePath)
       const stamp = await cache.stamp()
+      if (!stamp) { this.waiting(); return }
       const force = now - this._baselineSigned >= BASELINE_SIGNATURE_INTERVAL
       if (!force && stamp === this._baselineStamp) return
 
@@ -1162,7 +1211,8 @@ export class CodeIndexManager {
       this._baselineSigned = now
       if (signature === this._baselineSignature && this._baselineStore) return
 
-      const baseline = await this.createBaseline(this._serviceFactory!, this._runtime)
+      const runtime = this._runtime ?? (this._serviceFactory!.usesAdaptiveEmbedding() ? await this._serviceFactory!.prepareEmbeddingRuntime() : undefined)
+      const baseline = await this.createBaseline(this._serviceFactory!, runtime)
       if (this._disposed || revision !== this._cancellation) {
         await baseline?.store?.close?.()
         return
@@ -1182,7 +1232,7 @@ export class CodeIndexManager {
       })
       const generation = await this.nextGeneration(false)
       if (!this.current(generation)) return
-      await this._recreateServices(baseline, generation)
+      await this._recreateServices(baseline, generation, runtime)
       if (!this.current(generation)) return
       this._codeGraph.start("worktree-baseline-ready")
       this.emitStart("background")
@@ -1201,7 +1251,7 @@ export class CodeIndexManager {
   ): Promise<Baseline | undefined> {
     if (!this.baselinePath) return
 
-    const cache = new CacheManager(this.cacheDirectory, this.baselinePath)
+    const cache = new CacheManager(this.storage?.baselineRoot ?? this.cacheDirectory, this.baselinePath)
     await cache.initialize()
     const signature = cache.signature()
     const stamp = await cache.stamp()
@@ -1212,7 +1262,7 @@ export class CodeIndexManager {
       hashes.set(rel.replaceAll("\\", "/"), hash)
     }
 
-    const store = factory.createVectorStore(this.baselinePath, runtime?.profile)
+    const store = factory.createVectorStore(this.baselinePath, runtime?.profile, this.storage?.baselineRoot)
     try {
       if (!store.openExisting) throw new Error("The configured vector store cannot open a shared baseline")
       // Validate compatibility without keeping every worktree baseline connection open.
@@ -1235,7 +1285,7 @@ export class CodeIndexManager {
     }
   }
 
-  private async _recreateServices(prepared?: Baseline, generation = this._generation): Promise<void> {
+  private async _recreateServices(prepared?: Baseline, generation = this._generation, preparedRuntime?: PreparedEmbeddingRuntime): Promise<void> {
     log.info("starting indexing service recreation", { workspacePath: this.workspacePath })
     const previous = this._orchestrator
     const store = this._baselineStore
@@ -1252,11 +1302,13 @@ export class CodeIndexManager {
       (event) => this.handleTelemetry(event),
       this._graphStorage,
       this._postingsStorage,
+      this.storage?.identity,
     )
     const config = this._configManager!.getConfig()
-    const runtime = factory.usesAdaptiveEmbedding() ? await factory.prepareEmbeddingRuntime() : undefined
+    const runtime = preparedRuntime ?? this.storage?.runtime ?? (factory.usesAdaptiveEmbedding() ? await factory.prepareEmbeddingRuntime() : undefined)
+    if (this.storage) this.storage.runtime = undefined
     const baseline = prepared ?? (await this.createBaseline(factory, runtime))
-    const { embedder, vectorStore, scanner, fileWatcher, ragMeta } = factory.createServices(
+    const { embedder, vectorStore, parser, scanner, fileWatcher, ragMeta } = factory.createServices(
       this._cacheManager!,
       ignoreInstance,
       runtime,
@@ -1270,23 +1322,30 @@ export class CodeIndexManager {
     })
 
     let validated = runtime !== undefined
-    if (previous && !validated) {
-      log.info("validating replacement embedder before service swap", {
-        workspacePath: this.workspacePath,
-        provider: embedder.embedderInfo.name,
-      })
-      const result = await factory.validateEmbedder(embedder)
-      if (!result.valid) {
-        const model = config.modelId ?? "default"
-        const dimension = config.modelDimension ?? "default"
-        throw new Error(
-          `Embedder validation failed (provider=${embedder.embedderInfo.name}, model=${model}, dimensions=${dimension}): ${
-            result.error || "configuration validation returned no error message"
-          }`,
-        )
+    try {
+      if (previous && !validated) {
+        log.info("validating replacement embedder before service swap", {
+          workspacePath: this.workspacePath,
+          provider: embedder.embedderInfo.name,
+        })
+        const result = await factory.validateEmbedder(embedder)
+        if (!result.valid) {
+          const model = config.modelId ?? "default"
+          const dimension = config.modelDimension ?? "default"
+          throw new Error(
+            `Embedder validation failed (provider=${embedder.embedderInfo.name}, model=${model}, dimensions=${dimension}): ${
+              result.error || "configuration validation returned no error message"
+            }`,
+          )
+        }
+        validated = true
+        this.clearErrors("rag")
       }
-      validated = true
-      this.clearErrors("rag")
+    } catch (error) {
+      await parser.dispose?.()
+      await vectorStore.close?.()
+      await baseline?.store?.close?.()
+      throw error
     }
 
     const orchestrator = new CodeIndexOrchestrator(
@@ -1319,6 +1378,12 @@ export class CodeIndexManager {
         }
         validated = true
         this.clearErrors("rag")
+      },
+      parser,
+      async () => {
+        await this._batch?.task
+        if (this._disposed || this._orchestrator !== orchestrator) return
+        await this.startIndexing()
       },
     )
     const search = new CodeIndexSearchService(
@@ -1380,6 +1445,7 @@ export class CodeIndexManager {
     const generation = opts.generation ?? (await this.nextGeneration())
     if (!this.current(generation)) return
     const run = async () => {
+      if (!this.current(generation)) return
       const resume = opts.code ? this._orchestrator?.deferForDocuments?.(trigger) : undefined
       if (opts.reuse) this._documentService?.setRefreshPaused(true)
       const active = this._stateManager.getCurrentStatus()
@@ -1433,7 +1499,9 @@ export class CodeIndexManager {
         }
       }
     }
-    const task = run()
+    const controller = new AbortController()
+    this.admission?.activity(true)
+    const task = (this.admission ? this.admission.run(run, controller.signal) : run())
       .catch((err) => {
         if (!this.current(generation)) return
         log.error("代码索引调度失败", { err })
@@ -1446,8 +1514,9 @@ export class CodeIndexManager {
       })
       .finally(() => {
         if (this._batch?.task === task) this._batch = undefined
+        this.admission?.activity(!!this._batch)
       })
-    this._batch = { generation, code: !!opts.code, task }
+    this._batch = { generation, code: !!opts.code, task, controller }
     if (opts.wait) await task
   }
 
@@ -1490,6 +1559,7 @@ export class CodeIndexManager {
       (event) => this.handleTelemetry(event),
       this._graphStorage,
       this._postingsStorage,
+      this.storage?.identity,
     )
     const runtime =
       this._runtime ?? (factory.usesAdaptiveEmbedding() ? await factory.prepareEmbeddingRuntime() : undefined)

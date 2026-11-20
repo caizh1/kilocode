@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../../enterprise-login"
 import * as vscode from "vscode"
 import {
   extractPrefixSuffix,
@@ -182,7 +183,7 @@ export class AutocompleteInlineCompletionProvider implements vscode.InlineComple
     this.recentlyVisitedRangesService = new RecentlyVisitedRangesService(ide)
     this.recentlyEditedTracker = new RecentlyEditedTracker(ide)
 
-    this.acceptedCommand = vscode.commands.registerCommand(INLINE_COMPLETION_ACCEPTED_COMMAND, () => {
+    this.acceptedCommand = registerEnterpriseCommand(INLINE_COMPLETION_ACCEPTED_COMMAND, () => {
       this.telemetry?.captureAcceptSuggestion(this.lastSuggestion?.length)
       vscode.commands.executeCommand("setContext", "chipmate.v2.autocomplete.hasSuggestions", false)
     })

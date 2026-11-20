@@ -423,6 +423,7 @@ export type GlobalListInput = {
   roots?: boolean
   start?: number
   cursor?: number
+  cursorID?: SessionID // chipmate_change
   search?: string
   limit?: number
   archived?: boolean
@@ -486,6 +487,7 @@ export const Event = {
     type: "session.error",
     schema: {
       sessionID: Schema.optional(SessionID),
+      messageID: Schema.optional(MessageID), // chipmate_change - 错误关联原请求，不受后续排队切换影响
       // Reuses SessionV1.Assistant.fields.error (already Schema.optional) so
       // the derived schema keeps the same discriminated-union shape on the event stream.
       // chipmate_change - carry pre-message requirement failures over session.error

@@ -29,6 +29,14 @@ const allow: Record<string, string> = {
 }
 
 const testAllow: Record<string, { count: number; reason: string }> = {
+  "chipmate/pr-autopilot.test.ts": {
+    count: 2,
+    reason: "通过实际应用运行时核对维护工作区的配置隔离，覆盖正式会话使用的服务实例",
+  },
+  "chipmate/pr-autopilot-agent.test.ts": {
+    count: 2,
+    reason: "检查正式维护执行器写入的会话工具结果，验证实际工具执行和持久化错误状态",
+  },
   "preload.ts": { count: 2, reason: "global test-suite AppRuntime cleanup boundary" },
   "chipmate/config-resilience.test.ts": { count: 4, reason: "existing runtime integration test" },
   "chipmate/config-validation.test.ts": { count: 2, reason: "existing runtime integration test" },

@@ -372,9 +372,10 @@ body.vscode-reduce-motion .compaction-status-progress[data-indeterminate] [data-
 }
 
 .vscode-session-turn-assistant {
+  --assistant-part-gap: 6px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--assistant-part-gap);
   width: 100%;
 }
 

@@ -5,6 +5,7 @@ import { GlobalBus, type GlobalEvent } from "../bus/global"
 
 type EditorClientService = {
   hasClient(client: string | undefined): boolean
+  connected?(client: string | undefined): boolean
   onClientLeft(listener: (client: string) => void): unknown
 }
 let service: EditorClientService | undefined
@@ -55,6 +56,13 @@ const ownership = new SessionOwnership()
 export function hasEditorExecutions() { return ownership.active }
 export function editorOwner(session: string) { return ownership.owner(session) }
 const watched = new WeakSet<object>()
+
+export const requireEditorClient = Effect.fn("EditorOwnership.requireClient")(function* () {
+  const service = editorService()
+  if (!service) return
+  const request = yield* HttpServerRequest.HttpServerRequest
+  if (!service.hasClient(request.headers["x-chipmate-client-id"])) return yield* new HttpApiError.BadRequest({})
+})
 /** 新的规划后续会话独立持有归属，不随原会话本轮结束而丢失。 */
 export function inheritEditorExecution(session: string, parent: string, cancel: () => void) {
   const client = ownership.owner(parent)
@@ -104,4 +112,25 @@ export function editorEventVisible(event: GlobalEvent, client: string | undefine
   if (payload.type !== "permission.asked" && payload.type !== "question.asked") return true
   const session = payload.properties?.sessionID
   return Boolean(session && editorService()?.hasClient(client) && ownership.owner(session) === client)
+}
+
+/** 后台维护会话使用发起窗口已有的客户端身份接入交互事件路由。 */
+export function acquireEditorExecution(session: string, client: string, cancel: () => void) {
+  const service = editorService()
+  if (!service) return () => {}
+  if (!service.hasClient(client)) throw new Error("维护执行窗口已断开")
+  if (!watched.has(service)) {
+    watched.add(service)
+    service.onClientLeft((owner) => ownership.cancelClient(owner))
+  }
+  const lease = ownership.acquire(session, client)
+  let released = false
+  void lease.cancelled.then(() => { if (!released) cancel() })
+  return () => { released = true; lease.release() }
+}
+
+/** 停止任务只要求同一存活窗口拥有任务，不依赖正在续期的访问令牌。 */
+export function canCancelInEditor(session: string, client: string | undefined) {
+  const service = editorService()
+  return !service || Boolean(service.connected?.(client) && ownership.owner(session) === client)
 }

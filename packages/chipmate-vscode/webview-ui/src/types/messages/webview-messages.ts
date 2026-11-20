@@ -1,3 +1,8 @@
+import type { IndexStorageRequest } from "../../../../src/shared/index-storage"
+import type { RequestSessionSearchMessage } from "../../../../src/shared/session-mention"
+export type { RequestSessionSearchMessage } from "../../../../src/shared/session-mention"
+import type { TextSelection } from "../../../../src/shared/text-selections"
+import type { PredictionRequest } from "../../../../src/shared/prompt-prediction"
 import type { DiagnosticRequest } from "../../../../src/shared/diagnostics"
 import type { AppearanceRequest } from "../../../../src/shared/appearance"
 import type { TurnChangesRequest } from "../../../../src/shared/turn-changes"
@@ -25,7 +30,6 @@ import type {
   StartMigrationMessage,
 } from "./migration"
 import type { MemoryShowMessage, MemoryOperationMessage, RequestMemoryMessage } from "./memory"
-import type { DeepSeekHarnessWebviewMessage } from "../../../../src/shared/deepseek-harness"
 import type { SessionSurfaceWebviewMessage } from "../../../../src/shared/session-surface"
 import type { PatentCenterAction, PatentCenterModelSelection } from "../../../../src/shared/patent-center"
 
@@ -45,13 +49,17 @@ export interface SendMessageRequest {
   variant?: string
   files?: FileAttachment[]
   review?: ReviewMessageData
+  selections?: TextSelection[]
   sessionSurfaceDraftRevision?: number
+  operationId?: string
   agentManagerContext?: string
   contextDirectory?: string
 }
 
 export interface AbortRequest {
   type: "abort"
+  operationId?: string
+  messageID?: string
   sessionID: string
 }
 
@@ -88,6 +96,29 @@ export interface CreateSessionRequest {
 
 export interface ClearSessionRequest {
   type: "clearSession"
+}
+
+export interface HistorySearchPageRequest {
+  type: "historySearchPage"
+  requestId: string
+  sessionID: string
+  before?: string
+}
+
+export interface HistoryBodyRequest {
+  type: "readHistoryBody"
+  requestId: string
+  sessionID: string
+  messageID: string
+  partID: string
+  offset: number
+  format?: "json" | "text" | "parts"
+}
+
+export interface ReleaseSessionCacheRequest {
+  type: "releaseSessionCache"
+  sessionID: string
+  generation: number
 }
 
 export interface LoadMessagesRequest {
@@ -135,9 +166,11 @@ export interface ImportAndSendMessage {
   variant?: string
   files?: FileAttachment[]
   review?: ReviewMessageData
+  selections?: TextSelection[]
   command?: string
   commandArgs?: string
   sessionSurfaceDraftRevision?: number
+  operationId?: string
 }
 
 export interface LoginRequest {
@@ -303,6 +336,7 @@ export interface SendCommandRequest {
   variant?: string
   files?: FileAttachment[]
   sessionSurfaceDraftRevision?: number
+  operationId?: string
   agentManagerContext?: string
   contextDirectory?: string
 }
@@ -445,12 +479,6 @@ export interface SpeechToTextCancelMessage {
 export interface RequestFileSearchMessage {
   type: "requestFileSearch"
   query: string
-  requestId: string
-  sessionID?: string
-}
-
-export interface RequestSessionSearchMessage {
-  type: "requestSessionSearch"
   requestId: string
   sessionID?: string
 }
@@ -1413,13 +1441,29 @@ export interface DismissAgentMigrationBannerMessage {
 }
 
 export type WebviewMessage =
-  | { type: "scheduledTaskAction"; action: "open" | "run_now"; taskID?: string }
+  | IndexStorageRequest
+  | { type: "preparePrAutopilot"; action: "bind" | "create"; url: string; head?: string; base?: string; title?: string; message?: string; sessionID?: string }
+  | { type: "openMyPullRequests" }
+  | { type: "openForgeConnections" }
+  | { type: "scheduledTaskAction"; action: "open" | "run_now" | "open_session"; taskID?: string; sessionID?: string }
+  | PredictionRequest
+  | { type: "enterpriseAuthSync"; requestId?: string }
+  | {
+      type:
+        | "enterpriseAuthStatus"
+        | "enterpriseAuthLogin"
+        | "enterpriseAuthLogout"
+        | "enterpriseAuthConfigure"
+        | "enterpriseAuthDiagnostics"
+        | "enterpriseAuthOpenBrowser"
+        | "enterpriseAuthCopyLink"
+        | "enterpriseAuthCancel"
+    }
   | DiagnosticRequest
   | AppearanceRequest
   | TurnChangesRequest
   | CommandIntroductionRequest
   | SessionSurfaceWebviewMessage
-  | DeepSeekHarnessWebviewMessage
   | SendMessageRequest
   | AbortRequest
   | RevertSessionRequest
@@ -1429,6 +1473,11 @@ export type WebviewMessage =
   | CreateSessionRequest
   | ClearSessionRequest
   | LoadMessagesRequest
+  | { type: "cancelHistorySearch" }
+  | { type: "cancelHistoryBody"; requestId: string }
+  | HistorySearchPageRequest
+  | HistoryBodyRequest
+  | ReleaseSessionCacheRequest
   | LoadSessionsRequest
   | RequestSessionModelUsageMessage
   | RequestCloudSessionsMessage

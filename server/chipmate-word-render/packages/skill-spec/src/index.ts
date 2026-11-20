@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto"
-import { gunzipSync, gzipSync } from "node:zlib"
 import { parseDocument, YAMLMap } from "yaml"
 import { parseZip } from "./zip.ts"
+import { pathError } from "./paths.ts"
+import { readTar, writeTar, RAW_ARCHIVE_LIMITS } from "./tar.ts"
 
 export const SKILL_SPEC_VERSION = "agent-skills-1"
 export const SKILL_RISK_POLICY_VERSION = "skill-risk-v3"
@@ -98,13 +99,13 @@ export interface PortableMetadata {
   body: string
 }
 
-const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 const TEXT =
   /\.(?:md|txt|json|ya?ml|toml|ini|cfg|conf|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|c|cc|cpp|cxx|h|hh|hpp|hxx|sh|bash|zsh|ps1|sql|css|html?)$/i
 const IMAGE = /\.(?:png|jpe?g|webp)$/i
 const DOCUMENT = /\.(?:pdf|docx|xlsx|pptx)$/i
 const OOXML = /\.(?:docx|xlsx|pptx)$/i
-const ARCHIVE = /\.(?:zip|tar|tgz|gz|bz2|xz|7z|rar)$/i
+const ARCHIVE = /\.(?:zip|tar|tgz|gz|bz2|tbz2?|xz|txz|zst|tzst|7z|rar)$/i
 const BINARY = /\.(?:exe|dll|dylib|so|bin|class|jar|wasm|node)$/i
 const SECRET = [
   /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
@@ -117,7 +118,7 @@ const PLACEHOLDER = /(?:example|sample|dummy|placeholder|change[\s_-]?me|replace
 export function validateSkillArchive(input: Buffer): SkillSnapshot {
   const sourceSha256 = sha(input)
   const issues: SkillIssue[] = []
-  if (input.length > SKILL_LIMITS.uploadBytes) throw new Error("skill upload exceeds compressed size limit")
+  if (input.length > SKILL_LIMITS.uploadBytes) throw new Error("VALIDATION_FAILED: Skill 压缩包超过 50 MiB（compressed size limit），请减少附件。")
   const parsed = parse(input, issues)
   const files = normalize(parsed, issues)
   const before = new Map(files.map((file) => [file.path, sha(file.data)]))
@@ -138,6 +139,8 @@ export function validateSkillArchive(input: Buffer): SkillSnapshot {
   const metadata = json ? readJson(json, issues) : {}
   const markdown = candidate ? decode(candidate, issues) : ""
   const source = frontmatter(markdown)
+  if (source.invalid || (source.doc && (source.doc.errors.length || !(source.doc.contents instanceof YAMLMap))))
+    issues.push(issue("metadata-yaml-invalid", "error", "SKILL.md 的 YAML 头格式无效，请检查缩进和字段。", { file: SKILL_ROOT_FILE }))
   const sourceName = clean(source.fields.name)
   const metadataId = clean(metadata.id)
   const frontmatterId = clean(source.fields.id)
@@ -177,7 +180,7 @@ export function validateSkillArchive(input: Buffer): SkillSnapshot {
   const category = slug(clean(metadata.category) || clean(source.fields.category) || "general")
   const tags = tagList(metadata.tags ?? source.fields.tags)
   const spec = { id, name, description, category, tags }
-  if (!SKILL_ID_PATTERN.test(id))
+  if (!SKILL_ID_PATTERN.test(id) || pathError(id))
     issues.push(issue("invalid-id", "error", "Skill id is invalid.", { field: "id", actual: id }))
   const semver = clean(metadata.semver) || clean(source.fields.semver) || clean(source.fields.version)
   if (semver && !SEMVER.test(semver))
@@ -192,9 +195,9 @@ export function validateSkillArchive(input: Buffer): SkillSnapshot {
           fixable: true,
         }),
       )
-    if (repair) candidate.data = Buffer.from(repairPortableMetadata(markdown, spec))
+    if (repair && !issues.some((item) => item.code === "metadata-yaml-invalid")) candidate.data = Buffer.from(repairPortableMetadata(markdown, spec))
   }
-  if (source.body.replace(/[#\s]/g, "").length < 8) {
+  if (candidate && source.body.replace(/[#\s]/g, "").length < 8) {
     issues.push(
       issue("semantic-body-too-short", "error", "Skill instructions are too short to be actionable.", {
         file: SKILL_ROOT_FILE,
@@ -223,8 +226,16 @@ export function validateSkillArchive(input: Buffer): SkillSnapshot {
     )
   }
 
+  if (files.length > SKILL_LIMITS.files)
+    issues.push(issue("security-file-count", "error", "最终规范包超过 500 个文件（含生成的 skill.json）。"))
+  if (files.some((file) => file.data.length > SKILL_LIMITS.fileBytes))
+    issues.push(issue("security-file-size", "error", "规范化后的单文件超过 10 MiB。"))
+  if (files.reduce((sum, file) => sum + file.data.length, 0) > SKILL_LIMITS.extractedBytes)
+    issues.push(issue("security-total-size", "error", "最终文件内容合计超过 100 MiB。"))
   scan(files, issues)
   const archive = pack(id, files)
+  if (archive.length > SKILL_LIMITS.uploadBytes)
+    issues.push(issue("security-upload-size", "error", "规范化归档超过 50 MiB，请减少附件。"))
   const snapshotSha256 = sha(archive)
   const changes = files.flatMap((file) => {
     const afterSha256 = sha(file.data)
@@ -264,7 +275,7 @@ export function validateSkillArchive(input: Buffer): SkillSnapshot {
 }
 
 export function createCanonicalArchive(id: string, input: SkillInputFile[]) {
-  if (!SKILL_ID_PATTERN.test(id)) throw new Error("Invalid Skill id")
+  if (!SKILL_ID_PATTERN.test(id) || pathError(id)) throw new Error("Invalid Skill id")
   if (input.length > SKILL_LIMITS.files) throw new Error("Skill has too many files")
   const seen = new Set<string>()
   let total = 0
@@ -337,90 +348,66 @@ export function applySkillPatches(archive: Buffer, patches: SkillPatchInput[]) {
 }
 
 function parse(input: Buffer, issues: SkillIssue[]): Entry[] {
-  const raw = gunzipSync(input, { maxOutputLength: SKILL_LIMITS.extractedBytes + 1 })
-  if (raw.length > SKILL_LIMITS.extractedBytes) throw new Error("skill upload exceeds extracted size limit")
-  const entries: Entry[] = []
-  for (let offset = 0; offset + 512 <= raw.length; ) {
-    const header = raw.subarray(offset, offset + 512)
-    if (header.every((byte) => byte === 0)) break
-    const expected = octal(header.subarray(148, 156))
-    const actual = header.reduce((sum, byte, index) => sum + (index >= 148 && index < 156 ? 0x20 : byte), 0)
-    if (!expected || expected !== actual) {
-      issues.push(issue("security-archive-header", "error", "Archive contains an invalid tar header checksum."))
-      break
+  if (input.subarray(0, 2).toString() === "PK") {
+    try {
+      return parseZip(input, {
+        files: RAW_ARCHIVE_LIMITS.entries,
+        fileBytes: SKILL_LIMITS.fileBytes,
+        totalBytes: RAW_ARCHIVE_LIMITS.bytes,
+        pathBytes: SKILL_LIMITS.pathBytes + 65,
+      })
+    } catch (err) {
+      throw new Error(`VALIDATION_FAILED: ZIP 归档无法读取，请检查路径、校验和、加密和大小限制：${message(err)}`, { cause: err })
     }
-    const name = text(header.subarray(0, 100))
-    const prefix = text(header.subarray(345, 500))
-    const path = prefix ? `${prefix}/${name}` : name
-    const size = octal(header.subarray(124, 136))
-    const mode = octal(header.subarray(100, 108)) || 0o644
-    const type = String.fromCharCode(header[156] ?? 0)
-    const next = offset + 512 + Math.ceil(size / 512) * 512
-    if (!Number.isSafeInteger(size) || size < 0 || next > raw.length) {
-      issues.push(
-        issue("security-archive-truncated", "error", "Archive entry is truncated or has an invalid size.", {
-          file: path,
-        }),
-      )
-      break
-    }
-    if (!safePath(path.replace(/\/+$/, "")))
-      issues.push(issue("security-path", "error", "Archive contains an unsafe path.", { file: path }))
-    else if (type === "1" || type === "2")
-      issues.push(issue("security-link", "error", "Archive links are not allowed.", { file: path }))
-    else if (type === "x" || type === "g")
-      issues.push(
-        issue("ignored-files-remove", "info", "Removed archive metadata from the publication snapshot.", {
-          file: path,
-          fixable: true,
-        }),
-      )
-    else if ((type === "0" || type === "\0") && size <= SKILL_LIMITS.fileBytes)
-      entries.push({ path, data: Buffer.from(raw.subarray(offset + 512, offset + 512 + size)), mode })
-    else if ((type === "0" || type === "\0") && size > SKILL_LIMITS.fileBytes)
-      issues.push(issue("security-file-size", "error", "Archive file exceeds the size limit.", { file: path }))
-    else if (type !== "5")
-      issues.push(issue("security-entry-type", "error", "Archive entry type is not allowed.", { file: path }))
-    offset = next
   }
-  if (entries.length > SKILL_LIMITS.files)
-    issues.push(issue("security-file-count", "error", "Archive contains too many files."))
-  return entries
+  try {
+    const result = readTar(input, SKILL_LIMITS.fileBytes)
+    issues.push(...result.issues.map((item) => issue(item.code, "error", item.message, item.file === undefined ? {} : { file: item.file })))
+    return result.entries
+  } catch (err) {
+    throw new Error(`VALIDATION_FAILED: TAR 或 TAR.GZ 归档无法读取，请重新压缩后上传：${message(err)}`, { cause: err })
+  }
 }
 
 function normalize(entries: Entry[], issues: SkillIssue[]) {
-  const roots = new Set(entries.map((entry) => entry.path.split("/")[0]))
-  const strip = roots.size === 1 && entries.every((entry) => entry.path.includes("/"))
+  let files = entries.filter((entry) => {
+    if (!ignored(entry.path)) return true
+    issues.push(issue("ignored-files-remove", "info", "已移除本地噪音。", { file: entry.path, fixable: true }))
+    return false
+  })
+  while (files.length && !files.some((file) => file.path.toLocaleLowerCase() === "skill.md")) {
+    const roots = new Set(files.map((file) => file.path.split("/")[0]))
+    if (roots.size !== 1 || files.some((file) => !file.path.includes("/"))) break
+    files = files.map((file) => ({ ...file, path: file.path.slice(file.path.indexOf("/") + 1) }))
+  }
   const seen = new Set<string>()
-  return entries.flatMap((entry) => {
-    const path = strip ? entry.path.split("/").slice(1).join("/") : entry.path
-    if (!path || ignored(path)) {
-      issues.push(
-        issue("ignored-files-remove", "info", "Removed an ignored file from the publication snapshot.", {
-          file: path || entry.path,
-          fixable: true,
-        }),
-      )
+  const paths = new Set(files.map((file) => file.path.normalize("NFC").toLocaleLowerCase()))
+  return files.flatMap((entry) => {
+    const error = pathError(entry.path)
+    if (error) {
+      issues.push(issue("security-path", "error", error, { file: entry.path }))
       return []
     }
-    const key = path.normalize("NFC").toLocaleLowerCase()
-    if (seen.has(key)) {
-      issues.push(
-        issue("security-duplicate-path", "error", "Archive contains duplicate or case-colliding paths.", {
-          file: path,
-        }),
-      )
+    const key = entry.path.normalize("NFC").toLocaleLowerCase()
+    if (seen.has(key) || key.split("/").slice(0, -1).some((_, index, parts) => paths.has(parts.slice(0, index + 1).join("/")))) {
+      issues.push(issue("security-duplicate-path", "error", "文件路径存在冲突。", { file: entry.path }))
       return []
     }
     seen.add(key)
-    return [{ ...entry, path }]
+    return [{ ...entry, mode: entry.path.startsWith("scripts/") ? 0o755 : 0o644 }]
   })
 }
 
 function wrapperRoot(entries: Entry[]) {
-  if (entries.length === 0 || entries.some((entry) => !entry.path.includes("/"))) return undefined
-  const roots = new Set(entries.map((entry) => entry.path.split("/")[0]).filter(Boolean))
-  return roots.size === 1 ? [...roots][0] : undefined
+  let files = entries.filter((entry) => !ignored(entry.path))
+  let wrapper: string | undefined
+  while (files.length && !files.some((file) => file.path.toLocaleLowerCase() === "skill.md")) {
+    const roots = new Set(files.map((file) => file.path.split("/")[0]))
+    if (roots.size !== 1 || files.some((file) => !file.path.includes("/"))) break
+    wrapper = [...roots][0]
+    files = files.map((file) => ({ ...file, path: file.path.slice(file.path.indexOf("/") + 1) }))
+  }
+  return wrapper
 }
 
 function scan(files: Entry[], issues: SkillIssue[]) {
@@ -449,12 +436,10 @@ function scan(files: Entry[], issues: SkillIssue[]) {
         issues.push(
           issue("security-secret", "error", "Potential credential or private key detected.", { file: file.path }),
         )
-      if (
-        /\.(?:md|html?|svg|xml)$/i.test(file.path) &&
-        /<\/?(?:script|iframe|object|embed|form|input|style|meta|link|svg|math)\b|\bon\w+\s*=|javascript\s*:|data\s*:\s*text\/html|expression\s*\(/i.test(
-          value,
-        )
-      ) {
+      const rendered = /\.md$/i.test(file.path)
+        ? value.replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\r\n]*\r?\n[\s\S]*?^[ \t]{0,3}\1[ \t]*$/gm, "").replace(/`[^`\r\n]*`/g, "")
+        : value
+      if (/\.(?:md|html?|svg|xml)$/i.test(file.path) && (/\.svg$/i.test(file.path) ? !safeSvg(value) : unsafeMarkup(rendered))) {
         issues.push(
           issue("security-markdown-xss", "error", "Markdown contains unsafe HTML or URL content.", { file: file.path }),
         )
@@ -465,13 +450,30 @@ function scan(files: Entry[], issues: SkillIssue[]) {
   }
 }
 
+function unsafeMarkup(value: string) {
+  return /<\/?(?:script|iframe|object|embed|form|input|style|meta|link|svg|math)\b|\bon\w+\s*=|javascript\s*:|data\s*:\s*text\/html|expression\s*\(/i.test(value)
+}
+
+function safeSvg(value: string) {
+  const source = value.replace(/<!--[^]*?-->/g, "").replace(/^\s*<\?xml[^?]*\?>/, "").trim()
+  const closed = /<\/svg\s*>$/.test(source) || /^<svg\b[^<>]*\/>$/.test(source)
+  if (!/^<svg\b/i.test(source) || !closed || /<!|<\?|\bon\w+\s*=|expression\s*\(|@import|\\/i.test(source)) return false
+  if ([...source.matchAll(/url\s*\(([^)]*)\)/gi)].some((match) => !/^\s*(['"]?)#[A-Za-z_][\w:.-]*\1\s*$/.test(match[1]!))) return false
+  if (/&(?!(?:amp|lt|gt|quot|apos);)/i.test(source)) return false
+  const tags = new Set(["svg", "g", "path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "text", "tspan", "defs", "lineargradient", "radialgradient", "stop", "clippath", "mask", "title", "desc", "use"])
+  if ([...source.matchAll(/<\/?([\w:-]+)/g)].some((match) => !tags.has(match[1]!.toLowerCase()))) return false
+  return ![...source.matchAll(/(?:\b|:)(?:href|src)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi)]
+    .some((match) => !/^['"]#[A-Za-z_][\w:.-]*['"]$/.test(match[1]!))
+}
+
 function utf8(data: Buffer) {
   try {
     const value = new TextDecoder("utf-8", { fatal: true }).decode(data)
-    return [...value].every((char) => {
+    for (const char of value) {
       const code = char.charCodeAt(0)
-      return code === 9 || code === 10 || code === 13 || (code >= 32 && code !== 127)
-    })
+      if (code !== 9 && code !== 10 && code !== 13 && (code < 32 || code === 127)) return false
+    }
+    return true
   } catch {
     return false
   }
@@ -658,44 +660,24 @@ function webpSize(data: Buffer): [number, number] | undefined {
 
 function frontmatter(value: string) {
   const match = value.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/)
-  if (!match) return { fields: {} as Record<string, unknown>, body: value, doc: undefined }
+  if (!match) return { fields: {} as Record<string, unknown>, body: value, doc: undefined, invalid: false }
   const doc = parseDocument(match[1] ?? "")
-  const fields = doc.errors.length === 0 && doc.contents ? doc.toJS() : {}
+  let fields: Record<string, unknown> = {}
+  let invalid = doc.errors.length > 0 || !(doc.contents instanceof YAMLMap)
+  if (!invalid) {
+    try { fields = doc.toJS({ maxAliasCount: 20 }) as Record<string, unknown> }
+    catch { invalid = true }
+  }
   return {
     fields: typeof fields === "object" && fields !== null ? (fields as Record<string, unknown>) : {},
     body: value.slice(match[0].length),
     doc,
+    invalid,
   }
 }
 
 function pack(id: string, files: Entry[]) {
-  const chunks: Buffer[] = []
-  for (const file of files.toSorted((a, b) => a.path.localeCompare(b.path))) {
-    const path = `${id}/${file.path}`
-    const header = Buffer.alloc(512)
-    write(header, 0, 100, path)
-    write(header, 100, 8, oct(file.mode & 0o777, 7))
-    write(header, 108, 8, oct(0, 7))
-    write(header, 116, 8, oct(0, 7))
-    write(header, 124, 12, oct(file.data.length, 11))
-    write(header, 136, 12, oct(0, 11))
-    header.fill(0x20, 148, 156)
-    header[156] = 0x30
-    write(header, 257, 6, "ustar")
-    write(header, 263, 2, "00")
-    write(
-      header,
-      148,
-      8,
-      `${oct(
-        header.reduce((sum, byte) => sum + byte, 0),
-        6,
-      )}\0 `,
-    )
-    chunks.push(header, file.data, Buffer.alloc((512 - (file.data.length % 512)) % 512))
-  }
-  chunks.push(Buffer.alloc(1024))
-  return gzipSync(Buffer.concat(chunks), { level: 9 })
+  return writeTar(id, files)
 }
 
 const MEDIUM = new Set(["security-secret", "scripts-present", "security-office-external-link"])
@@ -718,13 +700,16 @@ const MESSAGES: Record<string, string> = {
   "invalid-semver": "语义版本格式无效。",
   "frontmatter-normalize": "已规范化名称和描述字段。",
   "skill-json-create": "已生成缺失的 skill.json。",
-  "metadata-json-invalid": "skill.json 格式无效。",
+  "metadata-json-invalid": "skill.json 必须是有效 JSON 对象，请修正后重新上传。",
+  "metadata-yaml-invalid": "SKILL.md 的 YAML 头格式无效，请检查缩进和字段。",
+  "security-total-size": "最终文件内容合计超过 100 MiB，请减少附件。",
+  "security-upload-size": "规范化归档超过 50 MiB，请减少附件。",
   "semantic-body-too-short": "Skill 指令过短，无法形成可执行能力。",
   "ignored-files-remove": "已从发布快照中移除忽略文件或归档元数据。",
   "scripts-present": "包含脚本文件；市场服务不会执行这些脚本，使用前请自行审查。",
   "security-secret": "检测到可能的凭据、密码、令牌或密钥内容，请确认其中不包含真实敏感信息。",
   "security-office-external-link": "Office 文档包含外部链接，打开时可能访问外部资源。",
-  "security-path": "归档包含不安全路径。",
+  "security-path": "路径不安全、不可移植或超过限制；请检查路径组件和 Windows 保留名称。",
   "security-link": "归档包含不允许的链接条目。",
   "security-executable": "归档包含不允许的可执行二进制内容。",
   "security-nested-archive": "归档包含无法继续安全扫描的嵌套归档。",
@@ -735,7 +720,7 @@ const MESSAGES: Record<string, string> = {
   "security-archive-truncated": "归档条目不完整或大小无效。",
   "security-duplicate-path": "归档包含重复或大小写冲突路径。",
   "security-entry-type": "归档包含不支持的条目类型。",
-  "security-file-count": "归档文件数量超过限制。",
+  "security-file-count": "最终规范包超过 500 个文件（含生成的 skill.json），请减少附件。",
   "security-file-size": "归档内单个文件超过大小限制。",
   "security-file-type": "归档包含不支持的文件类型。",
   "security-image-invalid": "图片内容损坏或与扩展名不匹配。",
@@ -778,6 +763,7 @@ function readJson(file: Entry, issues: SkillIssue[]) {
     const parsed: unknown = JSON.parse(value)
     if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
       return parsed as Record<string, unknown>
+    issues.push(issue("metadata-json-invalid", "error", "skill.json 必须是对象。", { file: file.path }))
   } catch (err) {
     issues.push(issue("metadata-json-invalid", "error", `skill.json is invalid: ${message(err)}`, { file: file.path }))
   }
@@ -785,16 +771,7 @@ function readJson(file: Entry, issues: SkillIssue[]) {
 }
 
 function safePath(path: string) {
-  if (
-    !path ||
-    Buffer.byteLength(path) > SKILL_LIMITS.pathBytes ||
-    path.startsWith("/") ||
-    /^[A-Za-z]:/.test(path) ||
-    path.includes("\\") ||
-    [...path].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
-  )
-    return false
-  return path.split("/").every((part) => part && part !== "." && part !== "..")
+  return pathError(path) === undefined
 }
 
 function ignored(path: string) {
@@ -816,7 +793,10 @@ function archiveMagic(data: Buffer) {
     data.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])) ||
     data.subarray(0, 2).equals(Buffer.from([0x1f, 0x8b])) ||
     data.subarray(0, 6).equals(Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c])) ||
-    data.subarray(0, 7).toString() === "Rar!\u001a\u0007" ||
+    data.subarray(0, 6).toString() === "Rar!\u001a\u0007" ||
+    data.subarray(0, 3).toString() === "BZh" ||
+    data.subarray(0, 6).toString("hex") === "fd377a585a00" ||
+    data.subarray(0, 4).toString("hex") === "28b52ffd" ||
     data.subarray(257, 262).toString() === "ustar"
   )
 }
@@ -882,22 +862,6 @@ function unquote(value: string) {
 
 function sha(value: Buffer) {
   return createHash("sha256").update(value).digest("hex")
-}
-
-function text(value: Buffer) {
-  return value.toString("utf8").replace(/\0.*$/, "").trim()
-}
-
-function octal(value: Buffer) {
-  return Number.parseInt(text(value).replace(/\s/g, "") || "0", 8)
-}
-
-function oct(value: number, width: number) {
-  return value.toString(8).padStart(width, "0").slice(-width)
-}
-
-function write(target: Buffer, offset: number, length: number, value: string) {
-  target.write(value.slice(0, length), offset, length, "utf8")
 }
 
 function message(err: unknown) {

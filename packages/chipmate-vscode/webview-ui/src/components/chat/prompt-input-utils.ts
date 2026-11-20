@@ -84,6 +84,39 @@ export function atEnd(start: number, end: number, len: number): boolean {
   return start === end && end === len
 }
 
+export function orderedListEdit(value: string, cursor: number) {
+  const start = cursor === 0 ? 0 : value.lastIndexOf("\n", cursor - 1) + 1
+  const boundary = value.indexOf("\n", cursor)
+  const end = boundary < 0 ? value.length : boundary
+  const line = value.slice(start, end)
+  const match = /^([ \t]*)([0-9]+)([.)、])([ \t]*)/.exec(line)
+  if (!match || cursor < start + match[0].length) return
+
+  const [prefix, indent, digits, marker, spacing] = match
+  const body = line.slice(prefix.length).trim()
+  if (!spacing && marker !== "、" && line.length > prefix.length) return
+
+  let fence = ""
+  const fences = /^[ \t]*(?:(\d+[.)]|[-+*])[ \t]+)?(`{3,}|~{3,})([^\n]*)/gm
+  for (const [, list, delimiter, tail] of value.slice(0, end).matchAll(fences)) {
+    if (fence) {
+      if (!list && delimiter[0] === fence[0] && delimiter.length >= fence.length && !tail.trim()) fence = ""
+      continue
+    }
+    if (delimiter[0] === "~" || !tail.includes("`")) fence = delimiter
+  }
+  if (fence) return
+
+  if (!body) return { start: start + indent.length, end, text: "" }
+  const next = Number(digits) + 1
+  if (!Number.isSafeInteger(next)) return
+  return {
+    start: cursor,
+    end: cursor,
+    text: `\n${indent}${String(next).padStart(digits.length, "0")}${marker}${spacing}`,
+  }
+}
+
 export function insertSpacedText(
   text: string,
   value: string,

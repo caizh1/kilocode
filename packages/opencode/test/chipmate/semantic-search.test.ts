@@ -110,7 +110,7 @@ describe("tool.semantic_search", () => {
             query: "authentication middleware",
             path: "./src/../src/tool",
           })
-          expect(search).toHaveBeenCalledWith("authentication middleware", path.normalize("src/tool"))
+          expect(search).toHaveBeenCalledWith("authentication middleware", path.normalize("src/tool"), expect.any(AbortSignal))
           expect(result.output).toBe('No relevant code found for "authentication middleware" in src/tool.')
         } finally {
           restore()
@@ -132,7 +132,7 @@ describe("tool.semantic_search", () => {
           const tool = await initTool()
           const result = await rt.runPromise(tool.execute({ query: "database connection" }, baseCtx))
 
-          expect(search).toHaveBeenCalledWith("database connection", undefined)
+          expect(search).toHaveBeenCalledWith("database connection", undefined, expect.any(AbortSignal))
           expect(result.output).toBe('No relevant code found for "database connection".')
           expect(result.metadata.results).toEqual([])
         } finally {
@@ -279,4 +279,21 @@ describe("tool.semantic_search", () => {
       },
     })
   })
+  test("等待期间索引失效时不报告无搜索结果", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await provideTestInstance({ directory: tmp.path, fn: async () => {
+      const restore = stub()
+      const search = spyOn(ChipMateIndexing, "search").mockImplementation(async () => {
+        spyOn(ChipMateIndexing, "ready").mockReturnValue(false)
+        return []
+      })
+      try {
+        const tool = await initTool()
+        const result = await rt.runPromise(tool.execute({ query: "等待索引" }, baseCtx))
+        expect(result.output).not.toContain("No relevant")
+        expect(result.output).toContain("index is not ready yet")
+      } finally { restore(); search.mockRestore() }
+    } })
+  })
+
 })

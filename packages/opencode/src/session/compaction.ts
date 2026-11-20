@@ -11,7 +11,6 @@ import { SessionProcessor } from "./processor"
 import { Agent } from "@/agent/agent"
 import { Plugin } from "@/plugin"
 import { Config } from "@/config/config"
-import { NotFoundError } from "@/storage/storage"
 
 import { Cause, Effect, Layer, Context, Semaphore } from "effect"
 import * as DateTime from "effect/DateTime" // chipmate_change
@@ -27,6 +26,7 @@ import { ChipMateCompactionStatus } from "@/chipmate/session/compaction-status"
 import { ChipMatePartLifecycle } from "@/chipmate/session/part-lifecycle"
 import { SessionExport } from "@/chipmate/session-export"
 import { ChipMateSession } from "@/chipmate/session"
+import { pruneHistory } from "@/chipmate/session/prune-history"
 // chipmate_change end
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -163,6 +163,7 @@ export interface Interface {
   }) => Effect.Effect<"continue" | "stop">
   readonly create: (input: {
     sessionID: SessionID
+    messageID?: MessageID // chipmate_change - 手动精简与提示队列使用同一个持久化关联标识
     agent: string
     model: { providerID: ProviderV2.ID; modelID: ModelV2.ID }
     auto: boolean
@@ -279,45 +280,14 @@ const layer = Layer.effect(
       if (reason === "normal" && cfg.compaction?.prune !== true) return
       yield* Effect.logInfo("pruning", { reason })
 
-      const msgs = yield* session
-        .messages({ sessionID: input.sessionID })
-        .pipe(Effect.catchIf(NotFoundError.isInstance, () => Effect.succeed(undefined)))
-      if (!msgs) return
-
-      let total = 0
-      let pruned = 0
-      const toPrune: SessionV1.ToolPart[] = []
-      let turns = 0
-
-      loop: for (let msgIndex = msgs.length - 1; msgIndex >= 0; msgIndex--) {
-        const msg = msgs[msgIndex]
-        if (msg.info.role === "user") turns++
-        if (turns < 2) continue
-        if (msg.info.role === "assistant" && msg.info.summary) break loop
-        for (let partIndex = msg.parts.length - 1; partIndex >= 0; partIndex--) {
-          const part = msg.parts[partIndex]
-          if (part.type !== "tool") continue
-          if (part.state.status !== "completed") continue
-          if (PRUNE_PROTECTED_TOOLS.includes(part.tool)) continue
-          if (part.state.time.compacted) break loop
-          const estimate = Token.estimate(part.state.output)
-          total += estimate
-          if (total <= PRUNE_PROTECT) continue
-          pruned += estimate
-          toPrune.push(part)
-        }
-      }
-
-      yield* Effect.logInfo("found", { pruned, total })
-      if (pruned > PRUNE_MINIMUM) {
-        for (const part of toPrune) {
-          if (part.state.status === "completed") {
-            part.state.time.compacted = Date.now()
-            yield* session.updatePart(part)
-          }
-        }
-        yield* Effect.logInfo("pruned", { reason, count: toPrune.length })
-      }
+      const result = yield* pruneHistory({
+        sessionID: input.sessionID,
+        protect: PRUNE_PROTECT,
+        minimum: PRUNE_MINIMUM,
+        protectedTools: PRUNE_PROTECTED_TOOLS,
+        updatePart: session.updatePart,
+      }).pipe(Effect.provideService(Database.Service, database))
+      yield* Effect.logInfo("pruned", { reason, ...result })
     })
     // chipmate_change end
 
@@ -818,7 +788,11 @@ const layer = Layer.effect(
             time: { created: Date.now() },
             agent: original.agent,
             model: original.model,
-            format: original.format,
+            // chipmate_change start - replay cloning removes Effect Schema class identity
+            format: original.format?.type === "json_schema"
+              ? new SessionV1.OutputFormatJsonSchema(original.format)
+              : original.format,
+            // chipmate_change end
             tools: original.tools,
             system: original.system,
           })
@@ -897,14 +871,8 @@ const layer = Layer.effect(
       }
 
       if (fallback === "continue") {
-        const summary = summaryText(
-          (yield* session.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)).find(
-            (item) => item.info.id === msg.id,
-          ) ?? {
-            info: msg,
-            parts: [],
-          },
-        )
+        // chipmate_change - 只读取刚完成的摘要，避免每次压缩重新载入全量历史
+        const summary = summaryText({ info: msg, parts: yield* MessageV2.parts(msg.id) }) // chipmate_change
         if (flags.experimentalEventSystem) {
           if (summary)
             yield* events.publish(SessionEvent.Compaction.Ended, {
@@ -963,13 +931,14 @@ const layer = Layer.effect(
 
     const create = Effect.fn("SessionCompaction.create")(function* (input: {
       sessionID: SessionID
+      messageID?: MessageID // chipmate_change
       agent: string
       model: { providerID: ProviderV2.ID; modelID: ModelV2.ID }
       auto: boolean
       overflow?: boolean
     }) {
       const msg = yield* session.updateMessage({
-        id: MessageID.ascending(),
+        id: input.messageID ?? MessageID.ascending(), // chipmate_change
         role: "user",
         model: input.model,
         sessionID: input.sessionID,

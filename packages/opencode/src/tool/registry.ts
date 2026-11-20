@@ -62,6 +62,7 @@ import { Skill } from "../skill"
 import { Permission } from "@/permission"
 import { SessionStatus } from "@/session/status" // chipmate_change
 import { ChipMateSessions } from "@/chipmate-sessions/chipmate-sessions" // chipmate_change - provide ChipMateSessions.Service so the notify_user tool's init resolves
+import { Project } from "@/project/project" // chipmate_change
 import { Git } from "@/git" // chipmate_change
 import { BackgroundJob } from "@/background/job"
 import { RuntimeFlags } from "@/effect/runtime-flags"
@@ -508,6 +509,7 @@ export const node = LayerNode.suspend(() =>
       Ripgrep.node,
       Command.node,
       Git.node,
+      Project.node, // chipmate_change
       Bus.node,
       Auth.node,
       SessionStatus.node,

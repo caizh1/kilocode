@@ -1,3 +1,4 @@
+import { PrAutopilotTool } from "./pr-autopilot"
 import { ScheduledTaskTool } from "./scheduled-task"
 import { CodebaseSearchTool } from "../../tool/warpgrep"
 import { RecallTool } from "../../tool/recall"
@@ -134,6 +135,7 @@ export namespace ChipMateToolRegistry {
     return Effect.gen(function* () {
       const codebase = yield* CodebaseSearchTool
       const scheduled = yield* ScheduledTaskTool
+      const pr = yield* PrAutopilotTool
       const recall = yield* RecallTool
       const managerModels = yield* AgentManagerModelsTool
       const memory = yield* MemoryRecallTool
@@ -154,6 +156,7 @@ export namespace ChipMateToolRegistry {
       if (!notebook)
         return {
           scheduled,
+          pr,
           codebase,
           recall,
           managerModels,
@@ -177,6 +180,7 @@ export namespace ChipMateToolRegistry {
       }).pipe(Effect.provideService(Notebook.Service, notebook))
       return {
         scheduled,
+        pr,
         codebase,
         recall,
         managerModels,
@@ -202,6 +206,7 @@ export namespace ChipMateToolRegistry {
   export function build(
     tools: {
       scheduled?: Tool.Info
+      pr?: Tool.Info
       codebase: Tool.Info
       recall: Tool.Info
       managerModels: Tool.Info
@@ -233,6 +238,7 @@ export namespace ChipMateToolRegistry {
     return Effect.gen(function* () {
       const base = yield* Effect.all({
         ...(tools.scheduled ? { scheduled: Tool.init(tools.scheduled) } : {}),
+        ...(tools.pr ? { pr: Tool.init(tools.pr) } : {}),
         codebase: Tool.init(tools.codebase),
         recall: Tool.init(tools.recall),
         managerModels: Tool.init(tools.managerModels),
@@ -566,7 +572,7 @@ export namespace ChipMateToolRegistry {
     tool: Pick<Tool.Def, "id">,
     agent: Pick<Agent.Info, "name" | "mode" | "native" | "options">,
   ) {
-    if (tool.id === "scheduled_task") return agent.mode === "primary" && Flag.CHIPMATE_CLIENT === "vscode"
+    if (tool.id === "scheduled_task" || tool.id === "pr_autopilot") return agent.mode === "primary" && Flag.CHIPMATE_CLIENT === "vscode"
     if (UfsReviewAgent.active(agent))
       return new Set(["ufs_review", "question", "read", "grep", "glob", "list", "bash"]).has(tool.id)
     if (tool.id === "ufs_review") return false
@@ -594,6 +600,7 @@ export namespace ChipMateToolRegistry {
   export function extra(
     tools: {
       scheduled?: Tool.Def
+      pr?: Tool.Def
       codebase: Tool.Def
       analysis?: Tool.Def
       semantic?: Tool.Def
@@ -633,6 +640,7 @@ export namespace ChipMateToolRegistry {
   ): Tool.Def[] {
     return [
       ...(Flag.CHIPMATE_CLIENT === "vscode" && tools.scheduled ? [tools.scheduled] : []),
+      ...(Flag.CHIPMATE_CLIENT === "vscode" && tools.pr ? [tools.pr] : []),
       ...(cfg.experimental?.codebase_search === true ? [tools.codebase] : []),
       ...(tools.analysis ? [tools.analysis] : []),
       ...(cfg.experimental?.image_generation === true ? [tools.image] : []),

@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../services/enterprise-login"
 import { createHash } from "node:crypto"
 import path from "node:path"
 import * as vscode from "vscode"
@@ -49,7 +50,7 @@ export function registerPatentRadar(context: vscode.ExtensionContext, connection
   }
   context.subscriptions.push(
     panel,
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.patentRadar.scan",
       async (options?: { analysisModel?: PatentCenterModelSelection; restartRunId?: string }) => {
         if (!options?.restartRunId) return scan(false, options?.analysisModel)
@@ -60,7 +61,7 @@ export function registerPatentRadar(context: vscode.ExtensionContext, connection
         return scan(false, options.analysisModel, prepared.scope, prepared.confirmLargeClosure)
       },
     ),
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.patentRadar.scanModule",
       async (resource?: vscode.Uri | { analysisModel?: PatentCenterModelSelection }, resources?: vscode.Uri[]) => {
         const model = resource && !(resource instanceof vscode.Uri) ? resource.analysisModel : undefined
@@ -77,24 +78,24 @@ export function registerPatentRadar(context: vscode.ExtensionContext, connection
         return scan(false, model, prepared.scope, prepared.confirmLargeClosure)
       },
     ),
-    vscode.commands.registerCommand("chipmate.v2.patentRadar.manageModules", async () => {
+    registerEnterpriseCommand("chipmate.v2.patentRadar.manageModules", async () => {
       await manageModules(client, directory())
     }),
-    vscode.commands.registerCommand("chipmate.v2.patentRadar.open", async () => {
+    registerEnterpriseCommand("chipmate.v2.patentRadar.open", async () => {
       panel.open((await client.list(directory()).catch(() => []))[0])
     }),
-    vscode.commands.registerCommand("chipmate.v2.patentRadar.research", async () => {
+    registerEnterpriseCommand("chipmate.v2.patentRadar.research", async () => {
       const run = (await client.list(directory()))[0]
       if (!run) throw new Error("没有可重新检索的 Patent Radar 运行")
       panel.open(await client.research(directory(), run.id, server()))
     }),
-    vscode.commands.registerCommand("chipmate.v2.patentRadar.export", async () => {
+    registerEnterpriseCommand("chipmate.v2.patentRadar.export", async () => {
       const run = (await client.list(directory()))[0]
       if (!run) throw new Error("没有可导出的 Patent Radar 运行")
       const output = await client.export(directory(), run.id)
       await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(output.root))
     }),
-    vscode.commands.registerCommand("chipmate.v2.patentRadar.importReviews", async () => {
+    registerEnterpriseCommand("chipmate.v2.patentRadar.importReviews", async () => {
       const selected = await vscode.window.showOpenDialog({
         canSelectFiles: true,
         canSelectFolders: false,

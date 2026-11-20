@@ -537,7 +537,9 @@ test("worker validates, repairs, publishes, deduplicates, versions, and unpublis
     })
     assert.equal(undone.status, "UNDONE")
     assert.equal(await db.get("new-skill"), undefined)
-    assert.equal((await db.release("new-skill"))?.revision, 3)
+    // 撤销发布恢复下架前指向的版本；较新的不可变归档仍能按指定版本读取。
+    assert.equal((await db.release("new-skill"))?.revision, 2)
+    assert.equal((await db.release("new-skill", 3))?.revision, 3)
     assert.equal(
       (
         await db.undoPublication({

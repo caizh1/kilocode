@@ -104,6 +104,7 @@ export interface Host {
 
   /** Get the workspace/project root path. */
   workspacePath(): string | undefined
+  openMyPullRequests?(): Promise<null>
 
   /** Read the user's automatic branch naming preferences. */
   autoBranchNaming(): { enabled: boolean; prefix: string }

@@ -6,6 +6,7 @@ import { useLanguage } from "../../context/language"
 
 interface TranscriptSearchProps {
   onClose?: () => void
+  embedded?: boolean
 }
 
 export const TranscriptSearch: Component<TranscriptSearchProps> = (props) => {
@@ -72,7 +73,7 @@ export const TranscriptSearch: Component<TranscriptSearchProps> = (props) => {
 
   return (
     <Show when={search.active()}>
-      <div data-component="transcript-search" onKeyDown={onKeyDown}>
+      <div data-component="transcript-search" data-embedded={props.embedded ? "" : undefined} onKeyDown={onKeyDown}>
         <div data-slot="transcript-search-box">
           <input
             ref={inputRef}
@@ -138,38 +139,65 @@ export const TranscriptSearch: Component<TranscriptSearchProps> = (props) => {
             {search.index() + 1} / {search.count()}
           </span>
         </Show>
-        <div data-slot="transcript-search-nav">
-          <Tooltip value={language.t("chat.search.previousMatch")} placement="bottom">
-            <IconButton
-              icon="chevron-down"
-              size="small"
-              variant="ghost"
-              style={{ transform: "rotate(180deg)" }}
+        <Show
+          when={props.embedded}
+          fallback={
+            <div data-slot="transcript-search-nav">
+              <Tooltip value={language.t("chat.search.previousMatch")} placement="bottom">
+                <IconButton
+                  icon="chevron-down"
+                  size="small"
+                  variant="ghost"
+                  style={{ transform: "rotate(180deg)" }}
+                  onClick={prev}
+                  disabled={search.count() === 0}
+                  aria-label={language.t("chat.search.previousMatch")}
+                />
+              </Tooltip>
+              <Tooltip value={language.t("chat.search.nextMatch")} placement="bottom">
+                <IconButton
+                  icon="chevron-down"
+                  size="small"
+                  variant="ghost"
+                  onClick={next}
+                  disabled={search.count() === 0}
+                  aria-label={language.t("chat.search.nextMatch")}
+                />
+              </Tooltip>
+            </div>
+          }
+        >
+          <div data-slot="transcript-search-nav">
+            <button
+              type="button"
               onClick={prev}
-              disabled={search.count() === 0}
+              disabled={search.count() === 0 || search.invalid()}
               aria-label={language.t("chat.search.previousMatch")}
-            />
-          </Tooltip>
-          <Tooltip value={language.t("chat.search.nextMatch")} placement="bottom">
+            >
+              {language.t("task.header.previous")}
+            </button>
+            <button
+              type="button"
+              onClick={next}
+              disabled={search.count() === 0 || search.invalid()}
+              aria-label={language.t("chat.search.nextMatch")}
+            >
+              {language.t("task.header.next")}
+            </button>
+          </div>
+          <p data-slot="transcript-search-hint">{language.t("task.header.searchHint")}</p>
+        </Show>
+        <Show when={!props.embedded}>
+          <Tooltip value={language.t("chat.search.close")} placement="bottom">
             <IconButton
-              icon="chevron-down"
+              icon="close"
               size="small"
               variant="ghost"
-              onClick={next}
-              disabled={search.count() === 0}
-              aria-label={language.t("chat.search.nextMatch")}
+              onClick={close}
+              aria-label={language.t("chat.search.close")}
             />
           </Tooltip>
-        </div>
-        <Tooltip value={language.t("chat.search.close")} placement="bottom">
-          <IconButton
-            icon="close"
-            size="small"
-            variant="ghost"
-            onClick={close}
-            aria-label={language.t("chat.search.close")}
-          />
-        </Tooltip>
+        </Show>
       </div>
     </Show>
   )

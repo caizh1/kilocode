@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../enterprise-login"
 import * as vscode from "vscode"
 import type { ChipMateConnectionService } from "../cli-backend"
 import { readQwenAutocompleteConfig, qwenAutocompleteEnabled } from "./config"
@@ -30,12 +31,12 @@ export function registerQwenAutocompleteProvider(
   const reg = new QwenAutocompleteRegistration(context, connection, gate)
   context.subscriptions.push(reg)
   context.subscriptions.push(
-    vscode.commands.registerCommand("chipmate.v2.qwenAutocomplete.showLogs", showQwenAutocompleteLogs),
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand("chipmate.v2.qwenAutocomplete.showLogs", showQwenAutocompleteLogs),
+    registerEnterpriseCommand(
       "chipmate.v2.qwenAutocomplete.exportDiagnostics",
       exportQwenAutocompleteDiagnostics,
     ),
-    vscode.commands.registerCommand("chipmate.v2.qwenAutocomplete.smokeDiagnostics", () =>
+    registerEnterpriseCommand("chipmate.v2.qwenAutocomplete.smokeDiagnostics", () =>
       qwenDiagnosticSmoke(connection),
     ),
   )

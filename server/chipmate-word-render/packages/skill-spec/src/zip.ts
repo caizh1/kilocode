@@ -1,4 +1,5 @@
 import { inflateRawSync } from "node:zlib"
+import { pathError } from "./paths.ts"
 
 export interface ZipEntry {
   path: string
@@ -28,7 +29,8 @@ export function parseZip(input: Buffer, limits: ZipLimits): ZipEntry[] {
   const start = input.readUInt32LE(end + 16)
   if (count === 0xffff || size === 0xffffffff || start === 0xffffffff)
     throw new Error("ZIP64 archives are not supported")
-  if (count > limits.files || start + size > end) throw new Error("ZIP archive exceeds structural limits")
+  if (count > 10_000 || start + size !== end) throw new Error("ZIP archive exceeds structural limits")
+  if (input.readUInt16LE(end + 8) !== count) throw new Error("ZIP 分卷条目数量不一致")
 
   const files: ZipEntry[] = []
   const seen = new Set<string>()
@@ -50,34 +52,40 @@ export function parseZip(input: Buffer, limits: ZipLimits): ZipEntry[] {
     const local = input.readUInt32LE(offset + 42)
     const next = offset + 46 + nameBytes + extraBytes + commentBytes
     if (next > input.length || disk !== 0) throw new Error("ZIP central directory entry is malformed")
-    if ((flags & 1) !== 0) throw new Error("Encrypted ZIP entries are not allowed")
+    if ((flags & 0x41) !== 0) throw new Error("Encrypted ZIP entries are not allowed")
     if (method !== 0 && method !== 8) throw new Error("ZIP compression method is not supported")
-    const encoding = (flags & 0x800) !== 0 ? "utf8" : "latin1"
-    const name = input.subarray(offset + 46, offset + 46 + nameBytes).toString(encoding)
+    const rawName = input.subarray(offset + 46, offset + 46 + nameBytes)
+    const extra = input.subarray(offset + 46 + nameBytes, offset + 46 + nameBytes + extraBytes)
+    const name = filename(rawName, extra, flags)
     offset = next
-    if (name.endsWith("/")) continue
-    if (!safe(name, limits.pathBytes)) throw new Error(`Unsafe ZIP entry path: ${name}`)
-    const key = name.normalize("NFC").toLocaleLowerCase()
+    const path = name.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "")
+    const kind = (attrs >>> 16) & 0o170000
+    if (kind !== 0 && kind !== 0o100000 && kind !== 0o040000) throw new Error(`ZIP 包含软链接或不支持的文件类型：${name}`)
+    if (pathError(path, limits.pathBytes)) throw new Error(`Unsafe ZIP entry path: ${name}`)
+    if (name.endsWith("/") || kind === 0o040000) continue
+    const key = path.normalize("NFC").toLocaleLowerCase()
     if (seen.has(key)) throw new Error(`Duplicate or case-colliding ZIP path: ${name}`)
     seen.add(key)
     if (expanded > limits.fileBytes) throw new Error(`ZIP entry exceeds file size limit: ${name}`)
     total += expanded
     if (total > limits.totalBytes) throw new Error("ZIP archive exceeds extracted size limit")
     if (compressed === 0 && expanded > 0) throw new Error(`ZIP entry has an invalid compression ratio: ${name}`)
-    if (compressed > 0 && expanded / compressed > 1_000)
-      throw new Error(`ZIP entry exceeds compression ratio limit: ${name}`)
+    if (files.length >= limits.files) throw new Error("ZIP 文件数量超过限制")
     if (local + 30 > input.length || input.readUInt32LE(local) !== LOCAL)
       throw new Error(`ZIP local header is malformed: ${name}`)
     const localName = input.readUInt16LE(local + 26)
     const localExtra = input.readUInt16LE(local + 28)
+    if (input.readUInt16LE(local + 6) !== flags || input.readUInt16LE(local + 8) !== method ||
+      !input.subarray(local + 30, local + 30 + localName).equals(rawName))
+      throw new Error(`ZIP 本地头与目录记录不一致：${name}`)
     const begin = local + 30 + localName + localExtra
     const finish = begin + compressed
-    if (finish > input.length) throw new Error(`ZIP entry is truncated: ${name}`)
+    if (finish > start) throw new Error(`ZIP entry is truncated: ${name}`)
     const packed = input.subarray(begin, finish)
     const data = method === 0 ? Buffer.from(packed) : inflateRawSync(packed, { maxOutputLength: expanded + 1 })
     if (data.length !== expanded || crc32(data) !== checksum) throw new Error(`ZIP entry checksum mismatch: ${name}`)
     const mode = ((attrs >>> 16) & 0o777) || (name.startsWith("scripts/") ? 0o755 : 0o644)
-    files.push({ path: name, data, mode })
+    files.push({ path, data, mode })
   }
   if (offset !== start + size) throw new Error("ZIP central directory size does not match its entries")
   return files
@@ -94,17 +102,20 @@ function eocd(input: Buffer) {
   return -1
 }
 
-function safe(path: string, max: number) {
-  if (
-    !path ||
-    Buffer.byteLength(path) > max ||
-    path.startsWith("/") ||
-    /^[A-Za-z]:/.test(path) ||
-    path.includes("\\") ||
-    [...path].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
-  )
-    return false
-  return path.split("/").every((part) => part && part !== "." && part !== "..")
+function filename(raw: Buffer, extra: Buffer, flags: number) {
+  const decoder = new TextDecoder("utf-8", { fatal: true })
+  if (flags & 0x800) return decoder.decode(raw)
+  for (let offset = 0; offset + 4 <= extra.length;) {
+    const type = extra.readUInt16LE(offset)
+    const size = extra.readUInt16LE(offset + 2)
+    const next = offset + 4 + size
+    if (next > extra.length) throw new Error("ZIP 扩展记录长度无效")
+    if (type === 0x7075 && size >= 5 && extra[offset + 4] === 1 && extra.readUInt32LE(offset + 5) === crc32(raw))
+      return decoder.decode(extra.subarray(offset + 9, next))
+    offset = next
+  }
+  const high = [..."ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ "]
+  return [...raw].map((byte) => byte < 128 ? String.fromCharCode(byte) : high[byte - 128]).join("")
 }
 
 function crc32(data: Buffer) {

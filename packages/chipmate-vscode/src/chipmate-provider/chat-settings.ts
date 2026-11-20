@@ -10,6 +10,7 @@ export function buildChatSettingsMessage() {
     type: "chatSettingsLoaded" as const,
     settings: {
       shiftTabCyclesVariant: config.get<boolean>("shiftTabCyclesVariant", true),
+      promptPredictionEnabled: config.get<boolean>("promptPredictionEnabled", true),
     },
   }
 }
@@ -23,5 +24,5 @@ export function watchChatConfig(post: Post): vscode.Disposable {
 }
 
 export function validChatSetting(key: string, value: unknown) {
-  return key === "shiftTabCyclesVariant" && typeof value === "boolean"
+  return ["shiftTabCyclesVariant", "promptPredictionEnabled"].includes(key) && typeof value === "boolean"
 }

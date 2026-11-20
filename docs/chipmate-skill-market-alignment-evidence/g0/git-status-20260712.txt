@@ -11,7 +11,6 @@
  M packages/chipmate-vscode/src/MarketplacePanelProvider.ts
  M packages/chipmate-vscode/src/extension.ts
  M packages/chipmate-vscode/src/provider-actions.ts
- M packages/chipmate-vscode/src/services/agent-terminal/runtime.ts
  M packages/chipmate-vscode/src/services/autocomplete/__tests__/settings.spec.ts
  M packages/chipmate-vscode/src/services/autocomplete/index.ts
  M packages/chipmate-vscode/src/services/autocomplete/settings.ts
@@ -31,8 +30,6 @@
  M packages/chipmate-vscode/src/services/qwen-autocomplete/types.ts
  M packages/chipmate-vscode/src/shared/internal-offline.ts
  M packages/chipmate-vscode/src/test/extension.test.ts
- M packages/chipmate-vscode/tests/unit/agent-terminal-runtime.test.ts
- M packages/chipmate-vscode/tests/unit/agent-terminal-service.test.ts
  M packages/chipmate-vscode/tests/unit/document-artifact-card-service.test.ts
  M packages/chipmate-vscode/tests/unit/language-default.test.ts
  M packages/chipmate-vscode/tests/unit/marketplace-skills.test.ts

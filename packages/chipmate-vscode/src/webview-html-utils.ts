@@ -20,21 +20,9 @@ function joinCspDirectives(directives: string[]): string {
 /**
  * Build the full CSP policy string for a webview.
  */
-export function buildCspString(
-  cspSource: string,
-  nonce: string,
-  port?: number,
-  allowUnsafeEval = false,
-): string {
+export function buildCspString(cspSource: string, nonce: string, port?: number, audio = false): string {
   const connectSrc = buildConnectSrc(port)
-  const scriptSrc = [
-    "script-src",
-    `'nonce-${nonce}'`,
-    "'wasm-unsafe-eval'",
-    allowUnsafeEval ? "'unsafe-eval'" : undefined,
-  ]
-    .filter(Boolean)
-    .join(" ")
+  const scriptSrc = `script-src 'nonce-${nonce}' 'strict-dynamic' 'wasm-unsafe-eval'`
   const directives = [
     "default-src 'none'",
     `style-src 'unsafe-inline' ${cspSource}`,
@@ -42,6 +30,7 @@ export function buildCspString(
     // Allow the bundled Shiki highlighting worker (loaded as a webview resource).
     `worker-src ${cspSource}`,
     `font-src ${cspSource}`,
+    ...(audio ? [`media-src ${cspSource}`] : []),
     `connect-src ${cspSource} ${connectSrc}`,
     `img-src ${cspSource} data: https:`,
   ]

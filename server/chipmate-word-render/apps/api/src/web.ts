@@ -9,6 +9,7 @@ const ROUTES = [
   "/publish",
   "/me",
   "/analytics",
+  "/ai-requests",
   "/status",
   "/login",
   "/device",

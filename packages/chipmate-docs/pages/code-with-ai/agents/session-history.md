@@ -23,7 +23,7 @@ Different search surfaces cover different content and scopes:
 | [`chipmate session list --search`](#filter-session-titles) | Session titles | Current workspace, or every local workspace with `--all` |
 | [Ask ChipMate to recall past chats](#ask-chipmate-to-search-past-chats) | Titles and high-signal chat content | Current workspace and related Git worktrees |
 | [VS Code chat search](#search-the-open-chat-session) | Rendered content in the open session | Current chat session |
-| [VS Code Past chats](#add-a-past-chat-to-the-current-session) | Session titles and worktree names | Current workspace and related Git worktrees, including Agent Manager worktrees |
+| [VS Code Past chats](#add-a-past-chat-to-the-current-session) | 会话标题 | 当前项目及其 Git 工作树，包括 Agent Manager 工作树 |
 | [SQLite query](#query-sqlite-directly) | Any stored field you select | Entire selected local database |
 
 History and CLI list searches do **not** search message content. To find a string inside prompts or replies, ask ChipMate to search past chats or use a direct SQLite query.
@@ -58,7 +58,9 @@ ChipMate loads older messages while the search is active so the search covers th
 
 ### Add a past chat to the current session
 
-Type `@` in the chat input, select **Past chats**, and search by session title or worktree name. Selecting a result adds that past chat's content as context when you send the message from your current session. It does not switch or reopen sessions. Past chats includes sessions in the current workspace and related Git worktrees, including Agent Manager worktrees.
+在聊天输入框输入 `@`，选择 **历史会话（Past chats）**，按标题搜索并选中会话。列表显示会话所在的工作树。需要查看更早的匹配时选择 **继续加载**，查找归档会话时勾选 **包含已归档**。
+
+选中后，输入框插入 `@会话标题`。补充问题并发送，例如“根据这次排查，最新确认的原因是什么？”ChipMate 会在当前会话中按需读取相关历史页，也可以展开长消息和工具结果。历史会话保持原状。
 
 {% /tab %}
 {% tab label="JetBrains" %}
@@ -85,7 +87,7 @@ The JetBrains History search matches session titles, not chat content.
 3. Search for a session by title.
 4. Select a session, finish your message, and send it.
 
-ChipMate adds the selected chat history as context for your message. This does not switch the TUI to the selected session. Use `/sessions`, `/resume`, or `/continue` when you want to load a different session instead.
+ChipMate 会在当前会话中按需分页读取所引用的历史。要切换会话，可用 `/sessions`、`/resume` 或 `/continue`。
 
 {% /tab %}
 {% /tabs %}
@@ -100,7 +102,7 @@ Search my local sessions for "database disk image is malformed" and summarize th
 
 ChipMate's local recall search covers session titles, user and assistant text, file references, and failed tool errors in the current workspace and related Git worktrees. Every query term must occur somewhere in a matching session; exact phrases and user-authored matches rank higher.
 
-The search includes archived and child sessions. It excludes reasoning, synthetic or ignored text, successful tool output, file contents, and other metadata. ChipMate can then read the full chat history for a selected result.
+The search includes archived and child sessions. It excludes reasoning, synthetic or ignored text, successful tool output, file contents, and other metadata. ChipMate 可以根据命中的会话和消息位置继续读取，长消息按片段展开。
 
 ## Search with CLI commands
 

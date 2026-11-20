@@ -919,7 +919,7 @@ describe("ChipMateProvider.handleLoadMessages / focus mode freshness", () => {
       expect.objectContaining({ type: "sessionUpdated", session: expect.objectContaining({ id: current.id, title }) }),
     )
     await coordinator.handleMessage("sidebar", { type: "sessionSurface.draft.flush", key, clientSeq: 0, token })
-    expect(sent).toContainEqual({ type: "sessionSurface.draft.ack", key, clientSeq: 0, revision: 0 })
+    expect(sent).toContainEqual({ type: "sessionSurface.draft.ack", key, clientSeq: 0, revision: 0, draftKind: "barrier" })
   })
 
   it("stops background processes for the previous session when switching sessions", async () => {

@@ -40,6 +40,7 @@ const mockVscode = {
     language: "en",
     machineId: "test-machine",
     isTelemetryEnabled: false,
+    onDidChangeTelemetryEnabled: () => ({ dispose: noop }),
     shell: "/bin/bash",
     openExternal: noop,
   },
@@ -184,6 +185,9 @@ const mockVscode = {
     Automatic: 1,
   },
   Disposable: class {
+    static from(...items: Array<{ dispose: () => unknown }>) {
+      return new this(() => items.forEach((item) => item.dispose()))
+    }
     constructor(private callback: () => void = noop) {}
     dispose() {
       this.callback()
@@ -193,7 +197,7 @@ const mockVscode = {
     constructor(public options: unknown) {}
   },
   EventEmitter: class {
-    event = noop
+    event = () => ({ dispose: noop })
     fire = noop
     dispose = noop
   },

@@ -1,163 +1,1159 @@
 [data-component="scheduled-tasks"] {
-  max-width: 1200px;
-  margin: auto;
-  padding: 28px;
+  --schedule-border: var(--titanium-line-strong, var(--vscode-panel-border));
+  --text-base: var(--titanium-text);
+  --text-weak: var(--titanium-muted);
+  --background-base: var(--titanium-deep);
+  --input-base: var(--titanium-inset);
+  --surface-brand-base: var(--titanium-accent);
+  --surface-brand-hover: var(--titanium-accent-strong);
+  --surface-base-hover: var(--titanium-active);
+  --button-secondary-base: var(--titanium-raised);
+  --button-secondary-hover: var(--titanium-active);
+  --text-strong: var(--titanium-text);
+  --schedule-surface: linear-gradient(135deg, var(--titanium-raised), var(--titanium-glass));
+  --schedule-control-fill: linear-gradient(160deg, var(--titanium-raised), var(--titanium-glass));
+  --schedule-control-border: color-mix(in srgb, var(--titanium-line-strong) 78%, var(--titanium-text));
+  --schedule-control-shadow: inset 0 1px 0 var(--titanium-highlight), 0 2px 5px var(--titanium-shadow);
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   color: var(--text-base, var(--vscode-foreground));
-  font: 13px/1.6 var(--font-family-sans, var(--vscode-font-family));
-  display: grid;
-  gap: 24px;
+  font: 14px/1.5 var(--font-family-sans, var(--vscode-font-family));
+  background:
+    radial-gradient(circle at 58% -12%, color-mix(in srgb, var(--titanium-focus) 8%, transparent), transparent 42%),
+    linear-gradient(155deg, var(--titanium-canvas), var(--titanium-deep));
+}
+[data-component="scheduled-tasks"] * {
+  box-sizing: border-box;
+}
+[data-component="scheduled-tasks"] .codicon,
+[data-component="scheduled-task-card"] .codicon {
+  flex: 0 0 auto;
+  font-size: 16px;
 }
 [data-component="scheduled-tasks"] h1 {
-  font-size: 23px;
   margin: 0;
-  letter-spacing: -0.5px;
+  font-size: 23px;
+  font-weight: 600;
+  line-height: 1.4;
 }
 [data-component="scheduled-tasks"] h2 {
-  font-size: 16px;
   margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+[data-component="scheduled-tasks"] h3 {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 600;
 }
 [data-component="scheduled-tasks"] p {
-  margin: 4px 0;
+  margin: 0;
   color: var(--text-weak, var(--vscode-descriptionForeground));
 }
-.schedule-header,
-.schedule-row,
-.schedule-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
+[data-component="scheduled-tasks"] [data-component="button"] {
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  transition:
+    background-color 140ms,
+    border-color 140ms,
+    box-shadow 140ms;
+}
+[data-component="scheduled-tasks"] [data-component="button"][data-variant="secondary"] {
+  border: 1px solid var(--schedule-control-border);
+  background: var(--schedule-control-fill);
+  box-shadow: var(--schedule-control-shadow);
+}
+[data-component="scheduled-tasks"] [data-component="button"][data-variant="primary"] {
+  border: 1px solid color-mix(in srgb, var(--titanium-accent) 65%, #61bfff);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--titanium-accent) 74%, #008dff), var(--titanium-accent));
+  box-shadow:
+    inset 0 1px 0 #ffffff25,
+    0 2px 8px color-mix(in srgb, var(--titanium-accent) 22%, transparent);
+}
+[data-component="scheduled-tasks"] [data-component="button"][data-variant="primary"]:hover:not(:disabled) {
+  filter: brightness(1.12);
 }
 .schedule-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  min-height: 76px;
+  margin: 0 22px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--schedule-border);
 }
-.schedule-list,
-.schedule-editor,
-.schedule-detail {
-  border: 1px solid var(--border-base, var(--vscode-panel-border));
-  border-radius: 12px;
-  padding: 20px;
-  background: var(--surface-raised-base, var(--vscode-editor-background));
-  box-shadow: 0 3px 16px #17264008;
+.schedule-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.schedule-heading > .codicon {
+  font-size: 24px;
+}
+.schedule-heading p {
+  padding-left: 18px;
+  border-left: 1px solid var(--schedule-border);
+}
+.schedule-content {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 22px 24px;
+}
+.schedule-tabs {
+  display: flex;
+  gap: 18px;
+  padding-top: 16px;
+  border-bottom: 1px solid var(--schedule-border);
+}
+.schedule-tabs [data-component="button"] {
+  gap: 8px;
+  padding: 10px 16px;
+  height: 42px;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  font-size: 15px;
+  font-weight: 600;
+}
+.schedule-tabs [aria-selected="true"] {
+  color: var(--titanium-accent-strong, var(--vscode-textLink-foreground));
+  background: color-mix(in srgb, var(--vscode-button-background) 18%, transparent);
+  border-bottom-color: var(--vscode-focusBorder);
+}
+.schedule-count {
+  border-radius: 8px;
+  padding: 0 7px;
+  font-size: 12px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.schedule-filters {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin: 20px 0;
+}
+.schedule-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.schedule-field > label {
+  color: var(--text-weak);
+}
+.schedule-field [data-component="select"] {
+  min-width: 0;
+  width: 100%;
+}
+.schedule-field [data-slot="select-select-trigger"] {
+  justify-content: space-between;
+  width: 100%;
+  min-height: 32px;
+  border: 1px solid var(--schedule-border);
+  background: var(--input-base);
+}
+.schedule-field [data-slot="select-select-trigger"] > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.schedule-field > label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.schedule-filters .schedule-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  width: 352px;
+  max-width: 100%;
+  flex: 0 1 352px;
+  min-height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--schedule-control-border);
+  border-radius: 6px;
+  background: var(--schedule-control-fill);
+  box-shadow: var(--schedule-control-shadow);
+}
+.schedule-filters .schedule-field:last-child {
+  width: 260px;
+  flex-basis: 260px;
+}
+.schedule-filters .schedule-field > label {
+  flex: 0 0 auto;
+  color: var(--text-base);
+  white-space: nowrap;
+}
+.schedule-filters .schedule-field > [data-component="select"] {
+  flex: 1;
+}
+[data-component="scheduled-tasks"] .schedule-filters [data-slot="select-select-trigger"] {
+  padding: 0;
+  min-height: 36px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 15px;
+}
+.schedule-filters .schedule-field:focus-within {
+  outline: 2px solid var(--titanium-focus);
+  outline-offset: 2px;
+}
+.schedule-panel {
+  min-width: 0;
+  border: 1px solid var(--schedule-border);
+  border-radius: 9px;
+  background: var(--schedule-surface);
+  box-shadow:
+    inset 0 1px 0 var(--titanium-highlight),
+    0 4px 18px color-mix(in srgb, var(--titanium-shadow) 30%, transparent);
+  overflow: hidden;
+}
+.schedule-task-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 26fr) minmax(0, 13fr) minmax(0, 13fr) minmax(0, 11fr) minmax(0, 37fr);
+  align-items: center;
+  gap: 0;
+}
+.schedule-table-head {
+  padding: 12px 18px;
+  background: color-mix(in srgb, var(--text-base) 3%, transparent);
+  border-bottom: 1px solid var(--schedule-border);
+  color: var(--text-weak);
+  font-weight: 500;
 }
 .schedule-row {
-  padding: 16px 0;
-  border-bottom: 1px solid var(--border-base, var(--vscode-panel-border));
-}
-.schedule-row:last-child {
-  border-bottom: 0;
+  min-height: 82px;
+  margin: 0 6px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--schedule-border);
 }
 .schedule-summary {
-  flex: 1 1 230px;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
+}
+.schedule-row[data-selected="true"] {
+  box-shadow: inset 3px 0 var(--titanium-focus);
+  background: color-mix(in srgb, var(--titanium-active) 50%, transparent);
+}
+.schedule-title-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 .schedule-title {
+  color: inherit;
   font: inherit;
   font-weight: 600;
-  color: inherit;
-  background: none;
+  font-size: 15px;
+  background: transparent;
   border: 0;
   padding: 0;
   text-align: left;
   cursor: pointer;
-  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .schedule-title:focus-visible {
   outline: 2px solid var(--vscode-focusBorder);
   outline-offset: 3px;
 }
-.schedule-summary small,
-.schedule-summary > span {
-  color: var(--text-weak, var(--vscode-descriptionForeground));
-}
-.schedule-status {
-  border-radius: 20px;
-  padding: 3px 10px;
-  background: var(--surface-base, var(--vscode-badge-background));
+.schedule-summary .schedule-excerpt {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  padding-left: 26px;
+  font-size: 13px;
+  line-height: 18px;
 }
-.schedule-status[data-status="completed"] {
-  color: var(--vscode-testing-iconPassed, #208548);
+.schedule-summary small {
+  color: var(--text-weak);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  padding-left: 26px;
 }
-.schedule-status[data-status="failed"],
-.schedule-error {
-  color: var(--vscode-errorForeground, #bd3434);
+.schedule-summary small .codicon {
+  font-size: 13px;
 }
-.schedule-status[data-status="waiting"] {
-  color: var(--vscode-textLink-foreground, #286dd6);
+.schedule-rule,
+.schedule-next,
+.schedule-panel-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-wrap: anywhere;
+}
+.schedule-rule,
+.schedule-next {
+  font-size: 13px;
 }
 .schedule-actions {
-  flex: 0 1 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.schedule-row .schedule-actions [data-component="button"] {
+  padding: 3px 4px;
+  font-size: 13px;
+  min-height: 28px;
+  gap: 5px;
+}
+.schedule-link {
+  color: var(--titanium-accent-strong, var(--vscode-textLink-foreground));
+}
+.schedule-panel-note {
+  padding: 12px 18px;
+  color: var(--text-weak);
+  font-size: 12px;
+}
+.schedule-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 56px 18px;
+  text-align: center;
+}
+.schedule-empty > .codicon {
+  font-size: 32px;
+  color: var(--text-weak);
+}
+.schedule-empty p {
+  max-width: 320px;
+}
+.schedule-error {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  flex: 0 0 auto;
+  margin: 12px 22px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--vscode-errorForeground);
+  border-radius: 8px;
+  color: var(--vscode-errorForeground);
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow: auto;
+}
+.schedule-error > span {
+  display: flex;
+  align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+.schedule-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.schedule-editor-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 18px 22px;
+}
+.schedule-editor-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 2.1fr) minmax(230px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.schedule-editor-fields {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.schedule-form-section {
+  padding: 16px 18px;
+  display: grid;
+  gap: 12px;
+}
+.schedule-form-section h2,
+.schedule-preview h2 {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-bottom: 2px;
+}
+.schedule-form-section [data-component="input"] {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+.schedule-form-section [data-slot="input-label"] {
+  padding-top: 6px;
+}
+[data-component="scheduled-tasks"] .schedule-form-section [data-variant="normal"] [data-slot="input-wrapper"] {
+  border-radius: 6px;
+  border-color: var(--schedule-control-border);
+  background: var(--schedule-control-fill);
+  box-shadow: var(--schedule-control-shadow);
+}
+[data-component="scheduled-tasks"] .schedule-editor textarea[data-slot="input-input"] {
+  min-height: min(118px, 25vh);
+  max-height: min(150px, 30vh);
+  overflow-y: auto;
 }
 .schedule-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
+  gap: 16px;
 }
-.schedule-editor {
-  display: grid;
-  gap: 18px;
-  max-width: 880px;
+.schedule-rule-grid {
+  grid-template-columns: 1fr 0.85fr 1.3fr;
 }
-.schedule-field {
+.schedule-rule-grid [data-component="input"] {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  min-width: 0;
+  gap: 7px;
 }
-.schedule-field > span {
-  font-weight: 500;
+.schedule-rule-grid [data-slot="input-label"] {
+  padding: 0;
 }
-.schedule-field button {
-  max-width: 100%;
-  overflow-wrap: anywhere;
+.schedule-config .schedule-field {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
 }
-.schedule-empty {
-  text-align: center;
-  padding: 50px 16px;
+.schedule-config [data-component="input"] {
+  grid-template-columns: 132px minmax(0, 1fr);
 }
 .schedule-preview {
+  padding: 16px;
+}
+.schedule-preview > p {
+  padding: 24px 0;
+}
+.schedule-preview ol {
+  list-style: none;
+  margin: 14px 0;
+  padding: 0;
+  border-top: 1px solid var(--schedule-border);
+}
+.schedule-preview li {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--schedule-border);
+}
+.schedule-preview-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.schedule-preview-footer small {
+  color: var(--text-weak);
+  overflow-wrap: anywhere;
+}
+.schedule-editor-footer {
+  flex: 0 0 auto;
+  padding: 14px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-top: 1px solid var(--schedule-border);
+  background: var(--background-base);
+}
+.schedule-editor-footer > span {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--text-weak);
+  font-size: 12px;
+}
+.schedule-editor-footer .schedule-actions {
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+.schedule-history {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.schedule-history[data-detail="true"] {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+}
+.schedule-run-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(94px, 1fr) 80px;
+  align-items: center;
+  gap: 12px;
+}
+.schedule-run-row {
+  width: calc(100% - 12px);
+  margin: 0 6px;
+  padding: 16px 12px;
+  min-height: 56px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--schedule-border);
+  cursor: pointer;
+}
+.schedule-run-row:hover {
+  background: var(--surface-base-hover);
+}
+.schedule-run-row[data-selected="true"] {
+  background: var(--surface-interactive-weak, var(--vscode-list-activeSelectionBackground));
+  box-shadow: inset 3px 0 var(--vscode-focusBorder);
+}
+.schedule-run-row:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: -2px;
+}
+.schedule-run-row time {
+  font-size: 13px;
+  color: var(--text-base);
+}
+.schedule-detail {
+  padding: 18px;
+}
+.schedule-detail-heading,
+.schedule-detail-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.schedule-detail-heading h2 {
+  font-size: 20px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.schedule-detail-status {
+  justify-content: flex-start;
+  margin: 16px 0;
+}
+.schedule-detail-status time {
+  display: flex;
+  align-items: center;
   gap: 7px;
-  padding: 14px;
-  border-radius: 8px;
-  background: var(--surface-base, var(--vscode-textCodeBlock-background));
+  color: var(--text-weak);
+}
+.schedule-detail .schedule-reason {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--schedule-border);
+  border-radius: 6px;
+  color: var(--text-base);
+  background: var(--schedule-control-fill);
+  overflow-wrap: anywhere;
+}
+.schedule-detail-section {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--schedule-border);
+}
+.schedule-detail dl {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 0;
+}
+.schedule-detail dt {
+  color: var(--text-weak);
+}
+.schedule-detail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 .schedule-detail pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: inherit;
-}
-.schedule-error {
+  max-height: 240px;
+  overflow: auto;
   padding: 12px;
-  border: 1px solid currentColor;
-  border-radius: 8px;
-  overflow-wrap: anywhere;
+  border: 1px solid var(--schedule-border);
+  border-radius: 6px;
+  background: var(--schedule-control-fill);
 }
-@media (max-width: 600px) {
-  [data-component="scheduled-tasks"] {
-    padding: 14px;
-    gap: 16px;
+.schedule-config {
+  gap: 8px;
+}
+[data-component="scheduled-tasks"][data-editing="true"] .schedule-header {
+  min-height: 54px;
+  padding: 10px 0;
+}
+@media (max-width: 860px) {
+  .schedule-heading p {
+    display: none;
   }
-  .schedule-grid {
-    grid-template-columns: 1fr;
+  .schedule-task-columns {
+    grid-template-columns: minmax(140px, 1.6fr) minmax(90px, 1fr) 90px 78px;
   }
-  .schedule-actions {
-    width: 100%;
+  .schedule-table-head.schedule-task-columns > :last-child {
+    display: none;
   }
-  .schedule-list,
-  .schedule-editor,
+  .schedule-row .schedule-actions {
+    grid-column: 1 / -1;
+    padding-left: 24px;
+  }
+}
+@media (max-width: 760px) {
+  .schedule-editor-columns,
+  .schedule-history[data-detail="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .schedule-preview {
+    order: 2;
+  }
+  .schedule-config .schedule-field,
+  .schedule-config [data-component="input"] {
+    grid-template-columns: 100px minmax(0, 1fr);
+  }
+}
+@media (max-width: 520px) {
+  .schedule-header {
+    margin: 0 12px;
+    padding: 12px 0;
+    min-height: 62px;
+    gap: 10px;
+  }
+  .schedule-heading {
+    gap: 10px;
+  }
+  [data-component="scheduled-tasks"] h1 {
+    font-size: 18px;
+  }
+  .schedule-content {
+    padding: 0 12px 16px;
+  }
+  .schedule-tabs {
+    gap: 6px;
+  }
+  .schedule-tabs [data-component="button"] {
+    font-size: 13px;
+    padding: 8px 10px;
+  }
+  .schedule-filters {
+    margin: 14px 0;
+    gap: 10px;
+  }
+  .schedule-filters .schedule-field {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+  .schedule-table-head.schedule-task-columns {
+    display: none;
+  }
+  .schedule-task-columns {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+  .schedule-summary {
+    grid-column: 1;
+  }
+  .schedule-row > .schedule-status {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .schedule-rule,
+  .schedule-next {
+    grid-column: 1 / -1;
+  }
+  .schedule-row .schedule-actions {
+    padding: 4px 0 0;
+    gap: 8px;
+  }
+  .schedule-editor-scroll {
+    padding: 14px 12px;
+  }
+  .schedule-form-section {
+    padding: 14px 12px;
+  }
+  .schedule-form-section [data-component="input"],
+  .schedule-config .schedule-field {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+  }
+  .schedule-form-section [data-slot="input-label"] {
+    padding: 0;
+  }
+  .schedule-rule-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .schedule-editor-footer {
+    padding: 12px;
+    flex-wrap: wrap;
+  }
+  .schedule-editor-footer > span {
+    flex: 1 1 100%;
+  }
+  .schedule-editor-footer .schedule-actions {
+    margin-left: auto;
+  }
+  .schedule-run-columns {
+    grid-template-columns: minmax(0, 1fr) 94px 76px;
+    gap: 7px;
+  }
+  .schedule-run-row,
+  .schedule-table-head {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+  .schedule-run-row .schedule-title-line {
+    gap: 6px;
+    font-size: 12px;
+  }
+  .schedule-run-row .schedule-title-line > .codicon {
+    display: none;
+  }
   .schedule-detail {
     padding: 14px;
   }
-  .schedule-actions > * {
-    flex-shrink: 0;
+}
+[data-component="scheduled-tasks"][data-tab="runs"] .schedule-header {
+  min-height: 54px;
+  padding: 10px 0;
+}
+[data-tab="runs"] .schedule-heading p {
+  display: none;
+}
+[data-tab="runs"] .schedule-tabs {
+  padding-top: 8px;
+}
+[data-tab="runs"] .schedule-filters {
+  margin: 16px 0;
+}
+.schedule-history-list {
+  align-self: stretch;
+  min-height: min(540px, 70vh);
+}
+.schedule-history .schedule-run-row {
+  padding-top: 12px;
+  padding-bottom: 12px;
+  min-height: 46px;
+}
+.schedule-detail-section {
+  margin-top: 14px;
+  padding-top: 12px;
+}
+.schedule-detail dl {
+  gap: 6px 12px;
+}
+
+.schedule-select-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.schedule-affix-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.schedule-affix-field > label {
+  color: var(--text-base);
+  font-size: 13px;
+  line-height: 18px;
+}
+.schedule-affix-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--schedule-control-border);
+  border-radius: 6px;
+  background: var(--schedule-control-fill);
+  box-shadow: var(--schedule-control-shadow);
+}
+.schedule-affix-control:focus-within {
+  outline: 2px solid var(--titanium-focus);
+  outline-offset: 1px;
+}
+[data-component="scheduled-tasks"] .schedule-affix-control [data-component="input"] {
+  display: block;
+  flex: 1;
+  min-width: 0;
+}
+[data-component="scheduled-tasks"] .schedule-affix-control [data-slot="input-wrapper"] {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+[data-component="scheduled-tasks"] .schedule-affix-control [data-slot="input-input"] {
+  padding: 3px 0;
+  min-height: 28px;
+  font-size: 14px;
+}
+.schedule-field-unit {
+  color: var(--text-weak);
+  white-space: nowrap;
+}
+.schedule-config .schedule-affix-field {
+  display: grid;
+  grid-template-columns: 132px minmax(0, 1fr);
+  align-items: center;
+  gap: 14px;
+}
+[data-component="scheduled-tasks"] .schedule-form-section [data-slot="input-label"] {
+  font-size: 14px;
+  color: var(--text-base);
+}
+[data-component="scheduled-tasks"] .schedule-form-section [data-slot="input-input"] {
+  font-size: 14px;
+}
+.schedule-form-section h2 > .codicon,
+.schedule-preview h2 > .codicon {
+  font-size: 20px;
+}
+.schedule-preview li {
+  min-height: 40px;
+}
+.schedule-preview li > .codicon {
+  font-size: 18px;
+}
+.schedule-preview-footer {
+  padding-top: 4px;
+}
+.schedule-editor-footer {
+  min-height: 54px;
+  background: var(--schedule-surface);
+}
+.schedule-editor-footer [data-component="button"] {
+  min-height: 36px;
+  padding: 6px 20px;
+}
+[data-editing="true"] .schedule-heading h1 {
+  padding-left: 16px;
+  border-left: 1px solid var(--schedule-control-border);
+}
+[data-component="scheduled-tasks"] .schedule-form-section [data-slot="input-wrapper"]:focus-within {
+  border-color: var(--titanium-focus);
+  box-shadow: 0 0 0 1px var(--titanium-focus-ring);
+}
+.schedule-history .schedule-status {
+  border-radius: 14px;
+  font-size: 13px;
+  padding: 2px 8px;
+}
+.schedule-detail-heading h2 > .codicon {
+  font-size: 22px;
+}
+.schedule-detail [data-component="button"] {
+  min-height: 32px;
+}
+.schedule-row .schedule-actions {
+  gap: 2px;
+}
+.schedule-row .schedule-actions > [data-component="button"] + [data-component="button"] {
+  border-left: 1px solid var(--schedule-border);
+  border-radius: 0;
+}
+.vscode-light [data-component="scheduled-tasks"] {
+  --schedule-control-border: var(--titanium-line-strong);
+}
+@media (max-width: 760px) {
+  .schedule-config .schedule-affix-field {
+    grid-template-columns: 100px minmax(0, 1fr);
   }
+}
+@media (max-width: 520px) {
+  .schedule-filters .schedule-field,
+  .schedule-filters .schedule-field:last-child {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .schedule-config .schedule-affix-field {
+    display: flex;
+    align-items: stretch;
+    gap: 7px;
+  }
+  .schedule-summary .schedule-excerpt,
+  .schedule-summary small {
+    padding-left: 26px;
+  }
+  [data-editing="true"] .schedule-heading h1 {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+/* 与设计稿的正文边界和表格基线对齐。 */
+.schedule-content {
+  padding-left: 18px;
+  padding-right: 18px;
+}
+.schedule-tabs {
+  padding-top: 18px;
+  margin-left: 4px;
+  margin-right: 4px;
+}
+.schedule-filters {
+  margin-left: 4px;
+  margin-right: 4px;
+}
+[data-tab="runs"] .schedule-content {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+[data-tab="runs"] .schedule-tabs {
+  padding-top: 4px;
+}
+[data-tab="runs"] .schedule-filters .schedule-field {
+  min-height: 34px;
+  flex: 0 1 260px;
+}
+[data-component="scheduled-tasks"][data-tab="runs"] .schedule-filters [data-slot="select-select-trigger"] {
+  min-height: 32px;
+}
+.schedule-history[data-detail="true"] {
+  grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr);
+}
+@media (max-width: 760px) {
+  .schedule-history[data-detail="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 520px) {
+  .schedule-content,
+  [data-tab="runs"] .schedule-content {
+    padding-left: 12px;
+    padding-right: 12px;
+  }
+  .schedule-tabs,
+  .schedule-filters {
+    margin-left: 0;
+    margin-right: 0;
+  }
+  [data-tab="runs"] .schedule-filters .schedule-field {
+    flex: 1 1 100%;
+  }
+}
+/* 选择器沿用共享交互，前缀图标留在正常布局中。 */
+.schedule-select-control {
+  min-width: 0;
+  width: 100%;
+}
+.schedule-select-control[data-prefix="true"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 12px;
+  border: 1px solid var(--schedule-control-border);
+  border-radius: 6px;
+  background: var(--schedule-control-fill);
+  box-shadow: var(--schedule-control-shadow);
+}
+.schedule-select-prefix {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  cursor: pointer;
+}
+.schedule-select-control[data-prefix="true"] > [data-component="select"] {
+  flex: 1;
+}
+[data-component="scheduled-tasks"] .schedule-select-control[data-prefix="true"] [data-slot="select-select-trigger"] {
+  padding-left: 0;
+  min-height: 30px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.schedule-select-control[data-prefix="true"]:focus-within {
+  outline: 2px solid var(--titanium-focus);
+  outline-offset: 1px;
+}
+.schedule-filters .schedule-select-control {
+  flex: 1;
+  width: auto;
+}
+[data-component="scheduled-tasks"] .schedule-tabs [data-component="button"] {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  font-weight: 500;
+}
+[data-component="scheduled-tasks"] .schedule-tabs [aria-selected="true"] {
+  color: var(--titanium-text);
+  border-bottom-color: var(--titanium-focus);
+  background: color-mix(in srgb, var(--titanium-active) 85%, transparent);
+}
+.schedule-plan {
+  padding-top: 14px;
+  padding-bottom: 14px;
+  gap: 8px;
+}
+.schedule-plan .schedule-field > label {
+  font-size: 13px;
+  line-height: 18px;
+}
+[data-component="scheduled-tasks"] {
+  --schedule-surface: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--titanium-active) 55%, var(--titanium-glass)),
+    var(--titanium-glass)
+  );
+  --schedule-control-fill: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--titanium-active) 60%, var(--titanium-raised)),
+    var(--titanium-glass)
+  );
+}
+.schedule-run-row time {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.schedule-preview ol {
+  margin: 12px 0;
+}
+.schedule-preview li {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+@media (min-width: 761px) {
+  .schedule-editor-scroll {
+    padding-right: 30px;
+  }
+}
+[data-component="scheduled-tasks"] [data-component="button"]:focus-visible {
+  outline: 2px solid var(--titanium-focus);
+  outline-offset: 2px;
+}
+[data-component="scheduled-tasks"] [data-component="button"][data-variant="secondary"]:hover:not(:disabled) {
+  border-color: var(--titanium-focus);
+}
+.schedule-task-content {
+  padding-bottom: 13px;
+}
+.schedule-plan {
+  padding-top: 11px;
+  padding-bottom: 11px;
+}
+[data-component="scheduled-tasks"]
+  .schedule-config
+  .schedule-select-control[data-prefix="true"]
+  [data-slot="select-select-trigger"] {
+  min-height: 28px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.schedule-config .schedule-affix-control {
+  min-height: 30px;
+}
+@media (min-width: 761px) {
+  [data-component="scheduled-tasks"] {
+    padding-bottom: 8px;
+  }
+  .schedule-config {
+    gap: 4px;
+  }
+  .schedule-config h2 {
+    line-height: 1.3;
+  }
+  .schedule-editor-footer {
+    padding-top: 18px;
+    padding-bottom: 18px;
+  }
+}
+
+.schedule-context-info,
+.schedule-binding-warning,
+.schedule-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-weak);
+  font-size: 12px;
+}
+.schedule-context-info,
+.schedule-binding-warning,
+.schedule-session-target {
+  grid-column: 1 / -1;
+}
+.schedule-context-info {
+  padding-top: 12px;
+}
+.schedule-session-target {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+  min-width: 0;
+}
+.schedule-session-target > .schedule-field {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.schedule-session-target > [data-component="button"] {
+  flex: 0 0 auto;
+  margin-bottom: 2px;
+}
+.schedule-binding-warning {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--vscode-editorWarning-foreground, #cca700);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 10%, transparent);
+  overflow-wrap: anywhere;
+}
+.schedule-binding-warning > div {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.schedule-binding-warning p {
+  margin: 4px 0;
+}
+.schedule-notice {
+  padding: 8px 22px;
+  color: var(--vscode-testing-iconPassed, #69bd86);
+}
+@media (max-width: 520px) {
+  .schedule-session-target {
+    flex-wrap: wrap;
+  }
+  .schedule-session-target > .schedule-field {
+    flex-basis: 100%;
+  }
+}
+.schedule-session-settings {
+  display: contents;
 }

@@ -106,10 +106,6 @@ export const layer = Layer.effect(
         tool: input.tool,
       }
 
-      // chipmate_change start
-      yield* ChipMateQuestion.guardFollowup(input.sessionID, () => new RejectedError())
-      // chipmate_change end
-
       pending.set(id, { info, deferred })
       yield* events.publish(Event.Asked, info)
 

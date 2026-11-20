@@ -2,6 +2,8 @@ import { Effect, Schema } from "effect"
 import * as Tool from "@/tool/tool"
 import { InstanceState } from "@/effect/instance-state"
 import { Session } from "@/session/session"
+import { Database } from "@opencode-ai/core/database/database"
+import { planWrites, type PlanWriteCursor } from "@/chipmate/session/history-metadata"
 import { PlanFile } from "@/chipmate/plan-file"
 import EXIT_DESCRIPTION from "@/tool/plan-exit.txt"
 
@@ -20,6 +22,7 @@ export const PlanExitTool = Tool.define(
   "plan_exit",
   Effect.gen(function* () {
     const session = yield* Session.Service
+    const database = yield* Database.Service
 
     return {
       description: EXIT_DESCRIPTION,
@@ -32,9 +35,19 @@ export const PlanExitTool = Tool.define(
           // global plans dir), so still fall through to locate()'s recovery.
           const resolved = params.path ? PlanFile.resolve(params.path, instance) : undefined
           const target = resolved ?? Session.plan(info, instance)
-          // fetch fresh messages so written() sees a write from this same turn
-          const messages = yield* session.messages({ sessionID: ctx.sessionID })
-          const file = yield* Effect.promise(() => PlanFile.locate(target, messages, info, instance, ctx.agent))
+          // 优先读取实际计划文件；回退恢复按页逆序查找，不累计全量工具正文。
+          const file = yield* Effect.gen(function* () {
+            const saved = yield* Effect.promise(() => PlanFile.locate(target, [], info, instance, ctx.agent))
+            if (saved) return saved
+            let before: PlanWriteCursor | undefined
+            while (true) {
+              const page = yield* planWrites({ sessionID: ctx.sessionID, agent: ctx.agent, before }).pipe(Effect.provideService(Database.Service, database))
+              const found = yield* Effect.promise(() => PlanFile.fromPaths(page.map((row) => row.path), target, instance))
+              if (found) return found
+              if (page.length < 50) return
+              before = page.at(-1)!
+            }
+          })
           if (!file) {
             const plan = PlanFile.display(target, instance)
             const rejected = params.path && !resolved

@@ -1,3 +1,6 @@
+import { readHistoryParts } from "@/chipmate/session/history-body" // chipmate_change
+import { readContextPage, type ContextMarker } from "@/chipmate/session/context-page" // chipmate_change
+import { resolveStoredPart } from "@/chipmate/storage/resource" // chipmate_change
 import { SessionID, MessageID } from "./schema"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { ProviderV2 } from "@opencode-ai/core/provider"
@@ -25,7 +28,6 @@ import { NotFoundError } from "@/storage/storage"
 import { and } from "drizzle-orm"
 import { desc } from "drizzle-orm"
 import { eq } from "drizzle-orm"
-import { inArray } from "drizzle-orm"
 import { lt } from "drizzle-orm"
 import { or } from "drizzle-orm"
 import { MessageTable, PartTable, SessionTable } from "@opencode-ai/core/session/sql"
@@ -201,7 +203,7 @@ export function stripMessageMetadata(info: Info): Info {
 }
 // chipmate_change end
 
-  // chipmate_change start - apply stripping and persisted format hydration inside helpers so all read paths are covered
+// chipmate_change start - apply stripping and persisted format hydration inside helpers so all read paths are covered
 const info = (row: typeof MessageTable.$inferSelect) =>
   ChipMateSessionMessageInfo.hydrate(
     stripMessageMetadata({
@@ -212,29 +214,23 @@ const info = (row: typeof MessageTable.$inferSelect) =>
   )
 
 const part = (row: typeof PartTable.$inferSelect) =>
-  stripPartMetadata({
+  resolveStoredPart(stripPartMetadata({
     ...row.data,
     id: row.id,
     sessionID: row.session_id,
     messageID: row.message_id,
-  } as Part)
+  } as Part))
 // chipmate_change end
 
 const older = (row: Cursor) =>
   or(lt(MessageTable.time_created, row.time), and(eq(MessageTable.time_created, row.time), lt(MessageTable.id, row.id)))
 
-function hydrate(db: Database.Interface["db"], rows: (typeof MessageTable.$inferSelect)[]) {
+function hydrate(rows: (typeof MessageTable.$inferSelect)[], bodyLimit?: number) { // chipmate_change
   const ids = rows.map((row) => row.id)
   const partByMessage = new Map<string, Part[]>()
   return Effect.gen(function* () {
     if (ids.length > 0) {
-      const partRows = yield* db
-        .select()
-        .from(PartTable)
-        .where(inArray(PartTable.message_id, ids))
-        .orderBy(PartTable.message_id, PartTable.id)
-        .all()
-        .pipe(Effect.orDie)
+      const partRows = yield* readHistoryParts(ids, bodyLimit) // chipmate_change
       for (const row of partRows) {
         const next = part(row)
         const list = partByMessage.get(row.message_id)
@@ -559,6 +555,7 @@ export function toModelMessages(
 }
 
 export const page = Effect.fn("MessageV2.page")(function* (input: {
+  bodyLimit?: number // chipmate_change
   sessionID: SessionID
   limit: number
   before?: string
@@ -592,7 +589,7 @@ export const page = Effect.fn("MessageV2.page")(function* (input: {
 
   const more = rows.length > input.limit
   const slice = more ? rows.slice(0, input.limit) : rows
-  const items = yield* hydrate(db, slice)
+  const items = yield* hydrate(slice, input.bodyLimit) // chipmate_change
   items.reverse()
   const tail = slice.at(-1)
   return {
@@ -602,12 +599,23 @@ export const page = Effect.fn("MessageV2.page")(function* (input: {
   }
 })
 
-export function stream(sessionID: SessionID) {
+export function stream(sessionID: SessionID, compacted = false) {
+  // chipmate_change
   const size = 50
   return Effect.gen(function* () {
     const result = [] as WithParts[]
+    const stop = compacted ? compactionBoundary() : undefined // chipmate_change
     let before: string | undefined
     while (true) {
+      // chipmate_change start - 定位必要消息后才读取正文，避免最后一页跨过压缩边界。
+      if (stop) {
+        const next = yield* readContextPage({ sessionID, before: before ? cursor.decode(before) : undefined, limit: size, stop })
+        result.push(...(yield* hydrate(next.rows)))
+        if (next.stopped || !next.more || !next.before) return result
+        before = cursor.encode(next.before)
+        continue
+      }
+      // chipmate_change end
       const next = yield* page({ sessionID, limit: size, before }).pipe(
         Effect.catchIf(NotFoundError.isInstance, () =>
           Effect.succeed({ items: [] as WithParts[], more: false, cursor: undefined }),
@@ -616,7 +624,11 @@ export function stream(sessionID: SessionID) {
       if (next.items.length === 0) break
       for (let i = next.items.length - 1; i >= 0; i--) {
         const item = next.items[i]
-        if (item) result.push(item)
+        // chipmate_change start
+        if (item) {
+          result.push(item)
+        }
+        // chipmate_change end
       }
       if (!next.more || !next.cursor) break
       before = next.cursor
@@ -654,29 +666,33 @@ export const get = Effect.fn("MessageV2.get")(function* (input: { sessionID: Ses
   }
 })
 
-export function filterCompacted(msgs: Iterable<WithParts>) {
-  const result = [] as WithParts[]
+// chipmate_change start - use the same boundary for paging and projection
+function compactionBoundary() {
   const completed = new Set<string>()
   let retain: MessageID | undefined
-  for (const msg of msgs) {
-    result.push(msg)
-    if (retain) {
-      if (msg.info.id === retain) break
-      continue
-    }
+  const stop = (msg: ContextMarker): boolean => {
+    if (retain) return msg.info.id === retain
     if (msg.info.role === "user" && completed.has(msg.info.id)) {
       const part = msg.parts.find((item): item is CompactionPart => item.type === "compaction")
-      if (!part) continue
-      if (!part.tail_start_id) break
+      if (!part) return false
       retain = part.tail_start_id
-      if (msg.info.id === retain) break
-      continue
+      return !retain || msg.info.id === retain
     }
-    if (msg.info.role === "user" && completed.has(msg.info.id) && msg.parts.some((part) => part.type === "compaction"))
-      break
     if (msg.info.role === "assistant" && msg.info.summary && msg.info.finish && !msg.info.error)
-      completed.add(msg.info.parentID)
+      completed.add(msg.info.parentID!)
+    return false
   }
+  return Object.assign(stop, { needsParts: (msg: ContextMarker) => !retain && msg.info.role === "user" && completed.has(msg.info.id) })
+}
+
+export function filterCompacted(msgs: Iterable<WithParts>) {
+  const result = [] as WithParts[]
+  const stop = compactionBoundary()
+  for (const msg of msgs) {
+    result.push(msg)
+    if (stop(msg)) break
+  }
+  // chipmate_change end
   result.reverse()
   ChipMateSessionMessageOrder.annotate(result) // chipmate_change - preserve chronology before retained-tail projection
   const compactionIndex = result.findLastIndex(
@@ -709,7 +725,7 @@ export function filterCompacted(msgs: Iterable<WithParts>) {
 }
 
 export const filterCompactedEffect = Effect.fnUntraced(function* (sessionID: SessionID) {
-  return filterCompacted(yield* stream(sessionID))
+  return filterCompacted(yield* stream(sessionID, true)) // chipmate_change
 })
 
 // filterCompacted reorders messages for model consumption

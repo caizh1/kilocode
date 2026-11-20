@@ -54,6 +54,57 @@ function content(text: string, image = false): SessionSurfaceDraftContent {
 }
 
 describe("SessionSurfaceCoordinator", () => {
+  it("迁移重载前冻结业务提交并通过正式草稿协议保存最后输入，释放后恢复编辑", async () => {
+    const { value } = await coordinator()
+    const sidebar = surface("sidebar", "sidebar")
+    const post = sidebar.registration.post
+    sidebar.registration.post = (message) => {
+      post(message)
+      if (message.type !== "sessionSurface.draft.flushRequested") return
+      void (async () => {
+        await value.handleMessage("sidebar", {
+          type: "sessionSurface.draft.update", key, clientSeq: 1,
+          token: token(sidebar.messages), content: content("尚未发送的最后输入", true),
+        })
+        await value.handleMessage("sidebar", {
+          type: "sessionSurface.draft.flush", key, clientSeq: 1, token: token(sidebar.messages),
+        })
+      })()
+    }
+    value.registerSurface(sidebar.registration)
+    value.bindSurface("sidebar", key)
+    await value.handleMessage("sidebar", { type: "sessionSurface.ready", key, draftRevision: 0, ownershipEpoch: token(sidebar.messages)?.epoch })
+    const release = await value.pauseForStorageMigration()
+    expect(value.stateForSurface("sidebar")?.storageMaintenance).toBeTrue()
+    expect(value.authorize("sidebar", {
+      type: "sendMessage", sessionID: key.id, sessionSurfaceToken: token(sidebar.messages),
+    })).toBeFalse()
+    const draft = await value.draftSnapshot(key)
+    expect(draft.content.text).toBe("尚未发送的最后输入")
+    expect(draft.content.images[0]?.dataUrl).toBe("data:image/png;base64,aGVsbG8=")
+    release()
+    expect(value.stateForSurface("sidebar")?.storageMaintenance).toBeUndefined()
+    expect(value.authorize("sidebar", {
+      type: "sendMessage", sessionID: key.id, sessionSurfaceToken: token(sidebar.messages),
+    })).toBeTrue()
+  })
+
+  it("草稿保存失败时不允许迁移重载并恢复原编辑状态", async () => {
+    const { value } = await coordinator()
+    const sidebar = surface("sidebar", "sidebar")
+    const post = sidebar.registration.post
+    sidebar.registration.post = (message) => {
+      post(message)
+      if (message.type === "sessionSurface.draft.flushRequested")
+        void value.handleMessage("sidebar", { type: "sessionSurface.draft.flushFailed", key })
+    }
+    value.registerSurface(sidebar.registration)
+    value.bindSurface("sidebar", key)
+    await value.handleMessage("sidebar", { type: "sessionSurface.ready", key, draftRevision: 0, ownershipEpoch: token(sidebar.messages)?.epoch })
+    await expect(value.pauseForStorageMigration()).rejects.toThrow("草稿未能保存")
+    expect(value.stateForSurface("sidebar")?.storageMaintenance).toBeUndefined()
+  })
+
   it("在主区交接、原生关闭和旧消息到达时始终只有一个有效 owner", async () => {
     const { value } = await coordinator()
     const sidebar = surface("sidebar", "sidebar")
@@ -143,6 +194,7 @@ describe("SessionSurfaceCoordinator", () => {
     })
     expect(sidebar.messages).toContainEqual({
       type: "sessionSurface.draft.ack",
+      draftKind: "barrier",
       key: next,
       clientSeq: 0,
       revision: 0,
@@ -583,71 +635,5 @@ describe("SessionSurfaceCoordinator", () => {
     expect(value.stateForSurface("sidebar")?.token).toBeDefined()
   })
 
-  it("官方 DSH 全局只保留一个 lease，并校验 taskId 后才接受 projection", async () => {
-    const { value } = await coordinator()
-    const sidebar = surface("sidebar", "sidebar")
-    value.registerSurface(sidebar.registration)
-    value.bindSurface("sidebar", key)
-    const sidebarToken = token(sidebar.messages)
-    expect(
-      value.authorize("sidebar", {
-        type: "chipmateDeepSeekHarness.activate",
-        taskId: "task-a",
-        sessionSurfaceToken: sidebarToken,
-      }),
-    ).toBeTrue()
-    expect(value.canUseDshTransport("sidebar")).toBeTrue()
 
-    const detached = value.detachDshOwner(key)
-    expect(sidebar.messages.findLast((message) => message.type === "sessionSurface.dsh.detachRequested")).toEqual({
-      type: "sessionSurface.dsh.detachRequested",
-      key,
-      taskId: "task-a",
-    })
-    expect(
-      value.authorize("sidebar", {
-        type: "chipmateDeepSeekHarness.detached",
-        taskId: "task-a",
-        sessionSurfaceToken: sidebarToken,
-      }),
-    ).toBeTrue()
-    await detached
-    expect(value.canUseDshTransport("sidebar")).toBeTrue()
-
-    const projection = value.waitForDshProjection("sidebar", key)
-    expect(
-      value.authorize("sidebar", {
-        type: "chipmateDeepSeekHarness.projectionReady",
-        taskId: "wrong-task",
-        sessionId: "official-a",
-        connectionGeneration: 1,
-        sessionSurfaceToken: sidebarToken,
-      }),
-    ).toBeFalse()
-    expect(
-      value.authorize("sidebar", {
-        type: "chipmateDeepSeekHarness.projectionReady",
-        taskId: "task-a",
-        sessionId: "official-a",
-        connectionGeneration: 1,
-        sessionSurfaceToken: sidebarToken,
-      }),
-    ).toBeTrue()
-    await projection
-
-    const other: SessionSurfaceKey = { kind: "session", id: "session-b" }
-    const main = surface("main:b", "main-editor", other)
-    value.registerSurface(main.registration)
-    value.claimMain(other, "main:b")
-    const mainToken = token(main.messages)
-    expect(
-      value.authorize("main:b", {
-        type: "chipmateDeepSeekHarness.activate",
-        taskId: "task-b",
-        sessionSurfaceToken: mainToken,
-      }),
-    ).toBeTrue()
-    expect(value.canUseDshTransport("main:b")).toBeTrue()
-    expect(value.canUseDshTransport("sidebar")).toBeFalse()
-  })
 })

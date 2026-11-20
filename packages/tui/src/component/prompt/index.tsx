@@ -1145,7 +1145,7 @@ export function Prompt(props: PromptProps) {
         },
       })
 
-      if (res.error) {
+      if (res.error || !res.data) { // chipmate_change - middleware errors may omit the session payload
         if (finishMoveProgress) move.finishSubmit()
         console.log("Creating a session failed:", res.error)
 

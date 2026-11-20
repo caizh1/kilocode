@@ -1,3 +1,5 @@
+import { measureWebviewStall } from "../../context/conversation-trace"
+import { sameSubmissionDraft } from "../../../../src/shared/session-surface"
 import { useCommandIntroduction } from "../../hooks/useCommandIntroduction"
 /**
  * PromptInput component
@@ -39,7 +41,7 @@ import { SandboxButtonBase, SandboxTooltipContent } from "../shared/SandboxButto
 import { PromptStatusIcon } from "../shared/PromptStatusIcon"
 import { speechAction, SpeechToTextButton } from "../speech-to-text/SpeechToTextButton"
 import { canUseSpeechToText, selectedSpeechToTextModel } from "../speech-to-text/availability"
-import { ThinkingSelector } from "../shared/ThinkingSelector"
+import { ThinkingSelector, thinkingVariantLabel } from "../shared/ThinkingSelector"
 import { useFileMention } from "../../hooks/useFileMention"
 import type { MentionResult } from "../../hooks/file-mention-utils"
 import { useTerminalContext } from "../../hooks/useTerminalContext"
@@ -47,7 +49,9 @@ import { useGitChangesContext } from "../../hooks/useGitChangesContext"
 import { hasTerminalMention } from "../../hooks/terminal-context-utils"
 import { hasGitChangesMention } from "../../hooks/git-changes-context-utils"
 import { useSlashCommand, type SlashCommandEntry } from "../../hooks/useSlashCommand"
+import { PromptSuggestions } from "./PromptSuggestions"
 import { isInternalOfflineBuild } from "../../../../src/shared/internal-offline"
+import { usePromptPrediction } from "../../hooks/usePromptPrediction"
 import { useGhostText } from "../../hooks/useGhostText"
 import { useSpeechToText } from "../speech-to-text/useSpeechToText"
 import { useImageAttachments, type ImageAttachment } from "../../hooks/useImageAttachments"
@@ -64,6 +68,7 @@ import {
   dirName,
   buildHighlightSegments,
   atEnd,
+  orderedListEdit,
   insertSpacedText,
   isPromptBusy,
   isPathMention,
@@ -77,6 +82,7 @@ import type {
   ReviewComment,
   SendMessageFailedMessage,
   TextPart,
+  SessionSearchItem,
 } from "../../types/messages"
 import { formatReviewCommentsMarkdown } from "../../utils/review-comment-markdown"
 import {
@@ -96,18 +102,28 @@ import {
   isPendingDraftDiscarded,
   isSessionDraftDiscarded,
   reviewDrafts,
+  pastChatDrafts,
   savePromptDraft,
   scrollDrafts,
+  selectionDrafts,
 } from "../../utils/draft-store"
 import { ReviewComments } from "./ReviewComments"
 import { EmbeddedReviewBoundary } from "./EmbeddedReviewBoundary"
 import { isEmbeddedReviewPrompt } from "./embedded-review-boundary"
-import { partReview, reviewBody } from "../../../../src/shared/review-comments"
 import { isEnterKeyCommitNotIme } from "../../utils/ime-enter"
 import { parseMemoryCommand } from "../../utils/memory-command"
 import { useMemory } from "../../context/memory"
 import { useSessionSurface } from "../../context/session-surface"
 import { useManualCompaction } from "../../context/manual-compaction"
+import {
+  selectedMessage,
+  selectionMessage,
+  selectionPrefix,
+  parseSelections,
+  type TextSelection,
+} from "../../../../src/shared/text-selections"
+import { TextSelectionAttachments } from "./TextSelectionAttachments"
+import { PROMPT_TEXT_LIMIT, PROMPT_DRAFT_LIMIT, promptEditFits } from "../../utils/prompt-limit"
 
 const IndexingProgressButton: Component<{
   title: string
@@ -169,13 +185,6 @@ const IndexingProgressButton: Component<{
   )
 }
 
-type IndexingItem = {
-  title: string
-  label: string
-  icon: "graph" | "database" | "book"
-  status: IndexingPipelineStatus
-}
-
 const indexingMark = (status: IndexingPipelineStatus) => {
   const tone = indexingPipelineTone(status)
   if (status.state === "Error") return "error"
@@ -183,84 +192,6 @@ const indexingMark = (status: IndexingPipelineStatus) => {
   if (tone === "success") return "check"
   if (tone === "warning") return "warning"
   return "circle-outline"
-}
-
-const IndexingSummaryMenu: Component<{
-  items: () => IndexingItem[]
-  onSelect: () => void
-}> = (props) => {
-  const statuses = () => props.items().map((item) => item.status)
-  const tone = () => {
-    const list = statuses()
-    if (list.some((status) => indexingPipelineTone(status) === "error")) return "error"
-    if (list.some((status) => status.state === "In Progress")) return "warning"
-    if (list.some((status) => indexingPipelineTone(status) === "warning")) return "warning"
-    if (list.length > 0 && list.every((status) => indexingPipelineTone(status) === "success")) return "success"
-    return "muted"
-  }
-  const state = () => {
-    const list = statuses()
-    if (list.some((status) => indexingPipelineTone(status) === "error")) return "error"
-    if (list.some((status) => status.state === "In Progress")) return "indexing"
-    if (list.some((status) => indexingPipelineTone(status) === "warning")) return "warning"
-    if (list.length > 0 && list.every((status) => indexingPipelineTone(status) === "success")) return "complete"
-    return "standby"
-  }
-  const mark = () => {
-    if (state() === "error") return "error"
-    if (state() === "indexing") return "sync"
-    if (state() === "warning") return "warning"
-    if (state() === "complete") return "check"
-    return "circle-outline"
-  }
-  const label = () =>
-    `Indexing: ${props
-      .items()
-      .map((item) => `${item.label} ${item.status.state} ${item.status.percent}%`)
-      .join(", ")}`
-
-  return (
-    <DropdownMenu gutter={6} placement="top-start">
-      <Tooltip value={label()} placement="top">
-        <DropdownMenu.Trigger
-          class="prompt-indexing-summary-button"
-          data-ui="qa-indexing-summary"
-          data-state={state()}
-          data-tone={tone()}
-          aria-label={label()}
-          aria-busy={statuses().some((status) => status.state === "In Progress")}
-        >
-          <span class="prompt-indexing-summary-stack" aria-hidden="true">
-            <span class="codicon codicon-graph" />
-            <span class={`codicon codicon-${mark()} prompt-indexing-summary-state`} />
-          </span>
-        </DropdownMenu.Trigger>
-      </Tooltip>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          class="prompt-compact-menu prompt-indexing-summary-menu"
-          data-ui="qa-indexing-summary-menu"
-        >
-          <For each={props.items()}>
-            {(item) => (
-              <DropdownMenu.Item class="prompt-indexing-summary-item" onSelect={props.onSelect}>
-                <span class={`codicon codicon-${item.icon} prompt-compact-menu-icon`} aria-hidden="true" />
-                <DropdownMenu.ItemLabel class="prompt-indexing-summary-label">
-                  <span>{item.label}</span>
-                  <span>{`${item.status.state} · ${item.status.percent}%`}</span>
-                </DropdownMenu.ItemLabel>
-                <span
-                  class={`codicon codicon-${indexingMark(item.status)} prompt-indexing-summary-item-state`}
-                  data-tone={indexingPipelineTone(item.status)}
-                  aria-hidden="true"
-                />
-              </DropdownMenu.Item>
-            )}
-          </For>
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu>
-  )
 }
 
 const IndexingProgressTooltip: Component<{
@@ -329,6 +260,7 @@ function beginPending(id: string | undefined) {
 }
 
 interface PromptInputProps {
+  predictionEnabled?: boolean
   blocked?: () => boolean
   blockedReason?: () => string | undefined
   /** When true, session is busy only because a suggestion is pending — treat as idle for input */
@@ -337,6 +269,9 @@ interface PromptInputProps {
   questioning?: () => boolean
   boxId?: string
   pendingSessionID?: string
+  selectionRequest?: TextSelection
+  onSelectionHandled?: () => void
+  onNavigateSelection?: (selection: TextSelection) => void
 }
 
 type MermaidRepairEvent = CustomEvent<{ sessionID: string; source: string; error: string }>
@@ -378,7 +313,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const mention = useFileMention(vscode, sid, hasGit)
   const terminal = useTerminalContext(vscode)
   const git = useGitChangesContext(vscode, ctx, hasGit)
-  const imageAttach = useImageAttachments(() => draftKey())
+  const imageAttach = useImageAttachments(
+    () => draftKey(),
+    (description) => showToast({ variant: "error", title: "图片未添加", description }),
+    () => [...imageDrafts.values()].flat(),
+  )
   const references = usePromptReferences({
     scope: () => draftKey(),
     text: () => text(),
@@ -420,6 +359,31 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     adjustHeight()
   })
   const history = usePromptHistory()
+  let composerRef: HTMLDivElement | undefined
+  const [thinkingOpen, setThinkingOpen] = createSignal(false)
+  const [moreOpen, setMoreOpen] = createSignal(false)
+  createEffect(
+    on(
+      sid,
+      () => {
+        setMoreOpen(false)
+        setThinkingOpen(false)
+      },
+      { defer: true },
+    ),
+  )
+  let moreMenu: HTMLDivElement | undefined
+  const [composerWidth, setComposerWidth] = createSignal(640)
+  const compactTools = () =>
+    composerWidth() < 560 + (documentAgent() ? 120 : 0) + (sandboxVisible() ? 36 : 0) + (canUseSpeech() ? 36 : 0)
+  const observeComposer = (element: HTMLDivElement) => {
+    composerRef = element
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setComposerWidth(entry.contentRect.width)
+    })
+    observer.observe(element)
+    onCleanup(() => observer.disconnect())
+  }
   let textareaRef: HTMLTextAreaElement | undefined
   let highlightRef: HTMLDivElement | undefined
   let dropdownRef: HTMLDivElement | undefined
@@ -459,15 +423,24 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     comments: ReviewComment[],
     imgs: ImageAttachment[],
     scroll = textareaRef?.scrollTop ?? scrollDrafts.get(key) ?? 0,
-  ) => savePromptDraft(key, next, comments, imgs, scroll)
+    selected = selections(),
+  ) => savePromptDraft(key, next, comments, imgs, scroll, selected)
+  const pastChats = () => [...mention.mentionedSessions()].map(([token, item]) => ({ ...item, token }))
+  const savePastChats = (key: string, items: SessionSearchItem[]) => {
+    if (items.length) pastChatDrafts.set(key, items)
+    else pastChatDrafts.delete(key)
+  }
   const readDraft = () => ({
+    pastChats: pastChats(),
     text: text(),
     comments: reviewComments(),
+    selections: selections(),
     images: imageAttach.images(),
     scroll: textareaRef?.scrollTop ?? scrollDrafts.get(draftKey()) ?? 0,
   })
 
   const [text, setText] = createSignal("")
+  const [selections, setSelections] = createSignal<TextSelection[]>([])
   const [reviewComments, setReviewComments] = createSignal<ReviewComment[]>([])
   const [enhancing, setEnhancing] = createSignal(false)
   const [collapsed, setCollapsed] = createSignal(false)
@@ -567,19 +540,34 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       const next = handoff
       handoff = undefined
       if (next && prev !== undefined && prev !== key) {
-        saveDraft(prev, next.text, next.comments, next.images, next.scroll)
-        movePromptDraft({ text: drafts, comments: reviewDrafts, images: imageDrafts, scrolls: scrollDrafts }, prev, key)
+        saveDraft(prev, next.text, next.comments, next.images, next.scroll, next.selections)
+        movePromptDraft(
+          {
+            text: drafts,
+            comments: reviewDrafts,
+            images: imageDrafts,
+            scrolls: scrollDrafts,
+            selections: selectionDrafts,
+          },
+          prev,
+          key,
+        )
       } else if (prev !== undefined && prev !== key) {
         saveDraft(prev, untrack(text), untrack(reviewComments), untrack(imageAttach.images))
       }
       if (next && (prev === undefined || prev === key)) {
-        saveDraft(key, next.text, next.comments, next.images, next.scroll)
+        saveDraft(key, next.text, next.comments, next.images, next.scroll, next.selections)
       }
+      if (prev !== undefined && prev !== key) savePastChats(prev, untrack(pastChats))
+      if (next) savePastChats(key, next.pastChats)
       const draft = next?.text ?? drafts.get(key) ?? ""
+      mention.seedSessions(pastChatDrafts.get(key) ?? [], draft, true)
+      const selected = next?.selections ?? selectionDrafts.get(key) ?? []
       const pending = next?.comments ?? reviewDrafts.get(key) ?? []
       const images = next?.images ?? imageDrafts.get(key) ?? []
       const scroll = next?.scroll ?? scrollDrafts.get(key) ?? 0
       setText(draft)
+      setSelections(selected)
       setReviewComments(pending)
       imageAttach.replace(images)
       setEnhancing(false)
@@ -590,7 +578,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         textareaRef.value = draft
         // Reset height then adjust
         textareaRef.style.height = "auto"
-        textareaRef.style.height = `${Math.min(textareaRef.scrollHeight, 200)}px`
+        textareaRef.style.height = `${Math.min(Math.max(textareaRef.scrollHeight, prediction.text() ? (highlightRef?.scrollHeight ?? 0) : 0), 200)}px`
         textareaRef.scrollTop = scroll
         if (highlightRef) highlightRef.scrollTop = scroll
       }
@@ -624,8 +612,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       reviewComments: reviewComments(),
       images: imageAttach.images(),
       references: sharedReferences(),
+      pastChats: pastChats(),
+      selections: selections(),
       inputScrollTop: textareaRef?.scrollTop ?? scrollDrafts.get(draftKey()) ?? 0,
-      deepSeekHarness: surface.draft()?.content.deepSeekHarness,
       selection: selected
         ? {
             providerID: selected.providerID,
@@ -637,20 +626,28 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         : undefined,
     }
   }
-  const commitSharedDraft = async (ownerKey: string | undefined, content: ReturnType<typeof sharedDraftContent>) => {
-    if (!ownerKey) return { ok: true as const, revision: surface.draft()?.revision }
+  const commitSharedDraft = async (
+    ownerKey: string | undefined,
+    content: ReturnType<typeof sharedDraftContent>,
+    operationId: string,
+    stillCurrent: () => boolean,
+  ) => {
+    if (!ownerKey) {
+      vscode.trace({ stage: "draft-skipped", operationId, sessionID: sid() })
+      return { ok: true as const, revision: surface.draft()?.revision }
+    }
     if (surfaceKey() !== ownerKey) {
       showToast({ variant: "error", title: language.t("common.requestFailed"), description: "会话已切换，请重试" })
       return { ok: false as const }
     }
     try {
-      const committed = await surface.commitDraft(content)
+      const committed = await surface.commitDraft(content, operationId, sharedDraftContent())
       if (surfaceKey() !== ownerKey || `${committed.key.kind}:${committed.key.id}` !== ownerKey) {
         throw new Error("会话已切换，请重试")
       }
       return { ok: true as const, revision: committed.revision }
     } catch (error) {
-      showToast({
+      if (stillCurrent()) showToast({
         variant: "error",
         title: language.t("common.requestFailed"),
         description: error instanceof Error ? error.message : "草稿提交失败，请重试",
@@ -666,7 +663,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (!surface.canMutate()) return
     const serialized = JSON.stringify(content)
     if (pendingSharedClear?.key === key) {
-      const empty = !content.text && content.reviewComments.length === 0 && content.images.length === 0
+      const empty =
+        !content.text &&
+        content.reviewComments.length === 0 &&
+        content.images.length === 0 &&
+        !content.selections?.length
       if (empty) return
       pendingSharedClear = undefined
     }
@@ -689,7 +690,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           shared.revision > pendingSharedClear.revision &&
           !content.text &&
           content.reviewComments.length === 0 &&
-          content.images.length === 0
+          content.images.length === 0 &&
+          !content.selections?.length
         ) {
           pendingSharedClear = undefined
         }
@@ -698,7 +700,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           !content.text &&
           content.reviewComments.length === 0 &&
           content.images.length === 0 &&
-          (text() || reviewComments().length > 0 || imageAttach.images().length > 0)
+          (text() || reviewComments().length > 0 || imageAttach.images().length > 0 || selections().length > 0)
         ) {
           publishSharedDraft()
           return
@@ -729,14 +731,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           content.reviewComments,
           content.images as ImageAttachment[],
           content.inputScrollTop,
+          content.selections ?? [],
         )
         setText(content.text)
+        setSelections(content.selections ?? [])
         setReviewComments(content.reviewComments)
         imageAttach.replace(content.images as ImageAttachment[])
         mention.seedFromParts(
           content.references.filter((value) => value.startsWith("@")).map((value) => value.slice(1)),
           content.text,
         )
+        savePastChats(draftKey(), content.pastChats ?? [])
+        mention.seedSessions(content.pastChats ?? [], content.text, true)
         if (!textareaRef) return
         textareaRef.value = content.text
         textareaRef.scrollTop = content.inputScrollTop
@@ -749,6 +755,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   createEffect(() => {
     text()
     reviewComments()
+    selections()
     imageAttach.images()
     session.selected(sid())
     session.selectedAgent(sid())
@@ -798,18 +805,86 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
 
   const ghost = useGhostText(vscode, text, () => server.isConnected())
+  const prediction = usePromptPrediction({
+    enabled: () => props.predictionEnabled === true && settings()["chat.promptPredictionEnabled"] !== false,
+    connected: () => server.isConnected(),
+    empty: () => !hasInput() && !slash.show() && !mention.showMention(),
+    postMessage: (message) => vscode.postMessage(message),
+    onMessage: (listener) => vscode.onMessage(listener),
+    target: () => {
+      const id = session.currentSessionID()
+      const model = session.selected(sid())
+      if (
+        !id ||
+        !model ||
+        session.status() !== "idle" ||
+        session.submitting() ||
+        session.loading() ||
+        session.queue()?.queued.length
+      )
+        return
+      const messages = session.visibleMessages()
+      const last = messages.at(-1)
+      if (
+        !last ||
+        last.role !== "assistant" ||
+        last.error ||
+        last.summary ||
+        !last.time?.completed ||
+        last.finish === "tool-calls"
+      )
+        return
+      const source = session.completedSource?.()
+      if (source !== last.id) return
+      return { sessionID: id, sourceMessageID: last.id, model }
+    },
+  })
+
+  createEffect(() => {
+    prediction.text()
+    const frame = requestAnimationFrame(() => adjustHeight())
+    onCleanup(() => cancelAnimationFrame(frame))
+  })
   const speech = useSpeechToText(vscode, server, language)
 
   const replaceReviewComments = (next: ReviewComment[]) => {
     setReviewComments(next)
     if (next.length === 0) {
       reviewDrafts.delete(draftKey())
+      selectionDrafts.delete(draftKey())
       return
     }
     reviewDrafts.set(draftKey(), next)
   }
 
   const clearReviewComments = () => replaceReviewComments([])
+  const replaceSelections = (next: TextSelection[]) => {
+    setSelections(next)
+    if (next.length) selectionDrafts.set(draftKey(), next)
+    else selectionDrafts.delete(draftKey())
+  }
+  createEffect(
+    on(
+      () => props.selectionRequest,
+      (selection) => {
+        if (!selection) return
+        props.onSelectionHandled?.()
+        if (selection.sessionID !== session.currentSessionID() || !surface.canMutate()) return
+        const next = [...selections(), selection]
+        const size = selectionMessage(text(), next).length
+        let used = 0
+        for (const [key, value] of selectionDrafts) if (key !== draftKey()) used += selectionPrefix(value).length
+        for (const [key, value] of drafts) if (key !== draftKey()) used += value.length
+        if (size > PROMPT_TEXT_LIMIT || size + used > PROMPT_DRAFT_LIMIT) {
+          showToast({ title: language.t("chat.selection.tooLarge") })
+          return
+        }
+        replaceSelections(next)
+        setCollapsed(false)
+        queueMicrotask(focusInput)
+      },
+    ),
+  )
 
   const removeReviewComment = (id: string) => {
     replaceReviewComments(reviewComments().filter((item) => item.id !== id))
@@ -827,7 +902,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       const parts = session.getParts(m.id)
       return parts
         .filter((part): part is TextPart => part.type === "text")
-        .map((part) => partReview(part.metadata, part.text)?.body ?? part.text.replace(REVIEW_PREFIX, ""))
+        .map((part) => selectedMessage(part.metadata, part.text).body.replace(REVIEW_PREFIX, ""))
         .join("")
     })
     history.seed(texts)
@@ -843,6 +918,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     else focusInput()
     if (!detail?.restore) return
     const restore = () => {
+      if (document.activeElement !== textareaRef) return
       window.focus()
       focusInput()
     }
@@ -904,7 +980,9 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     const draft = captured.get(id)
     captured.delete(id)
     if (!draft) return
-    saveDraft(scopeDraftKey(box, sessionDraftKey(sid)), draft.text, draft.comments, draft.images, draft.scroll)
+    const key = scopeDraftKey(box, sessionDraftKey(sid))
+    saveDraft(key, draft.text, draft.comments, draft.images, draft.scroll, draft.selections)
+    savePastChats(key, draft.pastChats)
   }
   window.addEventListener("agentManagerApplyDraft", onAgentManagerApplyDraft)
   onCleanup(() => window.removeEventListener("agentManagerApplyDraft", onAgentManagerApplyDraft))
@@ -936,23 +1014,40 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const hasModel = () => !!session.selected(sid())
   const canUseSpeech = () => canUseSpeechToText(config(), provider.authStates())
   const speechModel = () => selectedSpeechToTextModel(config())
-  const hasInput = () => text().trim().length > 0 || imageAttach.images().length > 0 || reviewComments().length > 0
+  const hasInput = () =>
+    text().trim().length > 0 ||
+    imageAttach.images().length > 0 ||
+    reviewComments().length > 0 ||
+    selections().length > 0
+  const [submissions, setSubmissions] = createSignal(new Map<string, { duplicates: number }>())
+  createEffect(() => {
+    if (!surface.canMutate()) return
+    const frame = requestAnimationFrame(() => {
+      if (textareaRef?.isConnected && !textareaRef.disabled && !textareaRef.readOnly) surface.traceInput("input-ready")
+    })
+    onCleanup(() => cancelAnimationFrame(frame))
+  })
+  const submitting = () => submissions().has(draftKey())
   const canSend = () =>
+    !submitting() &&
     !isDisabled() &&
     hasModel() &&
     !terminal.pending() &&
     !git.pending() &&
+    !imageAttach.reading() &&
     !props.blocked?.() &&
     (speech.state() === "recording" || (hasInput() && !speech.active()))
   const sendLabel = () => {
+    if (submitting()) return "正在提交"
     const reason = props.blockedReason?.()
     if (reason) return reason
     if (props.blocked?.()) return language.t("prompt.action.send.blocked")
+    if (imageAttach.reading()) return "正在读取图片"
     if (!hasModel()) return language.t("prompt.action.send.selectModel")
     if (speech.state() === "recording") return language.t("prompt.action.send.recording")
     return language.t("prompt.action.send")
   }
-  const showStop = () => isBusy() && !hasInput() && speech.state() !== "recording"
+  const showStop = () => !submitting() && isBusy() && !hasInput() && speech.state() !== "recording"
   const isAtEnd = () =>
     textareaRef ? atEnd(textareaRef.selectionStart, textareaRef.selectionEnd, textareaRef.value.length) : false
   const highlightMentions = () => {
@@ -980,7 +1075,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
 
   const restoreFailed = (failed: SendMessageFailedMessage) => {
-    const draft = failed.review ? reviewBody(failed.review, failed.text) : failed.text
+    const restored = selectedMessage(
+      { chipmate: { review: failed.review, selections: failed.selections } },
+      failed.text,
+    )
+    const draft = restored.body
     if (draft === undefined) return
     if (
       (failed.draftID && isPendingDraftDiscarded(failed.draftID)) ||
@@ -1008,16 +1107,33 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         mime: file.mime,
         dataUrl: file.url,
       }))
+    const referenced = (failed.files ?? []).flatMap((file) => {
+      const token = file.source?.text.value.replace(/^@/, "")
+      return file.url.startsWith("session:") && token
+        ? [{ id: file.url.slice("session:".length), title: token, token, updated: 0 }]
+        : []
+    })
     if (target !== draftKey()) {
-      saveDraft(target, draft, comments, images, scrollDrafts.get(target) ?? 0)
+      if (
+        drafts.get(target) ||
+        reviewDrafts.get(target)?.length ||
+        imageDrafts.get(target)?.length ||
+        selectionDrafts.get(target)?.length
+      )
+        return
+      saveDraft(target, draft, comments, images, scrollDrafts.get(target) ?? 0, restored.selections)
+      savePastChats(target, referenced)
       return
     }
     // Do not overwrite a new draft the user started while the send was in flight.
-    if (text().trim() || reviewComments().length > 0 || imageAttach.images().length > 0) return
+    if (text().trim() || reviewComments().length > 0 || imageAttach.images().length > 0 || selections().length > 0)
+      return
     replaceReviewComments(comments)
+    replaceSelections(restored.selections)
     if (draft) {
       setText(draft)
       mention.seedFromText(draft)
+      mention.seedSessions(referenced, draft, true)
       if (textareaRef) {
         textareaRef.value = draft
         adjustHeight()
@@ -1158,16 +1274,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (handleSandboxMessage(message)) return
 
     if (message.type === "setChatBoxMessage") {
-      setText(message.text)
+      const value = message.text
+      replaceSelections(parseSelections(message.selections) ?? [])
+      setText(value)
       // Prefer the exact attachment paths when available (e.g. reverting to a
       // message with @mentions) — seedFromText re-derives candidate mentions
       // from raw text via regex, which truncates at the first space in a
       // filename and cannot be relied on to reconstruct spaced paths correctly.
-      if (message.paths?.length) mention.seedFromParts(message.paths, message.text)
-      else mention.seedFromText(message.text)
+      if (message.paths?.length) mention.seedFromParts(message.paths, value)
+      else mention.seedFromText(value)
       if (message.sessions?.length) mention.seedSessions(message.sessions, message.text)
       if (textareaRef) {
-        textareaRef.value = message.text
+        textareaRef.value = value
         adjustHeight()
       }
     }
@@ -1216,7 +1334,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         const target = scopeDraftKey(boxKey(), sessionDraftKey(message.session.id))
         if (source === draftKey()) saveDraft(source, text(), reviewComments(), imageAttach.images())
         movePromptDraft(
-          { text: drafts, comments: reviewDrafts, images: imageDrafts, scrolls: scrollDrafts },
+          {
+            text: drafts,
+            comments: reviewDrafts,
+            images: imageDrafts,
+            scrolls: scrollDrafts,
+            selections: selectionDrafts,
+          },
           source,
           target,
         )
@@ -1264,6 +1388,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   onCleanup(() => {
     // Persist current draft before unmounting
     saveDraft(draftKey(), text(), reviewComments(), imageAttach.images())
+    savePastChats(draftKey(), pastChats())
     if (sandboxRetry) clearTimeout(sandboxRetry)
     unsubAutoApprove()
     unsubscribe()
@@ -1303,13 +1428,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (!textareaRef) return
     scrollDrafts.set(draftKey(), textareaRef.scrollTop)
     if (highlightRef) highlightRef.scrollTop = textareaRef.scrollTop
-    publishSharedDraft()
   }
 
   const adjustHeight = () => {
     if (!textareaRef) return
     textareaRef.style.height = "auto"
-    textareaRef.style.height = `${Math.min(textareaRef.scrollHeight, 200)}px`
+    textareaRef.style.height = `${Math.min(Math.max(textareaRef.scrollHeight, prediction.text() ? (highlightRef?.scrollHeight ?? 0) : 0), 200)}px`
   }
 
   const renderSlashItem = (cmd: SlashCommandEntry, index: Accessor<number>) => (
@@ -1329,7 +1453,30 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     </div>
   )
 
+  const availableText = () => {
+    let used = 0
+    for (const [key, value] of drafts) if (key !== draftKey()) used += value.length
+    for (const [key, value] of selectionDrafts) if (key !== draftKey()) used += selectionPrefix(value).length
+    const reserved = selections().length ? selectionPrefix(selections()).length + 2 : 0
+    return Math.max(0, Math.min(PROMPT_TEXT_LIMIT - reserved, PROMPT_DRAFT_LIMIT - used - reserved))
+  }
   const handlePaste = (e: ClipboardEvent) => {
+    const inserted = e.clipboardData?.getData("text/plain")
+    if (
+      inserted &&
+      textareaRef &&
+      !promptEditFits(
+        textareaRef.value.length,
+        inserted.length,
+        textareaRef.selectionStart,
+        textareaRef.selectionEnd,
+        availableText(),
+      )
+    ) {
+      e.preventDefault()
+      rejectLargeInput()
+      return
+    }
     imageAttach.handlePaste(e)
     // After pasting text, the textarea content changes but the layout may not
     // have reflowed yet, causing the caret position to be visually out of sync.
@@ -1343,6 +1490,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const handleInput = (e: InputEvent) => {
     const target = e.target as HTMLTextAreaElement
     const val = target.value
+    if (!promptEditFits(text().length, val.length, 0, text().length, availableText())) {
+      target.value = text()
+      rejectLargeInput()
+      return
+    }
     setText(val)
     preEnhanceText = null
     adjustHeight()
@@ -1355,7 +1507,80 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     ghost.scheduleRequest(val, textareaRef)
   }
 
+  const rejectLargeInput = () =>
+    showToast({
+      variant: "error",
+      title: "输入文本过长",
+      description:
+        "单条输入最多 256K 字符，页面内文本草稿合计最多 8M 字符。请拆分输入、引用文件或先发送已有草稿。原草稿与剪贴板内容已保留。",
+    })
+
+  const handleBeforeInput = (e: InputEvent) => {
+    if (
+      !e.data ||
+      !textareaRef ||
+      promptEditFits(
+        textareaRef.value.length,
+        e.data.length,
+        textareaRef.selectionStart,
+        textareaRef.selectionEnd,
+        availableText(),
+      )
+    )
+      return
+    e.preventDefault()
+    rejectLargeInput()
+  }
+
+  const handlePredictionKey = (e: KeyboardEvent) => {
+    if (!e.isComposing && e.keyCode !== 229 && prediction.text()) {
+      if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault()
+        const value = prediction.accept()
+        if (value !== undefined) {
+          preEnhanceText = text()
+          setText(value)
+          if (textareaRef) {
+            textareaRef.value = value
+            textareaRef.setSelectionRange(value.length, value.length)
+            adjustHeight()
+          }
+          syncHighlightScroll()
+        }
+        return true
+      }
+      if (e.key === "Escape") {
+        e.preventDefault()
+        e.stopPropagation()
+        prediction.dismiss()
+        return true
+      }
+    }
+
+    return false
+  }
+
+  const handleListNewline = (e: KeyboardEvent) => {
+    const input = textareaRef
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || !input) return
+    const cursor = input.selectionStart
+    if (cursor !== input.selectionEnd) return
+    const edit = orderedListEdit(input.value, cursor)
+    if (!edit) return
+    if (!promptEditFits(input.value.length, edit.text.length, edit.start, edit.end, availableText())) {
+      e.preventDefault()
+      rejectLargeInput()
+      return
+    }
+
+    // 由浏览器完成编辑，保留原生撤销并经 input 事件同步草稿。
+    if (edit.start !== edit.end) input.setSelectionRange(edit.start, edit.end)
+    if (document.execCommand("insertText", false, edit.text)) e.preventDefault()
+    else if (edit.start !== edit.end) input.setSelectionRange(cursor, cursor)
+  }
+
   const handleKeyDown = (e: KeyboardEvent) => {
+    if (handlePredictionKey(e)) return
     // Undo enhanced prompt with Ctrl+Z / ⌘Z
     if (e.key === "z" && (e.metaKey || e.ctrlKey) && !e.shiftKey && preEnhanceText !== null) {
       e.preventDefault()
@@ -1451,10 +1676,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       session.abort()
       return
     }
-    if (isEnterKeyCommitNotIme(e) && !e.shiftKey) {
-      e.preventDefault()
-      handleSend()
-    }
+    if (!isEnterKeyCommitNotIme(e)) return
+    if (e.shiftKey) return handleListNewline(e)
+    e.preventDefault()
+    void handleSend("enter")
   }
 
   const canEnhance = () => !isBusy() && !isDisabled() && !enhancing()
@@ -1511,7 +1736,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     const comments = reviewComments()
     const images = imageAttach.images()
     speech.stop({
-      done: () => void handleSend(),
+      done: () => void handleSend("voice"),
       ready: () =>
         draftKey() === key &&
         sid() === id &&
@@ -1524,7 +1749,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const handleSendClick = () => {
     if (speech.state() !== "recording" || !canSend()) {
-      void handleSend()
+      void handleSend("button")
       return
     }
     transcribeAndSend()
@@ -1577,23 +1802,78 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return true
   }
 
-  const handleSend = async () => {
+  const resetPrompt = () => {
+    setText("")
+    clearReviewComments()
+    replaceSelections([])
+    imageAttach.clear()
+    mention.closeMention()
+    slash.close()
+    drafts.delete(draftKey())
+    pastChatDrafts.delete(draftKey())
+    mention.seedSessions([], "", true)
+    reviewDrafts.delete(draftKey())
+    selectionDrafts.delete(draftKey())
+    imageDrafts.delete(draftKey())
+    scrollDrafts.delete(draftKey())
+    if (textareaRef) textareaRef.style.height = "auto"
+  }
+  const submittedDraftChanged = (key: string, content: ReturnType<typeof sharedDraftContent>) => {
+    if (draftKey() === key) return !sameSubmissionDraft(sharedDraftContent(), content)
+    return Boolean(
+      (drafts.get(key) && drafts.get(key) !== content.text) ||
+        (selectionDrafts.get(key) && JSON.stringify(selectionDrafts.get(key)) !== JSON.stringify(content.selections)),
+    )
+  }
+
+  let closed = false
+  onCleanup(() => { closed = true })
+  const handleSend = async (trigger: "button" | "enter" | "voice" | "programmatic" = "programmatic") => {
+    const key = draftKey()
+    const existing = submissions().get(key)
+    if (existing) {
+      existing.duplicates++
+      return
+    }
+    if (imageAttach.reading()) return
+    const attempt = { duplicates: 0 }
+    const operationId = crypto.randomUUID()
+    const sessionID = sid()
+    const owner = surface.state()?.token
+    const stillCurrent = () => {
+      const token = surface.state()?.token
+      return !closed && draftKey() === key && sid() === sessionID &&
+        token?.generation === owner?.generation && token?.epoch === owner?.epoch &&
+        (surface.id() === undefined || surface.canMutate()) && !isDisabled()
+    }
+    setSubmissions((previous) => new Map(previous).set(key, attempt))
+    vscode.trace({ stage: "send-click", operationId, sessionID, trigger })
+    const started = performance.now()
+    const stop = measureWebviewStall((elapsed) => vscode.trace({ stage: "webview-stall", operationId, elapsed }))
+    let posted = false
+    try {
+      posted = await submit(operationId, stillCurrent, key) === true
+    } finally {
+      stop()
+      if (!posted) vscode.trace({ stage: "send-abandoned", operationId, sessionID, elapsed: performance.now() - started })
+      if (attempt.duplicates) vscode.trace({ stage: "send-duplicates", operationId, sessionID, count: attempt.duplicates })
+      setSubmissions((previous) => {
+        const next = new Map(previous)
+        next.delete(key)
+        return next
+      })
+    }
+  }
+
+  const submit = async (operationId: string, stillCurrent: () => boolean, key: string) => {
+    if (!stillCurrent()) return
     const draft = text().trim()
 
     const memory = parseMemoryCommand(draft)
     if (memory) {
       if (!runMemory(memory)) return
       history.append(draft)
-      setText("")
-      clearReviewComments()
-      imageAttach.clear()
-      mention.closeMention()
-      slash.close()
-      drafts.delete(draftKey())
-      reviewDrafts.delete(draftKey())
-      imageDrafts.delete(draftKey())
-      scrollDrafts.delete(draftKey())
-      if (textareaRef) textareaRef.style.height = "auto"
+      resetPrompt()
       return
     }
 
@@ -1609,16 +1889,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     // Client-side slash command — runs locally without a backend round-trip
     if (matched?.action) {
       if (matched.enabled && !matched.enabled()) return
-      setText("")
-      clearReviewComments()
-      imageAttach.clear()
-      mention.closeMention()
-      slash.close()
-      drafts.delete(draftKey())
-      reviewDrafts.delete(draftKey())
-      imageDrafts.delete(draftKey())
-      scrollDrafts.delete(draftKey())
-      if (textareaRef) textareaRef.style.height = "auto"
+      resetPrompt()
       matched.action()
       return
     }
@@ -1626,8 +1897,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     const imgs = imageAttach.images()
     const pending = reviewComments()
     const review = pending.length > 0 ? formatReviewCommentsMarkdown(pending) : ""
-    const message = draft && review ? `${review}\n\n${draft}` : draft || review
+    const selectedQuotes = selections()
+    const selected = selectionMessage(draft, selectedQuotes)
+    const message = [review, selected].filter(Boolean).join("\n\n")
     const data = review ? { version: 1 as const, comments: pending } : undefined
+    if (selectedQuotes.length && message.length > PROMPT_TEXT_LIMIT) {
+      showToast({ title: language.t("chat.selection.tooLarge") })
+      return
+    }
     if (
       (!message && imgs.length === 0) ||
       isDisabled() ||
@@ -1650,28 +1927,27 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
     beginPending(pendingId)
     const context = ctx()
-    const key = draftKey()
     const ownerKey = surfaceKey()
     const committedContent = sharedDraftContent()
 
-    const terminalFile = await terminal.resolveAttachment(message, id).catch((err: Error) => {
+    const terminalFile = await terminal.resolveAttachment(draft, id).catch((err: Error) => {
       showToast({ variant: "error", title: "Terminal context unavailable", description: err.message })
       return undefined
     })
-    if (hasTerminalMention(message) && !terminalFile) {
+    if (hasTerminalMention(draft) && !terminalFile) {
       finishPending(pendingId)
       return
     }
 
-    const gitFile = await git.resolveAttachment(message, id, context).catch((err: Error) => {
+    const gitFile = await git.resolveAttachment(draft, id, context).catch((err: Error) => {
       showToast({ variant: "error", title: "Git changes unavailable", description: err.message })
       return undefined
     })
-    if (hasGit() && hasGitChangesMention(message) && !gitFile) {
+    if (hasGit() && hasGitChangesMention(draft) && !gitFile) {
       finishPending(pendingId)
       return
     }
-    if (isDisabled()) {
+    if (!stillCurrent()) {
       finishPending(pendingId)
       return
     }
@@ -1685,8 +1961,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     ]
     const attachments = allFiles.length > 0 ? allFiles : undefined
 
-    const committed = await commitSharedDraft(ownerKey, committedContent)
-    if (!committed.ok) {
+    const committed = await commitSharedDraft(ownerKey, committedContent, operationId, stillCurrent)
+    if (!committed.ok || !stillCurrent()) {
       finishPending(pendingId)
       return
     }
@@ -1694,7 +1970,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
     // Server-side slash command (cmdMatch/matched already computed above)
     let submitted: string | undefined
-    if (matched && !data) {
+    if (matched && !data && selectedQuotes.length === 0) {
       const args = draft.slice(cmdMatch![0].length).trim()
       submitted = session.sendCommand(
         matched.name,
@@ -1706,6 +1982,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         context,
         origin ?? null,
         revision,
+        operationId,
       )
     } else {
       submitted = session.sendMessage(
@@ -1718,6 +1995,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         data,
         origin ?? null,
         revision,
+        selectedQuotes,
+        operationId,
       )
     }
 
@@ -1729,21 +2008,27 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
     retainSharedDraftUntilAccepted(submitted, pendingId, revision)
 
+    history.append(draft)
+    if (submittedDraftChanged(key, committedContent)) return true
     drafts.delete(key)
+    pastChatDrafts.delete(key)
     reviewDrafts.delete(key)
+    selectionDrafts.delete(key)
     imageDrafts.delete(key)
     scrollDrafts.delete(key)
-    history.append(draft)
-    if (draftKey() !== key) return
+    if (draftKey() !== key) return true
 
     history.reset()
     setText("")
     clearReviewComments()
+    replaceSelections([])
     imageAttach.clear()
     mention.closeMention()
+    mention.seedSessions([], "", true)
     slash.close()
 
     if (textareaRef) textareaRef.style.height = "auto"
+    return true
   }
 
   const collapse = () => {
@@ -1797,8 +2082,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       />
     </Show>,
     <div
+      ref={observeComposer}
       class="prompt-input-container"
       data-ui="qa-composer"
+      data-compact-tools={compactTools() ? "true" : "false"}
       data-state={collapsed() ? "collapsed" : "expanded"}
       classList={{
         "prompt-input-container--dragging": !collapsed() && imageAttach.dragging(),
@@ -1862,6 +2149,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         }
       >
         <>
+          <TextSelectionAttachments
+            selections={selections()}
+            onNavigate={props.onNavigateSelection}
+            onRemove={(id) => replaceSelections(selections().filter((selection) => selection.id !== id))}
+          />
           <Show when={reviewComments().length > 0}>
             <ReviewComments
               comments={reviewComments()}
@@ -1871,10 +2163,38 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             />
           </Show>
           <Show when={mention.showMention()}>
-            <div class="file-mention-dropdown" ref={dropdownRef}>
+            <PromptSuggestions
+              anchor={() => composerRef}
+              class="file-mention-dropdown"
+              ref={(element) => (dropdownRef = element)}
+            >
+              <Show when={mention.sessionPicker()}>
+                <SessionMentionPicker
+                  sessions={mention.sessionCandidates()}
+                  loading={mention.sessionLoading()}
+                  error={mention.sessionError()}
+                  hasMore={mention.sessionHasMore()}
+                  includeArchived={mention.includeArchived()}
+                  onSearch={mention.searchSessions}
+                  onIncludeArchived={mention.setIncludeArchived}
+                  onLoadMore={mention.loadMoreSessions}
+                  onRetry={mention.retrySessions}
+                  onClose={() => {
+                    mention.closeMention()
+                    textareaRef?.focus()
+                  }}
+                  onSelect={(item) => {
+                    if (textareaRef) mention.selectSession(item, textareaRef, setText, adjustHeight)
+                  }}
+                />
+              </Show>
               <Show
-                when={mention.mentionResults().length > 0}
-                fallback={<div class="file-mention-empty">No files or folders found</div>}
+                when={!mention.sessionPicker() && mention.mentionResults().length > 0}
+                fallback={
+                  <Show when={!mention.sessionPicker()}>
+                    <div class="file-mention-empty">No files or folders found</div>
+                  </Show>
+                }
               >
                 <For each={mention.mentionResults()}>
                   {(item, index) => (
@@ -1899,6 +2219,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                             <Icon name="branch" class="file-mention-icon" />
                             <span class="file-mention-name">{item.label}</span>
                             <span class="file-mention-dir">{item.description}</span>
+                          </>
+                        ) : item.type === "past-chats" ? (
+                          <>
+                            <Icon name="history" class="file-mention-icon" />
+                            <span class="file-mention-name">{language.t("prompt.pastChats.title")}</span>
                           </>
                         ) : item.type === "file-picker" ? (
                           <>
@@ -1926,10 +2251,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   )}
                 </For>
               </Show>
-            </div>
+            </PromptSuggestions>
           </Show>
           <Show when={slash.show()}>
-            <div class="slash-command-dropdown" ref={slashDropdownRef}>
+            <PromptSuggestions
+              anchor={() => composerRef}
+              class="slash-command-dropdown"
+              ref={(element) => (slashDropdownRef = element)}
+            >
               <Show
                 when={slash.results().length > 0}
                 fallback={<div class="slash-command-empty">No commands found</div>}
@@ -1958,7 +2287,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   )
                 })()}
               </Show>
-            </div>
+            </PromptSuggestions>
           </Show>
           <Show when={imageAttach.images().length > 0}>
             <div class="image-attachments">
@@ -2007,7 +2336,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     </Show>
                   )}
                 </Index>
-                <Show when={ghost.text()}>
+                <Show when={prediction.text()}>
+                  <span class="prompt-input-ghost-text" data-prediction-id={prediction.requestId()}>
+                    {prediction.text()}
+                  </span>
+                </Show>
+                <Show when={!prediction.text() && ghost.text()}>
                   <span class="prompt-input-ghost-text">{ghost.text()}</span>
                 </Show>
                 {/* A <div> with white-space: pre-wrap collapses a trailing newline,
@@ -2021,9 +2355,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 ref={textareaRef}
                 class="prompt-input"
                 classList={{ "prompt-input--disabled": isDisabled() }}
-                placeholder={placeholder()}
+                placeholder={prediction.text() ? "" : placeholder()}
                 value={text()}
+                onCompositionStart={() => prediction.setComposing(true)}
+                onCompositionEnd={() => prediction.setComposing(false)}
                 onInput={handleInput}
+                onBeforeInput={(event) => {
+                  surface.traceInput("first-input")
+                  handleBeforeInput(event)
+                }}
                 onKeyDown={handleKeyDown}
                 onKeyUp={syncGhost}
                 onPaste={handlePaste}
@@ -2040,6 +2380,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 rows={1}
                 dir="auto"
               />
+            </div>
+            <div class="prompt-prediction-hint" aria-hidden={!prediction.text()}>
+              <Show when={prediction.text()}>
+                <kbd>Tab</kbd>
+                <span>{language.t("prompt.prediction.acceptLabel")}</span>
+              </Show>
             </div>
           </div>
           <Show when={props.blockedReason?.()} keyed>
@@ -2104,29 +2450,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               <PromptReferenceSummary references={references} disabled={isDisabled() || !!props.blocked?.()} />
               <Show when={showIndexing()}>
                 <div class="prompt-input-indexing-actions" data-ui="qa-indexing-actions">
-                  <IndexingSummaryMenu
-                    items={() => [
-                      {
-                        title: "CodeGraph index",
-                        label: "CodeGraph",
-                        icon: "graph",
-                        status: indexing.pipelines().codeGraph,
-                      },
-                      {
-                        title: "RAG index",
-                        label: "RAG",
-                        icon: "database",
-                        status: indexing.pipelines().rag,
-                      },
-                      {
-                        title: "Documents index",
-                        label: "Documents",
-                        icon: "book",
-                        status: indexing.pipelines().documents,
-                      },
-                    ]}
-                    onSelect={handleOpenIndexingSettings}
-                  />
                   <IndexingProgressButton
                     title="CodeGraph index"
                     label="CodeGraph"
@@ -2224,7 +2547,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 <Show when={canUseSpeech()}>
                   <SpeechToTextButton speech={speech} disabled={isDisabled()} start={startSpeech} label={language.t} />
                 </Show>
-                <DropdownMenu gutter={6} placement="top-end">
+                <DropdownMenu
+                  gutter={6}
+                  placement="top-end"
+                  slide
+                  fitViewport
+                  overflowPadding={8}
+                  open={moreOpen()}
+                  onOpenChange={(open) => {
+                    setMoreOpen(open)
+                    setThinkingOpen(false)
+                  }}
+                >
                   <Tooltip value={language.t("common.moreOptions")} placement="top">
                     <DropdownMenu.Trigger
                       class={`prompt-overflow-button prompt-overflow-button--${speech.state()}`}
@@ -2248,64 +2582,165 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     <DropdownMenu.Content
                       class="prompt-compact-menu prompt-overflow-menu"
                       data-ui="qa-action-more-menu"
+                      ref={moreMenu}
                     >
-                      <Show when={night()}>
-                        <DropdownMenu.Item onSelect={() => vscode.postMessage({ type: "toggleAutoApprove" })}>
-                          <span class="codicon codicon-shield" aria-hidden="true" />
-                          <DropdownMenu.ItemLabel>
-                            {autoApprove() ? "关闭自动审批" : "开启自动审批"}
-                          </DropdownMenu.ItemLabel>
-                        </DropdownMenu.Item>
-                        <DropdownMenu.Item disabled={!canEnhance()} onSelect={handleEnhance}>
-                          <span class="codicon codicon-sparkle" aria-hidden="true" />
-                          <DropdownMenu.ItemLabel>{language.t("prompt.action.enhance")}</DropdownMenu.ItemLabel>
-                        </DropdownMenu.Item>
-                        <Show when={showIndexing()}>
-                          <DropdownMenu.Item onSelect={handleOpenIndexingSettings}>
-                            <span class="codicon codicon-database" aria-hidden="true" />
-                            <DropdownMenu.ItemLabel>索引状态与设置</DropdownMenu.ItemLabel>
-                          </DropdownMenu.Item>
-                        </Show>
-                      </Show>
-                      <DropdownMenu.Item disabled={speech.active()} onSelect={collapse}>
-                        <Icon name="layout-bottom-partial" size="small" />
-                        <DropdownMenu.ItemLabel>{language.t("prompt.panel.collapse")}</DropdownMenu.ItemLabel>
-                        <span class="prompt-compact-menu-state" aria-hidden="true" />
-                      </DropdownMenu.Item>
-                      <Show when={session.hasModelOverride(sid())}>
-                        <DropdownMenu.Item onSelect={() => session.clearModelOverride(sid())}>
-                          <span class="codicon codicon-close prompt-compact-menu-icon" aria-hidden="true" />
-                          <DropdownMenu.ItemLabel>{language.t("prompt.action.resetModel")}</DropdownMenu.ItemLabel>
-                        </DropdownMenu.Item>
-                      </Show>
-                      <Show when={sandboxVisible()}>
-                        <DropdownMenu.Item disabled={sandboxDisabled()} onSelect={toggleSandbox}>
-                          <Icon name="lock" size="small" />
-                          <DropdownMenu.ItemLabel>
-                            {language.t(
-                              sandboxEnabled() ? "prompt.action.sandbox.disable" : "prompt.action.sandbox.enable",
-                            )}
-                          </DropdownMenu.ItemLabel>
-                          <span
-                            class={`codicon codicon-${sandboxEnabled() ? "check" : "circle-outline"} prompt-compact-menu-state`}
-                            aria-hidden="true"
-                          />
-                        </DropdownMenu.Item>
-                      </Show>
-                      <Show when={canUseSpeech()}>
+                      <Show
+                        when={thinkingOpen()}
+                        fallback={
+                          <>
+                            <Show when={compactTools() || night()}>
+                              <Show when={showIndexing()}>
+                                <For
+                                  each={[
+                                    { label: "CodeGraph", icon: "graph", status: indexing.pipelines().codeGraph },
+                                    { label: "RAG", icon: "database", status: indexing.pipelines().rag },
+                                    { label: "Documents", icon: "book", status: indexing.pipelines().documents },
+                                  ]}
+                                >
+                                  {(item) => (
+                                    <DropdownMenu.Item onSelect={handleOpenIndexingSettings}>
+                                      <span class={`codicon codicon-${item.icon}`} aria-hidden="true" />
+                                      <DropdownMenu.ItemLabel>
+                                        {item.label} {language.t("prompt.indexing.label")}
+                                      </DropdownMenu.ItemLabel>
+                                      <span
+                                        class={`codicon codicon-${indexingMark(item.status)}`}
+                                        data-tone={indexingPipelineTone(item.status)}
+                                        aria-hidden="true"
+                                      />
+                                    </DropdownMenu.Item>
+                                  )}
+                                </For>
+                              </Show>
+                              <Show when={session.variantList(sid()).length > 0}>
+                                <DropdownMenu.Item
+                                  class="prompt-thinking-menu-trigger"
+                                  closeOnSelect={false}
+                                  onSelect={() => {
+                                    setThinkingOpen(true)
+                                    requestAnimationFrame(() =>
+                                      moreMenu
+                                        ?.querySelector<HTMLElement>('[data-ui="qa-thinking-menu"] [role="menuitem"]')
+                                        ?.focus(),
+                                    )
+                                  }}
+                                >
+                                  <span class="codicon codicon-lightbulb" aria-hidden="true" />
+                                  <DropdownMenu.ItemLabel>
+                                    {language.t("prompt.thinking.tooltip")}
+                                  </DropdownMenu.ItemLabel>
+                                  <span>
+                                    {thinkingVariantLabel(
+                                      session.currentVariant(sid()) ?? "",
+                                      language.t("prompt.thinking.variant.none"),
+                                    )}
+                                  </span>
+                                  <Icon name="chevron-right" size="small" />
+                                </DropdownMenu.Item>
+                              </Show>
+                              <DropdownMenu.Separator />
+                              <DropdownMenu.Item onSelect={() => vscode.postMessage({ type: "toggleAutoApprove" })}>
+                                <span class="codicon codicon-shield" aria-hidden="true" />
+                                <DropdownMenu.ItemLabel>
+                                  {autoApprove() ? "关闭自动审批" : "开启自动审批"}
+                                </DropdownMenu.ItemLabel>
+                              </DropdownMenu.Item>
+                              <DropdownMenu.Item disabled={!canEnhance()} onSelect={handleEnhance}>
+                                <span class="codicon codicon-sparkle" aria-hidden="true" />
+                                <DropdownMenu.ItemLabel>{language.t("prompt.action.enhance")}</DropdownMenu.ItemLabel>
+                              </DropdownMenu.Item>
+                              <Show when={documentAgent()}>
+                                <DropdownMenu.Item onSelect={restoreDocumentOnly} disabled={!documentCodeEnabled()}>
+                                  <span class="codicon codicon-book" aria-hidden="true" />
+                                  <DropdownMenu.ItemLabel>
+                                    {language.t(
+                                      documentCodeEnabled()
+                                        ? "documentAgent.scope.documentsAndCode"
+                                        : "documentAgent.scope.documentsOnly",
+                                    )}
+                                  </DropdownMenu.ItemLabel>
+                                </DropdownMenu.Item>
+                              </Show>
+                            </Show>
+                            <DropdownMenu.Item disabled={speech.active()} onSelect={collapse}>
+                              <Icon name="layout-bottom-partial" size="small" />
+                              <DropdownMenu.ItemLabel>{language.t("prompt.panel.collapse")}</DropdownMenu.ItemLabel>
+                              <span class="prompt-compact-menu-state" aria-hidden="true" />
+                            </DropdownMenu.Item>
+                            <Show when={session.hasModelOverride(sid())}>
+                              <DropdownMenu.Item onSelect={() => session.clearModelOverride(sid())}>
+                                <span class="codicon codicon-close prompt-compact-menu-icon" aria-hidden="true" />
+                                <DropdownMenu.ItemLabel>
+                                  {language.t("prompt.action.resetModel")}
+                                </DropdownMenu.ItemLabel>
+                              </DropdownMenu.Item>
+                            </Show>
+                            <Show when={sandboxVisible()}>
+                              <DropdownMenu.Item disabled={sandboxDisabled()} onSelect={toggleSandbox}>
+                                <Icon name="lock" size="small" />
+                                <DropdownMenu.ItemLabel>
+                                  {language.t(
+                                    sandboxEnabled() ? "prompt.action.sandbox.disable" : "prompt.action.sandbox.enable",
+                                  )}
+                                </DropdownMenu.ItemLabel>
+                                <span
+                                  class={`codicon codicon-${sandboxEnabled() ? "check" : "circle-outline"} prompt-compact-menu-state`}
+                                  aria-hidden="true"
+                                />
+                              </DropdownMenu.Item>
+                            </Show>
+                            <Show when={canUseSpeech()}>
+                              <DropdownMenu.Item
+                                disabled={speechAction.locked(speech, isDisabled())}
+                                onSelect={() => speechAction.run(speech, isDisabled(), startSpeech)}
+                              >
+                                <span class="codicon codicon-mic prompt-compact-menu-icon" aria-hidden="true" />
+                                <DropdownMenu.ItemLabel>
+                                  {speechAction.label(speech, language.t)}
+                                </DropdownMenu.ItemLabel>
+                                <Show when={speechAction.busy(speech) || speech.state() === "recording"}>
+                                  <span
+                                    class={`codicon codicon-${speechAction.busy(speech) ? "sync" : "record"} prompt-compact-menu-state`}
+                                    aria-hidden="true"
+                                  />
+                                </Show>
+                              </DropdownMenu.Item>
+                            </Show>
+                          </>
+                        }
+                      >
                         <DropdownMenu.Item
-                          disabled={speechAction.locked(speech, isDisabled())}
-                          onSelect={() => speechAction.run(speech, isDisabled(), startSpeech)}
+                          closeOnSelect={false}
+                          onSelect={() => {
+                            setThinkingOpen(false)
+                            requestAnimationFrame(() =>
+                              moreMenu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus(),
+                            )
+                          }}
                         >
-                          <span class="codicon codicon-mic prompt-compact-menu-icon" aria-hidden="true" />
-                          <DropdownMenu.ItemLabel>{speechAction.label(speech, language.t)}</DropdownMenu.ItemLabel>
-                          <Show when={speechAction.busy(speech) || speech.state() === "recording"}>
-                            <span
-                              class={`codicon codicon-${speechAction.busy(speech) ? "sync" : "record"} prompt-compact-menu-state`}
-                              aria-hidden="true"
-                            />
-                          </Show>
+                          <Icon name="chevron-left" size="small" />
+                          <DropdownMenu.ItemLabel>{language.t("common.goBack")}</DropdownMenu.ItemLabel>
                         </DropdownMenu.Item>
+                        <DropdownMenu.Separator />
+                        <div data-ui="qa-thinking-menu">
+                          <For each={session.variantList(sid())}>
+                            {(variant) => (
+                              <DropdownMenu.Item
+                                onSelect={() => {
+                                  session.selectVariant(variant, sid())
+                                  requestAnimationFrame(focusInput)
+                                }}
+                              >
+                                <DropdownMenu.ItemLabel>
+                                  {thinkingVariantLabel(variant, language.t("prompt.thinking.variant.none"))}
+                                </DropdownMenu.ItemLabel>
+                                <Show when={session.currentVariant(sid()) === variant}>
+                                  <Icon name="check" size="small" />
+                                </Show>
+                              </DropdownMenu.Item>
+                            )}
+                          </For>
+                        </div>
                       </Show>
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
@@ -2319,13 +2754,23 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                         size="small"
                         onClick={handleSendClick}
                         aria-disabled={!canSend()}
+                        aria-busy={imageAttach.reading() || submitting()}
                         aria-describedby={props.blockedReason?.() ? blockedHelpId() : undefined}
                         aria-label={sendLabel()}
                         class="prompt-send-button"
                         data-ui="qa-action-submit"
                       >
-                        <span class="codicon codicon-send prompt-action-codicon" aria-hidden="true" />
-                        <span class="codicon codicon-arrow-up night-city-send-icon" aria-hidden="true" />
+                        <Show
+                          when={submitting()}
+                          fallback={
+                            <>
+                              <span class="codicon codicon-send prompt-action-codicon" aria-hidden="true" />
+                              <span class="codicon codicon-arrow-up night-city-send-icon" aria-hidden="true" />
+                            </>
+                          }
+                        >
+                          <span class="codicon codicon-loading codicon-modifier-spin" aria-hidden="true" />
+                        </Show>
                       </Button>
                     </Tooltip>
                   }

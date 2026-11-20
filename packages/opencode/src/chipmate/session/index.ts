@@ -20,7 +20,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import type { ProviderMetadata, Usage } from "@opencode-ai/llm"
 import type { Provider } from "@/provider/provider"
 import { ENV_FEATURE } from "@chipmate/chipmate-gateway"
-import { existsSync } from "fs"
+import { WorktreeFamily } from "../worktree-family"
 import path from "path"
 import { ProductProfile } from "../product-profile"
 import { iife } from "@/util/iife"
@@ -41,8 +41,12 @@ export namespace ChipMateSession {
   export const publishTurnOpen = (input: { sessionID: SessionID }) =>
     Effect.promise(() => Bus.publish(Instance.current, Event.TurnOpen, input))
 
-  export const publishTurnClose = (input: { sessionID: SessionID; parentID?: SessionID; reason: CloseReason }) =>
-    Effect.promise(() => Bus.publish(Instance.current, Event.TurnClose, input))
+  export const publishTurnClose = (input: {
+    sessionID: SessionID
+    parentID?: SessionID
+    reason: CloseReason
+    sourceMessageID?: MessageID
+  }) => Effect.promise(() => Bus.publish(Instance.current, Event.TurnClose, input))
 
   // FIFO snapshot of the per-session waiting list.
   // Emitted by ChipMateSessionPromptQueue on every transition that changes the set
@@ -54,7 +58,20 @@ export namespace ChipMateSession {
   // context (e.g. ChipMateSessionPromptQueue transitions, which fire from inside
   // Effect.sync blocks). Swallows errors so a transient context loss never
   // breaks the queue.
-  export function publishQueueChangedAsync(input: { sessionID: SessionID; queued: MessageID[] }) {
+  const queues = new Map<
+    string,
+    {
+      directory: string
+      properties: { sessionID: SessionID; queued: MessageID[]; active?: MessageID; revision: number }
+    }
+  >()
+  let queueRevision = 0
+
+  export function queueSnapshots() {
+    return [...queues.values()]
+  }
+
+  export function publishQueueChangedAsync(input: { sessionID: SessionID; queued: MessageID[]; active?: MessageID }) {
     const ctx = iife((): InstanceContext | undefined => {
       try {
         return Instance.current
@@ -63,7 +80,10 @@ export namespace ChipMateSession {
       }
     })
     if (!ctx) return
-    Bus.publish(ctx, Event.QueueChanged, input).catch(err => log.warn("queue changed publish failed", { err }))
+    const properties = { ...input, revision: ++queueRevision }
+    if (input.active || input.queued.length) queues.set(input.sessionID, { directory: ctx.directory, properties })
+    else queues.delete(input.sessionID)
+    Bus.publish(ctx, Event.QueueChanged, properties).catch((err) => log.warn("queue changed publish failed", { err }))
   }
 
   // ---------------------------------------------------------------------------
@@ -137,7 +157,7 @@ export namespace ChipMateSession {
   // Project family resolution (worktree-aware)
   // ---------------------------------------------------------------------------
 
-  function family(
+  export function family(
     id: string,
     rows: Array<Pick<typeof ProjectTable.$inferSelect, "id" | "worktree" | "sandboxes">>,
     directories: string[] = [],
@@ -338,6 +358,7 @@ export namespace ChipMateSession {
     roots?: boolean
     start?: number
     cursor?: number
+    cursorID?: SessionID
     search?: string
     limit?: number
     archived?: boolean
@@ -369,51 +390,51 @@ export namespace ChipMateSession {
       if (input.directory) conditions.push(eq(SessionTable.directory, Filesystem.resolve(input.directory)))
       if (input.roots) conditions.push(isNull(SessionTable.parent_id))
       if (input.start) conditions.push(gte(SessionTable.time_updated, input.start))
-      if (input.cursor) conditions.push(lt(SessionTable.time_updated, input.cursor))
+      if (input.cursor !== undefined) {
+        const older = lt(SessionTable.time_updated, input.cursor)
+        conditions.push(
+          input.cursorID
+            ? or(older, and(eq(SessionTable.time_updated, input.cursor), lt(SessionTable.id, input.cursorID)))!
+            : older,
+        )
+      }
       if (input.search) conditions.push(like(SessionTable.title, `%${input.search}%`))
       if (!input.archived) conditions.push(isNull(SessionTable.time_archived))
 
       const limit = input.limit ?? 100
       const sorted = [...dirs].sort((a, b) => b.length - a.length)
-      const nested = (root: string, dir: string): boolean => {
-        if (dir === root || !Filesystem.contains(root, dir)) return false
-        if (existsSync(path.join(dir, ".git"))) return true
-        const parent = path.dirname(dir)
-        return parent !== dir && nested(root, parent)
-      }
       const worktree = (dir: string) => {
-        for (const root of sorted) {
-          if (!Filesystem.contains(root, dir) || nested(root, dir)) continue
-          const rel = path.relative(root, dir)
-          const parts = rel.split(path.sep)
-          if (ProductProfile.dirs.includes(parts[0] as never) && parts[1] === "worktrees" && parts[2]) {
-            return path.join(root, parts[0], parts[1], parts[2])
-          }
-          return root
+        const root = WorktreeFamily.root(dir, sorted)
+        if (!root) return undefined
+        const parts = path.relative(root, dir).split(path.sep)
+        if (ProductProfile.dirs.includes(parts[0] as never) && parts[1] === "worktrees" && parts[2]) {
+          return path.join(root, parts[0], parts[1], parts[2])
         }
+        return root
       }
       const current = input.currentDirectory ? worktree(Filesystem.resolve(input.currentDirectory)) : undefined
 
-      const query =
-        conditions.length > 0
-          ? db
-              .select()
-              .from(SessionTable)
-              .where(and(...conditions))
-          : db.select().from(SessionTable)
-      const ordered = query.orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
-      const rows = yield* (dirs.length ? ordered.all() : ordered.limit(limit).all()).pipe(Effect.orDie)
-
-      const list =
-        dirs.length > 0
-          ? rows.filter((row) => {
-              const dir = Filesystem.resolve(row.directory)
-              const root = worktree(dir)
-              if (!root) return false
-              if (input.currentDirectory) return root === current
-              return true
-            })
-          : rows
+      const order = [desc(SessionTable.time_updated), desc(SessionTable.id)] as const
+      const list: SessionRow[] = []
+      const batchSize = dirs.length ? Math.max(64, Math.min(limit, 256)) : limit
+      let after: SessionRow | undefined
+      while (list.length < limit) {
+        const next = after ? or(
+          lt(SessionTable.time_updated, after.time_updated),
+          and(eq(SessionTable.time_updated, after.time_updated), lt(SessionTable.id, after.id)),
+        ) : undefined
+        const rows: SessionRow[] = yield* db.select().from(SessionTable).where(and(...conditions, next))
+          .orderBy(...order).limit(batchSize).all().pipe(Effect.orDie)
+        for (const row of rows) {
+          const root = dirs.length ? worktree(Filesystem.resolve(row.directory)) : undefined
+          if (dirs.length && (!root || (input.currentDirectory && root !== current))) continue
+          list.push(row)
+          if (list.length >= limit) break
+        }
+        if (rows.length < batchSize || !dirs.length) break
+        after = rows.at(-1)
+        yield* Effect.yieldNow
+      }
 
       const ids = [...new Set(list.slice(0, limit).map((row) => row.project_id))]
       const projects = new Map<string, ProjectInfo>()

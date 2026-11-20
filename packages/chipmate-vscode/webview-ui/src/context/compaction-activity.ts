@@ -109,6 +109,29 @@ export function compactionDisplayState(
   return now - value.startedAt >= COMPACTION_STALE_MS ? "failed" : "running"
 }
 
+/** 兼容旧服务端遗留的 running 标记；终态与计时属于消息，不能随卡片重建而丢失。 */
+export function createCompactionDisplay() {
+  const failed = new Map<string, { startedAt: number; completedAt: number }>()
+  return {
+    resolve(id: string, value: CompactionStatus, status: SessionStatusInfo, now = Date.now()): CompactionStatus {
+      if (value.state !== "running") {
+        failed.delete(id)
+        return value
+      }
+      const previous = failed.get(id)
+      if (previous && previous.startedAt !== value.startedAt) failed.delete(id)
+      const stopped = previous?.startedAt === value.startedAt ? previous : undefined
+      if (!stopped && compactionDisplayState(value, status, now) === "running") return value
+      const end = stopped ?? { startedAt: value.startedAt, completedAt: now }
+      failed.set(id, end)
+      return { ...value, state: "failed", completedAt: end.completedAt }
+    },
+    remove(id: string) {
+      failed.delete(id)
+    },
+  }
+}
+
 function compact(msg: Message | undefined, parts: (id: string) => Part[]) {
   return msg?.role === "user" && parts(msg.id).some((part) => part.type === "compaction")
 }
@@ -134,7 +157,12 @@ export function compactionBoundary(messages: Message[], parts: (id: string) => P
   return -1
 }
 
-export function compactionActive(messages: Message[], parts: (id: string) => Part[], status: SessionStatusInfo) {
+export function compactionActive(
+  messages: Message[],
+  parts: (id: string) => Part[],
+  status: SessionStatusInfo,
+  resolve?: (messageID: string, value: CompactionStatus) => CompactionStatus,
+) {
   const index = (() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const msg = messages[i]
@@ -146,7 +174,10 @@ export function compactionActive(messages: Message[], parts: (id: string) => Par
 
   const marker = messages[index]
   const tracked = marker ? compactionStatus(parts(marker.id)) : undefined
-  if (tracked) return tracked.state === "running" && status.type !== "idle"
+  if (tracked && marker) {
+    const current = resolve?.(marker.id, tracked) ?? tracked
+    return current.state === "running" && status.type !== "idle"
+  }
 
   if (status.type !== "busy") return false
 

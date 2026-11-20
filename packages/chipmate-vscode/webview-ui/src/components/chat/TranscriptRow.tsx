@@ -1,5 +1,8 @@
+import { useVSCode } from "../../context/vscode"
+import type { TextSelection } from "../../../../src/shared/text-selections"
+import { HistoryBody } from "./HistoryBody"
 import { TurnChangesCard } from "./TurnChangesCard"
-import { type Component, Show, createEffect } from "solid-js"
+import { type Component, Show, createEffect, onCleanup } from "solid-js"
 import { Icon } from "@chipmate/chipmate-ui/icon"
 import { useI18n } from "@chipmate/chipmate-ui/context/i18n"
 import type { AssistantMessage as SDKAssistantMessage, Part as SDKPart } from "@chipmate/sdk/v2"
@@ -20,6 +23,7 @@ interface TranscriptRowViewProps {
   onForkMessage?: (sessionId: string, messageId: string) => void
   forkState?: { sessionID: string; afterMessageID?: string; state: "pending" | "slow" }
   readonly?: boolean
+  onNavigateSelection?: (selection: TextSelection) => void
   /** Part behind the currently hovered/focused task-timeline bar, if any. */
   highlight?: () => TimelineHighlight | undefined
   activeSearch?: boolean
@@ -27,6 +31,7 @@ interface TranscriptRowViewProps {
   /** id of the part (tool call/reasoning block) containing the current chat
    * search match within this row, if any. */
   activeSearchPartID?: string
+  activeSearchBodyOffset?: number
   /** For a multi-file apply_patch match, the specific file within that part. */
   activeSearchPartFile?: string
 }
@@ -37,6 +42,29 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
   const language = useLanguage()
   const feedback = useFeedback()
   const i18n = useI18n()
+
+  const vscode = useVSCode()
+  let element: HTMLDivElement | undefined
+  let rendered: string | undefined
+  createEffect(() => {
+    const row = props.row
+    if (row.type !== "assistant" || rendered === row.message.id || (!row.live && !vscode.hasConversationText(row.message.id))) return
+    if (!row.parts.some((part) => part.type === "text" && !!part.text.trim())) return
+    const trace = { sessionID: row.message.sessionID, messageID: row.message.id, parentID: row.message.parentID }
+    if (!vscode.conversationVisible()) {
+      vscode.traceConversationFrame({ ...trace, stage: "stream-visibility", visibility: "hidden" })
+      return
+    }
+    const frame = requestAnimationFrame(() => {
+      if (document.hidden || !element?.isConnected) return
+      const bodies = element.querySelectorAll('[data-slot="text-part-body"]')
+      if (Array.from(bodies).some((body) => body.textContent?.trim())) {
+        rendered = row.message.id
+        vscode.traceConversationFrame({ ...trace, stage: "stream-rendered", visibility: "visible" })
+      }
+    })
+    onCleanup(() => cancelAnimationFrame(frame))
+  })
 
   createEffect(() => session.hydrateParts([props.row.message.id]))
 
@@ -49,6 +77,7 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
 
   return (
     <div
+      ref={element}
       class="vscode-session-turn"
       data-message={props.row.message.id}
       data-row={props.row.type}
@@ -61,6 +90,7 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
       data-navigation-active={props.activeNavigation ? "" : undefined}
       tabIndex={props.activeNavigation ? -1 : undefined}
     >
+      <HistoryBody searchPart={props.activeSearchPartID} searchOffset={props.activeSearchBodyOffset} sessionID={props.row.message.sessionID} messageID={props.row.message.id} parts={"parts" in props.row ? props.row.parts : []} />
       <Show when={props.row.type === "user" ? props.row : undefined}>
         {(row) => (
           <div
@@ -71,6 +101,7 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
             <VscodeUserMessage
               message={row().message}
               parts={row().parts}
+              onNavigateSelection={props.onNavigateSelection}
               interrupted={row().interrupted}
               queued={row().queued}
               onDelete={
@@ -175,7 +206,7 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
       </Show>
 
       <Show when={props.row.type === "compaction" ? props.row : undefined}>
-        {(row) => <CompactionStatusCard status={row().status} />}
+        {(row) => <CompactionStatusCard messageID={row().message.id} status={row().status} />}
       </Show>
     </div>
   )

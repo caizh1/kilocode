@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test"
-import { mkdtemp, unlink, writeFile } from "fs/promises"
+import { afterEach, describe, expect, test } from "bun:test"
+import { mkdtemp, rm, unlink, writeFile } from "fs/promises"
 import { tmpdir } from "os"
 import { join } from "path"
 import { CodeIndexConfigManager } from "../../../src/indexing/config-manager"
@@ -283,9 +283,17 @@ class FailScanner {
   setRunContext(_runId: string): void {}
 }
 
+const temporary = new Set<string>()
+afterEach(async () => {
+  await Promise.all([...temporary].map((path) => rm(path, { recursive: true, force: true })))
+  temporary.clear()
+})
+
 async function env() {
   const root = await mkdtemp(join(tmpdir(), "orchestrator-ws-"))
+  temporary.add(root)
   const cacheDirectory = await mkdtemp(join(tmpdir(), "orchestrator-cache-"))
+  temporary.add(cacheDirectory)
   return {
     root,
     cacheDirectory,
@@ -1333,4 +1341,33 @@ describe("CodeIndexOrchestrator telemetry", () => {
     expect(store.deleteCount).toBe(0)
     expect(orchestrator.state).toBe("Error")
   })
+})
+
+test("关闭时解析器释放失败仍关闭向量库并返回错误", async () => {
+  const ctx = await env()
+  const store = new Store(false)
+  const orchestrator = new CodeIndexOrchestrator(
+    createConfig(),
+    new CodeIndexStateManager(),
+    ctx.root,
+    { async clearCacheFile() {} } as unknown as CacheManager,
+    store as unknown as IVectorStore,
+    new Scanner(1, 1, 1) as unknown as DirectoryScanner,
+    new Watcher() as unknown as IFileWatcher,
+    ctx.cacheDirectory,
+    ctx.meta,
+    undefined,
+    undefined,
+    undefined,
+    {
+      async parseFile() {
+        return []
+      },
+      async dispose() {
+        throw new Error("解析释放失败")
+      },
+    },
+  )
+  await expect(orchestrator.shutdown()).rejects.toThrow(AggregateError)
+  expect(store.closeCount).toBe(1)
 })

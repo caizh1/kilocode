@@ -9,7 +9,8 @@
 body:has(.chat-view[data-ui="qa-shell"]),
 body:has(.settings-shell),
 .chat-view[data-ui="qa-shell"],
-.settings-shell {
+.settings-shell,
+body:has([data-component="scheduled-tasks"], [data-component="pr-autopilot"]) {
   --titanium-deep: #0d141b;
   --titanium-canvas: #101920;
   --titanium-panel: #171e25;
@@ -2546,7 +2547,8 @@ body:has(.chat-view[data-ui="qa-shell"]) .thinking-selector-item-state .codicon 
 :where(:root:not([data-chipmate-skin="night-city"])) body.vscode-light:has(.chat-view[data-ui="qa-shell"]),
 :where(:root:not([data-chipmate-skin="night-city"])) body.vscode-light:has(.settings-shell),
 :where(:root:not([data-chipmate-skin="night-city"])) .vscode-light .chat-view[data-ui="qa-shell"],
-:where(:root:not([data-chipmate-skin="night-city"])) .vscode-light .settings-shell {
+:where(:root:not([data-chipmate-skin="night-city"])) .vscode-light .settings-shell,
+:where(:root:not([data-chipmate-skin="night-city"])) body.vscode-light:has([data-component="scheduled-tasks"], [data-component="pr-autopilot"]) {
   --titanium-deep: #fbfcfe;
   --titanium-canvas: #ffffff;
   --titanium-panel: #f8fafc;
@@ -3151,7 +3153,9 @@ body.vscode-high-contrast-light:has(.settings-shell),
 .vscode-high-contrast .chat-view[data-ui="qa-shell"],
 .vscode-high-contrast-light .chat-view[data-ui="qa-shell"],
 .vscode-high-contrast .settings-shell,
-.vscode-high-contrast-light .settings-shell {
+.vscode-high-contrast-light .settings-shell,
+body.vscode-high-contrast:has([data-component="scheduled-tasks"], [data-component="pr-autopilot"]),
+body.vscode-high-contrast-light:has([data-component="scheduled-tasks"], [data-component="pr-autopilot"]) {
   --titanium-deep: var(--vscode-editor-background);
   --titanium-canvas: var(--vscode-editor-background);
   --titanium-panel: var(--vscode-editor-background);

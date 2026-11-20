@@ -117,6 +117,10 @@ function inline(directory: string, root: string, hooks: IndexingWorker.Hooks): I
       return normalizeIndexingStatus(manager)
     },
     search: (query, directoryPrefix) => manager.searchIndex(query, directoryPrefix),
+    async rebuild() {
+      await manager.startIndexing()
+      return normalizeIndexingStatus(manager)
+    },
     documentSearch: (query, options) => manager.searchDocuments(query, options),
     async rebuildDocuments() {
       await manager.rebuildDocuments()

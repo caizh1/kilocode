@@ -1,3 +1,4 @@
+import { localStore, sessionStore } from "./storage"
 import { uuid } from "./id"
 
 type Name =
@@ -34,7 +35,7 @@ const state = { client: undefined as string | undefined }
 const warnings = new Set<string>()
 
 export function track(name: Name, input: Input = {}) {
-  const csrf = sessionStorage.getItem("chipmate-market-csrf")
+  const csrf = sessionStore.getItem("chipmate-market-csrf")
   if (!csrf) return
   const client = safeClient()
   if (!client) return
@@ -57,7 +58,7 @@ export function track(name: Name, input: Input = {}) {
 export async function flush() {
   if (delay.timer) clearTimeout(delay.timer)
   delay.timer = undefined
-  const csrf = sessionStorage.getItem("chipmate-market-csrf")
+  const csrf = sessionStore.getItem("chipmate-market-csrf")
   if (!csrf || queue.length === 0) return
   const items = queue.splice(0, 100)
   try {
@@ -100,7 +101,7 @@ function safeClient() {
 
 function read(key: string) {
   try {
-    return localStorage.getItem(key)
+    return localStore.getItem(key)
   } catch (err) {
     warn("read", "分析客户端标识无法读取，将在当前页面临时使用。", err)
     return undefined
@@ -109,7 +110,7 @@ function read(key: string) {
 
 function write(key: string, value: string) {
   try {
-    localStorage.setItem(key, value)
+    localStore.setItem(key, value)
   } catch (err) {
     warn("write", "分析客户端标识无法持久化，将仅在当前页面使用。", err)
   }

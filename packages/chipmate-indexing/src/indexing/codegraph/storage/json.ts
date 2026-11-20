@@ -1,8 +1,10 @@
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { createHash } from "node:crypto"
 import path from "node:path"
 import { encodeBoundedJson } from "../bounded-json"
+import { writeManifest } from "../manifest-writer"
+import { ManifestCache } from "../manifest-cache"
 import { cleanupRoot, emptyCleanupStats, list, rel as relpath, removeSafe } from "../../cleanup"
 import {
   CODE_GRAPH_PARSER_VERSION,
@@ -28,22 +30,26 @@ import type {
   ICodeGraphStorage,
 } from "../types"
 import { copy, dict, own } from "../dict"
+import { graphIndexEntry } from "../../storage-layout"
 import { normalizeWorkspace, workspaceKey } from "../../workspace-key"
 
 const log = Log.create({ service: "codegraph-storage" })
 const writeConcurrency = 4
 const derivedWindow = 64
-const cacheLimit = 64 * 1024 * 1024
+// 8 GB 预算：这里只缓存近期图谱正文；完整图谱始终保存在磁盘。
+const cacheLimit = 8 * 1024 * 1024
 type ScanState = "never" | "interrupted" | "complete" | "needs-rebuild"
 
 export class CodeGraphJsonStorage implements ICodeGraphStorage {
   private readonly workspace: string
   private readonly key: string
+  private readonly manifests = new ManifestCache<CodeGraphManifest>()
   private manifest?: CodeGraphManifest
   private stage?: CodeGraphManifest
   private old?: CodeGraphManifest
   private seen?: Set<string>
   private readonly cache = new Map<string, { graph: CodeGraphFileGraph; bytes: number }>()
+  private readonly cachePaths = new Map<string, string>()
   private readonly loads = new Map<string, Promise<CodeGraphFileGraph | undefined>>()
   private cacheBytes = 0
   private schemaMismatch = false
@@ -52,7 +58,9 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
   private rebuilding = false
   private migrated = false
   private scan?: ScanState
+  private unchanged = false
   private checkpointFiles = 0
+  private checkpointLimit = 64
   private checkpointAt = 0
   private queue: Promise<void> = Promise.resolve()
 
@@ -60,6 +68,7 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
     private readonly opts: {
       workspacePath: string
       cacheDirectory: string
+      compact?: boolean
       clock?: () => Date
     },
   ) {
@@ -94,8 +103,9 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
       updatedAt: record.updatedAt,
     }
     record.graphParts = await this.writeGraph(rel, data, manifest.dataGeneration!)
+    this.unchanged = false
     manifest.records[rel] = record
-    manifest.shards = this.graphShards(manifest)
+    // 检查点和提交统一生成分片目录，逐文件重建会产生平方级排序与临时对象。
     this.remember(record, data)
     this.markSeen(rel)
 
@@ -104,7 +114,7 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
   }
 
   public async removeFileGraph(filePath: string): Promise<void> {
-    await this.enqueue(() => this.mark(filePath, "stale"))
+    await this.enqueue(() => this.mark(filePath, "stale", {}, true))
   }
 
   public async getFileGraph(filePath: string): Promise<CodeGraphFileGraph | undefined> {
@@ -136,6 +146,7 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
   private async reset(): Promise<void> {
     this.migrated = true
     await rm(this.root, { recursive: true, force: true })
+    this.manifests.clear()
     this.manifest = this.empty()
     this.stage = undefined
     this.old = undefined
@@ -224,13 +235,16 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
     filePath: string,
     status: Exclude<CodeGraphFileRecordStatus, "ok">,
     input: CodeGraphStatusInput = {},
+    removal = false,
   ): Promise<void> {
     if (!this.canWrite()) return
 
     const rel = this.relative(filePath)
     const manifest = this.active()
-    if (!this.rebuilding) manifest.dataGeneration = globalThis.crypto.randomUUID()
     const existing = own(manifest.records, rel)
+    // 全量校验后仍可能收到旧删除事件；不存在或已失效的记录无需重新提交整库。
+    if (status === "stale" && (existing?.status === "stale" || (removal && !existing))) return
+    if (!this.rebuilding) manifest.dataGeneration = globalThis.crypto.randomUUID()
     const record: CodeGraphFileRecord = {
       filePath: rel,
       graphFile: existing?.graphFile ?? this.graphName(rel, manifest.dataGeneration),
@@ -240,6 +254,7 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
     const hash = input.fileHash ?? existing?.fileHash
     if (hash) record.fileHash = hash
     if (input.error) record.error = input.error.slice(0, 500)
+    this.unchanged = false
     manifest.records[rel] = record
     this.forget(existing)
     if (status !== "stale") this.markSeen(rel)
@@ -252,8 +267,9 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
       this.scan = undefined
       await this.migrateLegacy()
       const current = this.load()
-      this.stage =
-        this.loadStage() ?? (this.needsRebuild() ? this.empty(globalThis.crypto.randomUUID()) : this.scanBase(current))
+      const staged = this.loadStage()
+      this.unchanged = !staged && !!current.lastFullScanAt && !this.needsRebuild()
+      this.stage = staged ?? (this.needsRebuild() ? this.empty(globalThis.crypto.randomUUID()) : this.scanBase(current))
       this.seen = new Set()
       this.checkpointFiles = 0
       this.checkpointAt = Date.now()
@@ -273,8 +289,11 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
       const manifest = this.active()
       this.pruneUnseen(manifest)
       manifest.lastFullScanAt = this.now()
-      await this.commit(manifest, this.stageManifestPath)
+      if (this.unchanged) await this.atomicJson(this.stageManifestPath, manifest)
+      else await this.commit(manifest, this.stageManifestPath)
       await rename(this.stageManifestPath, this.manifestPath)
+      this.manifests.forget(this.stageManifestPath)
+      this.manifests.written(this.manifestPath, manifest)
       this.manifest = manifest
       this.stage = undefined
       this.seen = undefined
@@ -329,7 +348,7 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
   }
 
   private get root() {
-    return path.join(this.opts.cacheDirectory, CODE_GRAPH_STORAGE_DIR, this.key, CODE_GRAPH_STORAGE_VERSION_DIR)
+    return path.join(this.opts.cacheDirectory, graphIndexEntry(CODE_GRAPH_STORAGE_DIR, this.key, this.opts.compact), CODE_GRAPH_STORAGE_VERSION_DIR)
   }
 
   private get legacyRoot() {
@@ -370,6 +389,7 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
     for (const rel of Object.keys(manifest.records)) {
       if (this.seen.has(rel)) continue
       const record = manifest.records[rel]
+      this.unchanged = false
       delete manifest.records[rel]
       this.forget(record)
     }
@@ -385,10 +405,11 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
   private async checkpoint(manifest: CodeGraphManifest): Promise<void> {
     this.checkpointFiles += 1
     const now = Date.now()
-    if (this.checkpointFiles < 64 && now - this.checkpointAt < 2_000) return
+    if (this.checkpointFiles < this.checkpointLimit && now - this.checkpointAt < 2_000) return
     manifest.shards = this.graphShards(manifest)
     await this.writeStageManifest()
     this.checkpointFiles = 0
+    this.checkpointLimit = Math.max(64, Object.keys(manifest.records).length / 20)
     this.checkpointAt = now
   }
 
@@ -526,8 +547,9 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
     const key = this.cacheKey(record)
     this.forgetPath(record.filePath)
     const bytes = record.graphParts?.reduce((sum, part) => sum + part.estimatedBytes, 0) ?? 0
-    if (bytes > cacheLimit) return
+    if (!Number.isFinite(bytes) || bytes <= 0 || bytes > cacheLimit) return
     this.cache.set(key, { graph, bytes })
+    this.cachePaths.set(record.filePath, key)
     this.cacheBytes += bytes
     while (this.cacheBytes > cacheLimit) {
       const oldest = this.cache.entries().next().value as
@@ -535,6 +557,7 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
         | undefined
       if (!oldest) break
       this.cache.delete(oldest[0])
+      this.cachePaths.delete(oldest[1].graph.filePath)
       this.cacheBytes -= oldest[1].bytes
     }
   }
@@ -545,20 +568,22 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
     const cached = this.cache.get(key)
     if (!cached) return
     this.cache.delete(key)
+    if (this.cachePaths.get(record.filePath) === key) this.cachePaths.delete(record.filePath)
     this.cacheBytes -= cached.bytes
   }
 
   private forgetPath(file: string): void {
-    const prefix = `${file}\0`
-    for (const [key, cached] of this.cache) {
-      if (!key.startsWith(prefix)) continue
-      this.cache.delete(key)
-      this.cacheBytes -= cached.bytes
-    }
+    const key = this.cachePaths.get(file)
+    if (!key) return
+    const cached = this.cache.get(key)
+    this.cache.delete(key)
+    this.cachePaths.delete(file)
+    if (cached) this.cacheBytes -= cached.bytes
   }
 
   private clearCache(): void {
     this.cache.clear()
+    this.cachePaths.clear()
     this.loads.clear()
     this.cacheBytes = 0
   }
@@ -628,13 +653,7 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
   }
 
   private readManifestFile(file: string): CodeGraphManifest | undefined {
-    if (!existsSync(file)) return undefined
-    try {
-      return JSON.parse(readFileSync(file, "utf-8")) as CodeGraphManifest
-    } catch (err) {
-      void err
-      return undefined
-    }
+    return this.manifests.read(file)
   }
 
   private compatibility(manifest: CodeGraphManifest | undefined, root = this.root): IndexingCompatibilityDecision {
@@ -706,9 +725,10 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
       parserVersion: CODE_GRAPH_PARSER_VERSION,
       ...(manifest.dataGeneration ? { dataGeneration: manifest.dataGeneration } : {}),
       ...(manifest.lastFullScanAt ? { lastFullScanAt: manifest.lastFullScanAt } : {}),
-      records: copy(structuredClone(manifest.records ?? {})),
-      shards: structuredClone(manifest.shards ?? []),
-      derived: structuredClone(manifest.derived ?? this.emptyDerived()),
+      // 单条记录按替换写入，扫描仅复制目录，避免复制全部历史记录。
+      records: copy(manifest.records ?? {}),
+      shards: manifest.shards ?? [],
+      derived: manifest.derived ?? this.emptyDerived(),
     }
   }
 
@@ -768,6 +788,12 @@ export class CodeGraphJsonStorage implements ICodeGraphStorage {
   }
 
   private async atomicJson(file: string, value: unknown): Promise<void> {
+    if (file === this.manifestPath || file === this.stageManifestPath) {
+      this.manifests.forget(file)
+      await writeManifest(file, value as Record<string, unknown>)
+      this.manifests.written(file, value as CodeGraphManifest)
+      return
+    }
     await mkdir(path.dirname(file), { recursive: true })
     const tmp = `${file}.${globalThis.crypto.randomUUID()}.tmp`
     await writeFile(tmp, encodeBoundedJson(value, { label: "code graph JSON" }))

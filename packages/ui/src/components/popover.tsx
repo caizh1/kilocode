@@ -27,6 +27,7 @@ export interface PopoverProps<T extends ValidComponent = "div">
   classList?: ComponentProps<"div">["classList"]
   style?: ComponentProps<"div">["style"]
   portal?: boolean
+  portalMount?: HTMLElement // chipmate_change: 支持独立于正文缩放的浮层容器。
 }
 
 export function Popover<T extends ValidComponent = "div">(props: PopoverProps<T>) {
@@ -43,6 +44,7 @@ export function Popover<T extends ValidComponent = "div">(props: PopoverProps<T>
     "style",
     "children",
     "portal",
+    "portalMount", // chipmate_change
     "open",
     "defaultOpen",
     "onOpenChange",
@@ -195,7 +197,7 @@ export function Popover<T extends ValidComponent = "div">(props: PopoverProps<T>
         {local.trigger}
       </Kobalte.Trigger>
       <Show when={local.portal ?? true} fallback={content()}>
-        <Kobalte.Portal>{content()}</Kobalte.Portal>
+        <Kobalte.Portal mount={local.portalMount}>{content()}</Kobalte.Portal> {/* chipmate_change */}
       </Show>
     </Kobalte>
   )

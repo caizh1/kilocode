@@ -35,6 +35,21 @@ const DisplayTab: Component = () => {
       <AppearanceSettings />
       <Card>
         <SettingsRow
+          title={language.t("settings.display.prediction.title")}
+          description={language.t("settings.display.prediction.description")}
+          last
+        >
+          <Switch
+            checked={Boolean(settings()["chat.promptPredictionEnabled"] ?? true)}
+            onChange={(checked: boolean) => updateSetting("chat.promptPredictionEnabled", checked)}
+            hideLabel
+          >
+            {language.t("settings.display.prediction.title")}
+          </Switch>
+        </SettingsRow>
+      </Card>
+      <Card>
+        <SettingsRow
           title={language.t("settings.display.username.title")}
           description={language.t("settings.display.username.description")}
         >

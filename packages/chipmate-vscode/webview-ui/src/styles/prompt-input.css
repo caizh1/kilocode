@@ -1078,3 +1078,11 @@
 .enhance-spinner {
   animation: enhance-spin 1s linear infinite;
 }
+
+.prompt-prediction-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+}

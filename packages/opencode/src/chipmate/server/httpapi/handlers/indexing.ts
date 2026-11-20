@@ -1,6 +1,7 @@
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiError } from "effect/unstable/httpapi"
 import { EffectBridge } from "@/effect/bridge"
+import type { IndexStorageAction } from "../groups/indexing"
 import { InstanceHttpApi } from "@/server/routes/instance/httpapi/api"
 
 export const indexingHandlers = HttpApiBuilder.group(InstanceHttpApi, "indexing", (handlers) =>
@@ -30,7 +31,20 @@ export const indexingHandlers = HttpApiBuilder.group(InstanceHttpApi, "indexing"
       return report
     })
 
+    const storage = Effect.fn("IndexingHttpApi.storage")(function* () {
+      return yield* EffectBridge.fromPromise(() => mod.ChipMateIndexing.storageCatalog())
+    })
+    const storageAction = Effect.fn("IndexingHttpApi.storageAction")(function* ({ payload }: { payload: typeof IndexStorageAction.Type }) {
+      return yield* EffectBridge.fromPromise(() =>
+        mod.ChipMateIndexing.storageAction(payload).catch((error) => ({
+          error: error instanceof Error ? error.message : String(error),
+        })),
+      )
+    })
+
     return handlers
+      .handle("storage", storage)
+      .handle("storageAction", storageAction)
       .handle("status", status)
       .handle("models", models)
       .handle("warnings", warnings)

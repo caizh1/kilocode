@@ -354,7 +354,7 @@ export function Markdown(
         projection: projection(),
       }
     },
-    async (src) => {
+    async (src, { value }: { value: RenderResult | undefined }): Promise<RenderResult> => { // chipmate_change
       if (isServer)
         return {
           text: src.text,
@@ -411,6 +411,17 @@ export function Markdown(
             if (block.complete) completedCode.set(blockKey, rendered)
             return rendered
           }
+
+          // chipmate_change start: 长回答追加时，已显示的完整块可能已被共享缓存淘汰。
+          const rendered = value?.blocks[index]
+          if (
+            rendered?.mode === "full" &&
+            block.mode === "full" &&
+            rendered.key === blockKey &&
+            rendered.raw === block.raw
+          )
+            return rendered
+          // chipmate_change end
 
           if (key) {
             const cached = cache.get(key)

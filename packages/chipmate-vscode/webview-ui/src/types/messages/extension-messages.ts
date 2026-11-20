@@ -1,3 +1,8 @@
+import type { IndexStorageResponse } from "../../../../src/shared/index-storage"
+import type { SessionSearchItem, SessionSearchResultMessage } from "../../../../src/shared/session-mention"
+export type { SessionSearchItem, SessionSearchResultMessage } from "../../../../src/shared/session-mention"
+import type { TextSelection } from "../../../../src/shared/text-selections"
+import type { PredictionResult } from "../../../../src/shared/prompt-prediction"
 import type { ChipmateUpdateStateMessage } from "../../../../src/shared/update-check"
 export type { ChipmateUpdateStateMessage } from "../../../../src/shared/update-check"
 import type { DiagnosticResponse } from "../../../../src/shared/diagnostics"
@@ -10,10 +15,6 @@ import type { PartBatch, PartRemove, PartUpdate } from "../../../../src/shared/s
 import type { ChipmateServerState, ChipmateServerTestResult } from "../../../../src/shared/chipmate-server"
 import type { ChipmateUpdateResult } from "../../../../src/shared/update-check"
 import type { SessionMode } from "../../context/worktree-mode"
-import type {
-  DeepSeekHarnessEventMessage,
-  DeepSeekHarnessExtensionMessage,
-} from "../../../../src/shared/deepseek-harness"
 import type {
   AnalyticsSeries,
   BatchPublicationResult,
@@ -144,6 +145,7 @@ export interface SendMessageFailedMessage {
   messageID?: string
   files?: FileAttachment[]
   review?: import("../../../../src/shared/review-comments").ReviewMessageData
+  selections?: TextSelection[]
 }
 
 export interface SendMessageAcceptedMessage {
@@ -179,11 +181,21 @@ export interface SessionTurnClosedMessage {
   type: "sessionTurnClosed"
   sessionID: string
   reason: SessionCloseReason
+  sourceMessageID?: string
+}
+
+export interface SessionQueueMessage {
+  type: "sessionQueue"
+  sessionID: string
+  queued: string[]
+  active?: string
+  revision?: number
 }
 
 export interface SessionErrorMessage {
   type: "sessionError"
   sessionID?: string
+  messageID?: string
   error?: { name: string; data?: Record<string, unknown> }
 }
 
@@ -246,7 +258,26 @@ export interface MessageRemovedMessage {
   messageID: string
 }
 
+export interface HistorySearchPageMessage {
+  type: "historySearchPage"
+  requestId: string
+  messages?: Message[]
+  cursor?: string
+  error?: string
+}
+
+export interface HistoryBodyMessage {
+  type: "historyBody"
+  requestId: string
+  text?: string
+  total?: number
+  offset?: number
+  next?: number | null
+  error?: string
+}
+
 export interface MessagesLoadedMessage {
+  generation?: number
   type: "messagesLoaded"
   sessionID: string
   messages: Message[]
@@ -327,6 +358,7 @@ export interface ActionMessage {
 
 export interface SetChatBoxMessage {
   type: "setChatBoxMessage"
+  selections?: TextSelection[]
   text: string
   /**
    * Exact relative paths of the file attachments carried by the restored
@@ -417,6 +449,7 @@ export interface ChatSettingsLoadedMessage {
   type: "chatSettingsLoaded"
   settings: {
     shiftTabCyclesVariant: boolean
+    promptPredictionEnabled?: boolean
   }
 }
 
@@ -535,18 +568,6 @@ export interface FileSearchResultMessage {
   paths: string[]
   items?: FileSearchItem[]
   dir: string
-  requestId: string
-}
-
-export interface SessionSearchItem {
-  id: string
-  title: string
-  updated: number
-}
-
-export interface SessionSearchResultMessage {
-  type: "sessionSearchResult"
-  sessions: SessionSearchItem[]
   requestId: string
 }
 
@@ -1348,13 +1369,28 @@ export interface PlantUmlRenderedMessage {
 }
 
 export type ExtensionMessage =
+  | IndexStorageResponse
+  | { type: "historyBudget"; bytes: number; visible: boolean }
+  | PredictionResult
+  | { type: "enterpriseAccountOpen" | "enterpriseAccountRequest" }
+  | {
+      type: "enterpriseAuthState"
+      requestId?: string
+      state: {
+        authenticated: boolean
+        authenticating?: boolean
+        name?: string
+        error?: string
+        expired?: boolean
+        device?: import("../../../../src/shared/enterprise-auth").EnterpriseDeviceAuthorization
+        statistics?: { pending: number; lost: number; lastSuccess?: number; error?: string }
+      }
+    }
   | DiagnosticResponse
   | AppearanceMessage
   | TurnChangesMessage
   | CommandIntroductionResponse
   | SessionSurfaceExtensionMessage
-  | DeepSeekHarnessExtensionMessage
-  | DeepSeekHarnessEventMessage
   | ReadyMessage
   | FontSizeChangedMessage
   | GitStatusMessage
@@ -1367,6 +1403,7 @@ export type ExtensionMessage =
   | PartsUpdatedMessage
   | PartRemovedMessage
   | SessionStatusMessage
+  | SessionQueueMessage
   | SessionTurnClosedMessage
   | SessionErrorMessage
   | PermissionRequestMessage
@@ -1379,6 +1416,8 @@ export type ExtensionMessage =
   | SessionUpdatedMessage
   | SessionDeletedMessage
   | MessageRemovedMessage
+  | HistorySearchPageMessage
+  | HistoryBodyMessage
   | MessagesLoadedMessage
   | SessionModelUsageLoadedMessage
   | SessionModelUsageChangedMessage

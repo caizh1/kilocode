@@ -17,15 +17,6 @@ import { copyLanceDBRuntime } from "./lancedb-helper"
 import { ensurePopplerForTarget } from "./poppler-helper"
 import { verifyLinuxPopplerVsix } from "./poppler-linux-helper"
 import { LEGACY_UPDATE_MAX_BYTES, verifyLegacyUpdatePackageSize } from "./package-size"
-import { verifyDeepSeekHarnessReleaseGate } from "./deepseek-harness-release-gate"
-import {
-  DEEPSEEK_HARNESS_RUNTIME_TARGETS,
-  parseDeepSeekHarnessRuntimeCatalog,
-} from "../src/shared/deepseek-harness-runtime"
-import {
-  DEEPSEEK_HARNESS_OFFICIAL_PROJECTION_READY,
-  DEEPSEEK_HARNESS_RELEASE_VALIDATED,
-} from "../src/shared/deepseek-harness"
 import {
   applyPackagedChipmateServer,
   resolvePackagedChipmateServer,
@@ -34,6 +25,7 @@ import {
 } from "./chipmate-server-defaults"
 import { buildFreshReleaseCli, releaseCliPackages, verifyReleaseCliReceipt } from "./release-cli-build"
 import { verifyWebviewMotionContract } from "./webview-motion-contract"
+import { verifyWebviewModules } from "./webview-modules"
 
 type Target = {
   target: string
@@ -60,16 +52,10 @@ const internal = process.argv.includes("--internal-offline") || process.env.CHIP
 const x64only = process.argv.includes("--windows-x64-only") || process.env.CHIPMATE_WINDOWS_X64_ONLY === "1"
 const manualOnlyOversized =
   process.argv.includes("--manual-only-oversized") || process.env.CHIPMATE_MANUAL_ONLY_OVERSIZED === "1"
-const manualValidationCandidate =
-  process.argv.includes("--manual-validation-candidate") || process.env.CHIPMATE_MANUAL_VALIDATION_CANDIDATE === "1"
 if (manualOnlyOversized && !internal) {
   throw new Error("--manual-only-oversized 只允许与 --internal-offline 同时使用。")
 }
-if (manualValidationCandidate && !internal) {
-  throw new Error("--manual-validation-candidate 只允许与 --internal-offline 同时使用。")
-}
 const targetsArg = process.argv.find((arg) => arg.startsWith("--targets="))?.slice("--targets=".length)
-const dshRuntimeCatalogPath = process.env.CHIPMATE_DSH_RUNTIME_CATALOG?.trim()
 const requested = targetsArg
   ? new Set(
       targetsArg
@@ -107,9 +93,6 @@ console.log(`Building VSCode extension version: ${version}${prerelease ? " (pre-
 if (internal) console.log("Using internal offline baseline build mode")
 if (manualOnlyOversized) {
   console.warn("⚠️ 允许生成超过旧客户端自动更新上限的仅手动安装包；禁止发布到 /packages/manifest.json。")
-}
-if (manualValidationCandidate) {
-  console.warn("⚠️ 正在生成 x64 真实机验证候选包；该通道不代表正式发布验收通过，禁止进入自动更新清单。")
 }
 
 if (packageJson.version !== version) {
@@ -189,13 +172,6 @@ if (
 ) {
   throw new Error("--manual-only-oversized 只允许单独构建 Windows/Linux x64 baseline。")
 }
-if (
-  manualValidationCandidate &&
-  manualCandidateTarget !== "win32-x64-baseline" &&
-  manualCandidateTarget !== "linux-x64-baseline"
-) {
-  throw new Error("--manual-validation-candidate 只允许单独构建 Windows/Linux x64 baseline。")
-}
 
 const releasePackages = releaseCliPackages(targets, x64only)
 await buildFreshReleaseCli({
@@ -272,29 +248,6 @@ try {
       rmSync(binDir, { recursive: true, force: true })
     }
     mkdirSync(binDir, { recursive: true })
-    const supportsDeepSeekHarness = (DEEPSEEK_HARNESS_RUNTIME_TARGETS as readonly string[]).includes(config.target)
-    if (supportsDeepSeekHarness) {
-      if (!DEEPSEEK_HARNESS_OFFICIAL_PROJECTION_READY)
-        throw new Error("官方 DSH ConversationSnapshot 投影尚未接通，禁止打包或发布当前 ChipMate 版本")
-      verifyDeepSeekHarnessReleaseGate({
-        releaseValidated: DEEPSEEK_HARNESS_RELEASE_VALIDATED,
-        manualValidationCandidate,
-        manualOnly: manualOnlyOversized,
-        internal,
-        windowsX64Only: x64only,
-        targets: targets.map((target) => target.target),
-      })
-      if (!dshRuntimeCatalogPath) throw new Error(`${config.target} 打包需要 CHIPMATE_DSH_RUNTIME_CATALOG`)
-      const catalog = parseDeepSeekHarnessRuntimeCatalog(JSON.parse(await Bun.file(dshRuntimeCatalogPath).text()))
-      const artifact = catalog.artifacts[config.target as keyof typeof catalog.artifacts]
-      if (!artifact) throw new Error(`DeepSeek Harness 运行时清单缺少 ${config.target}`)
-      const targetCatalog = { ...catalog, artifacts: { [config.target]: artifact } }
-      await Bun.write(join(binDir, "dsh-runtime-lock.json"), `${JSON.stringify(targetCatalog, null, 2)}\n`)
-      console.log("  📦 已写入固定的 DeepSeek Harness 远程运行时锁。")
-    } else {
-      console.warn(`  ⚠️ ${config.target} 没有官方 Node 24 运行时，当前目标不包含 DeepSeek Harness Agent。`)
-    }
-
     const sourceBinary = join(cliDistDir, config.cliDir, "bin", config.binary)
     const targetBinary = join(binDir, config.binary)
     const sourceSnapshot = join(cliDistDir, config.cliDir, "bin", "models-snapshot.json")
@@ -372,9 +325,9 @@ try {
       npm_config_ignore_scripts: "true",
     })
     await verifyPackageTarget(vsixPath, config.target)
+    await verifyWebviewModulesVsix(vsixPath)
     if ((config.vsceTarget ?? config.target) === "linux-x64") await verifyLinuxPopplerVsix(vsixPath)
     await verifyWebviewMotionVsix(vsixPath)
-    if (supportsDeepSeekHarness) await verifyDeepSeekHarnessVsix(vsixPath, config)
     await verifyReleaseNotes(vsixPath, version, releaseNotes, chipmateChangelog)
     if (chipmate.baseUrl) await verifyChipmateServer(vsixPath, chipmate)
     if (config.internal) {
@@ -673,6 +626,10 @@ async function verifyInternalVsix(vsix: string, config: Target): Promise<void> {
     "extension/dist/design-doc.css",
     "extension/dist/patent-radar.js",
     "extension/dist/patent-radar.css",
+    "extension/dist/scheduled-tasks.js",
+    "extension/dist/scheduled-tasks.css",
+    "extension/dist/pr-autopilot.js",
+    "extension/dist/pr-autopilot.css",
     "extension/dist/diff-viewer.js",
     "extension/dist/diff-virtual.js",
   ]
@@ -747,24 +704,6 @@ async function verifyInternalVsix(vsix: string, config: Target): Promise<void> {
   }
 }
 
-async function verifyDeepSeekHarnessVsix(vsix: string, config: Target): Promise<void> {
-  const files = await listVsix(vsix)
-  if (!files) throw new Error("无法列出 VSIX，不能验证 DeepSeek Harness 远程运行时锁")
-  if (!files.includes("extension/bin/dsh-runtime-lock.json")) throw new Error("VSIX 缺少 DeepSeek Harness 远程运行时锁")
-  if (!files.includes("extension/supervisor/deepseek-harness-supervisor.cjs"))
-    throw new Error("VSIX 缺少 ChipMate DeepSeek Harness 生命周期 Supervisor")
-  const bundled = files.filter((file) => file.startsWith("extension/bin/dsh-runtime/"))
-  if (bundled.length > 0) throw new Error(`瘦身 VSIX 不得包含 DSH 运行时：\n${bundled.join("\n")}`)
-  const catalog = parseDeepSeekHarnessRuntimeCatalog(
-    JSON.parse((await $`unzip -p ${vsix} extension/bin/dsh-runtime-lock.json`.quiet()).text()),
-  )
-  if (!catalog.artifacts[config.target as keyof typeof catalog.artifacts])
-    throw new Error(`VSIX 的 DeepSeek Harness 锁缺少目标 ${config.target}`)
-  const lockedTargets = Object.keys(catalog.artifacts)
-  if (lockedTargets.length !== 1 || lockedTargets[0] !== config.target)
-    throw new Error(`VSIX 只能包含当前目标的 DeepSeek Harness 锁：${lockedTargets.join(", ")}`)
-}
-
 async function verifyWebviewMotionVsix(vsix: string): Promise<void> {
   const unzip = Bun.which("unzip")
   if (!unzip) throw new Error("无法读取 VSIX，不能验证 Webview 动画契约。")
@@ -837,8 +776,14 @@ async function verifyInternalProviderDefaults(vsix: string, expected: ProviderDe
       throw new Error("内网模型替换映射必须仅作用于默认提供商，且默认模型不能是退休模型。")
     const literals = [JSON.stringify(replacements), JSON.stringify(JSON.stringify(replacements)).slice(1, -1)]
     for (const entry of ["extension.js", "webview.js", "agent-manager.js"]) {
-      const code = (await $`${unzip} -p ${vsix} ${`extension/dist/${entry}`}`.quiet()).text()
-      if (!literals.some((literal) => code.includes(literal)))
+      const read = async (file: string) => (await $`${unzip} -p ${vsix} ${file}`.quiet()).text()
+      const files = entry === "webview.js" ? await verifyWebviewModules(read) : [`extension/dist/${entry}`]
+      let found = false
+      for (const file of files) {
+        const code = await read(file)
+        if (literals.some((literal) => code.includes(literal))) { found = true; break }
+      }
+      if (!found)
         throw new Error(`内网模型替换映射未完整注入 ${entry}。`)
     }
   }
@@ -852,6 +797,12 @@ async function verifyPackageTarget(vsix: string, target: string): Promise<void> 
   if (manifest.chipmatePackageTarget !== target) {
     throw new Error(`VSIX package target must be ${target}.`)
   }
+}
+
+async function verifyWebviewModulesVsix(vsix: string): Promise<void> {
+  const unzip = Bun.which("unzip")
+  if (!unzip) throw new Error("缺少 unzip，无法核对聊天模块完整性。")
+  await verifyWebviewModules(async (file) => (await $`${unzip} -p ${vsix} ${file}`.quiet()).text())
 }
 
 function changelogVersion(changelog: string, version: string): string | undefined {

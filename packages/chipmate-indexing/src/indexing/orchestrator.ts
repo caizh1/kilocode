@@ -3,7 +3,13 @@ import { createHash } from "crypto"
 import path from "path"
 import type { CodeIndexConfigManager } from "./config-manager"
 import { CodeIndexStateManager, type IndexingState } from "./state-manager"
-import type { IFileWatcher, BatchProcessingSummary, ScanProgressEvent, WatcherSyntheticEvent } from "./interfaces"
+import type {
+  ICodeParser,
+  IFileWatcher,
+  BatchProcessingSummary,
+  ScanProgressEvent,
+  WatcherSyntheticEvent,
+} from "./interfaces"
 import type {
   IndexingTelemetryEvent,
   IndexingTelemetryMeta,
@@ -76,6 +82,8 @@ export class CodeIndexOrchestrator {
     private readonly onTelemetry?: IndexingTelemetryReporter,
     private readonly overlay?: WorktreeOverlay,
     private readonly beforeRag?: () => Promise<void>,
+    private readonly parser?: ICodeParser,
+    private readonly followUp?: () => Promise<void>,
   ) {}
 
   private getTelemetryMeta(): IndexingTelemetryMeta {
@@ -1076,7 +1084,7 @@ export class CodeIndexOrchestrator {
         this._followUpScanRequested = true
         return
       }
-      void this.startIndexing(trigger).catch((err) => {
+      void (this.followUp ? this.followUp() : this.startIndexing(trigger)).catch((err) => {
         log.warn("follow-up indexing scan failed", {
           visible: true,
           workspacePath: this.workspacePath,
@@ -1091,7 +1099,9 @@ export class CodeIndexOrchestrator {
     mode: IndexingTelemetryMode,
     trigger: IndexingTelemetryTrigger,
   ): Promise<boolean> {
+    if (this._cancelRequested) return false
     let stable = await this.sweepGap(summary)
+    if (this._cancelRequested) return false
     this.enableWatcherCollection(trigger)
     if (stable) {
       const started = Date.now()
@@ -1116,6 +1126,7 @@ export class CodeIndexOrchestrator {
         this._gapOverflows += 1
       }
     }
+    if (this._cancelRequested) return false
     if (stable) {
       const started = Date.now()
       log.info("vector index finalization starting", {
@@ -1166,21 +1177,36 @@ export class CodeIndexOrchestrator {
     return true
   }
 
+  public async freezeStorage(): Promise<void> {
+    await this._active
+    this.deferWatcherCollection("storage-migration")
+    await this.fileWatcher.shutdown?.()
+  }
+
   public async shutdown(): Promise<void> {
+    const errors: unknown[] = []
+    const finish = async (task: () => unknown) => {
+      try {
+        await task()
+      } catch (error) {
+        errors.push(error)
+      }
+    }
     this._cancelRequested = true
     this._watcherToken += 1
-    this.scanner.cancel()
-    this.fileWatcher.setCollecting(false)
-    await this._active
+    await finish(() => this.scanner.cancel())
+    await finish(() => this.fileWatcher.setCollecting(false))
+    await finish(() => this._active)
     const start = this._watcherStart
-    for (const sub of this._fileWatcherSubscriptions) sub.dispose()
+    for (const sub of this._fileWatcherSubscriptions) await finish(() => sub.dispose())
     this._fileWatcherSubscriptions = []
-    if (this.fileWatcher.shutdown) await this.fileWatcher.shutdown()
-    else this.fileWatcher.dispose()
-    await start
+    await finish(() => (this.fileWatcher.shutdown ? this.fileWatcher.shutdown() : this.fileWatcher.dispose()))
+    await finish(() => start)
     this._watcherStart = undefined
-    await this.vectorStore?.close?.()
+    await finish(() => this.parser?.dispose?.())
+    await finish(() => this.vectorStore?.close?.())
     this._isProcessing = false
+    if (errors.length) throw new AggregateError(errors, "索引资源关闭失败")
   }
 
   public stopWatcher(): void {

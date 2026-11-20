@@ -9,7 +9,6 @@ import {
   type ParentComponent,
 } from "solid-js"
 import { ManualCompactionDialog } from "../components/chat/ManualCompactionDialog"
-import { useDeepSeekHarness } from "./deepseek-harness"
 import { useServer } from "./server"
 import { useSession } from "./session"
 import { useSessionSurface } from "./session-surface"
@@ -30,7 +29,6 @@ export const ManualCompactionProvider: ParentComponent = (props) => {
   const session = useSession()
   const server = useServer()
   const surface = useSessionSurface()
-  const deepSeekHarness = useDeepSeekHarness()
   const [target, setTarget] = createSignal<string>()
   const [acknowledged, setAcknowledged] = createSignal(false)
   let restoreTarget: HTMLElement | undefined
@@ -40,7 +38,6 @@ export const ManualCompactionProvider: ParentComponent = (props) => {
     !!sessionID &&
     server.isConnected() &&
     surface.canMutate() &&
-    !deepSeekHarness.active() &&
     session.status() === "idle" &&
     session.visibleMessages().length > 0 &&
     !!session.selected(sessionID)

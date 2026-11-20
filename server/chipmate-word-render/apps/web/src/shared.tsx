@@ -42,9 +42,10 @@ export function useApi<T>(path?: string) {
     }
     const abort = new AbortController()
     setLoading(true)
+    setData(undefined)
     setError("")
     request<T>(path, abort.signal)
-      .then(setData)
+      .then((value) => { if (!abort.signal.aborted) setData(value) })
       .catch((err: unknown) => {
         if (abort.signal.aborted) return
         setError(err instanceof Error ? err.message : String(err))
@@ -61,6 +62,7 @@ export async function request<T>(path: string, signal?: AbortSignal) {
   const response = await fetch(path, { ...(signal ? { signal } : {}), headers: { accept: "application/json" } })
   if (!response.ok) {
     const payload = (await response.json().catch(() => undefined)) as { message?: string } | undefined
+    if (response.status === 401) dispatchEvent(new Event("chipmate-market-auth-invalid"))
     throw new Error(payload?.message ?? `请求失败（HTTP ${response.status}）`)
   }
   return (await response.json()) as T
@@ -78,7 +80,8 @@ export async function mutate<T>(path: string, method: "POST" | "PUT" | "DELETE",
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
   if (!response.ok) {
-    const payload = (await response.json().catch(() => undefined)) as { message?: string } | undefined
+    const payload = (await response.json().catch(() => undefined)) as { message?: string; code?: string } | undefined
+    if (response.status === 401 || payload?.code === "CSRF_INVALID") dispatchEvent(new Event("chipmate-market-auth-invalid"))
     throw new Error(payload?.message ?? `请求失败（HTTP ${response.status}）`)
   }
   return (await response.json()) as T

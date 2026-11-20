@@ -7,6 +7,7 @@ export const SessionTab: Component<{
   title: string
   active: boolean
   busy: boolean
+  selecting?: boolean
   closeTitle: string
   closeLabel: string
   keybind?: string
@@ -26,6 +27,7 @@ export const SessionTab: Component<{
       class="am-tab-target"
       role={props.role}
       aria-selected={props.selected}
+      aria-busy={props.selecting || undefined}
       aria-keyshortcuts={props.keyShortcuts}
       tabIndex={props.tabIndex}
       onClick={props.onSelect}
@@ -41,12 +43,12 @@ export const SessionTab: Component<{
         openDelay={0}
       >
         <span class="am-tab-title">
-          <Show when={!props.busy}>
+          <Show when={!props.busy && !props.selecting}>
             <span class="am-tab-icon night-city-tab-icon">
               <span class="codicon codicon-comment" aria-hidden="true" />
             </span>
           </Show>
-          <Show when={props.busy}>
+          <Show when={props.busy || props.selecting}>
             <span class="am-tab-icon">
               <Spinner class="am-worktree-spinner" />
             </span>

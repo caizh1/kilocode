@@ -142,6 +142,7 @@ export const SessionTabStrip: Component = () => {
                           title={title(id)}
                           active={tabs.active() === id}
                           busy={working(id)}
+                          selecting={tabs.selecting() === id}
                           closeTitle={language.t("common.closeTab")}
                           closeLabel={language.t("common.closeTab")}
                           role="tab"
@@ -195,6 +196,9 @@ export const SessionTabStrip: Component = () => {
         {announcement()}
       </div>
       <DragOverlay>
+        <Show when={tabs.selecting()}>
+          {(id) => <span role="status" class="sr-only">正在切换到 {title(id())}</span>}
+        </Show>
         <Show when={dragging()}>{(id) => <div class="session-tab-overlay">{title(id())}</div>}</Show>
       </DragOverlay>
     </DragDropProvider>

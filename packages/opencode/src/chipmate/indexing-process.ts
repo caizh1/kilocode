@@ -1,8 +1,12 @@
+import { installAiRelay } from "./ai-relay"
 import { createInterface } from "node:readline"
-import { createIndexingHost } from "./indexing-host"
 import { INDEXING_PROCESS_PREFIX, isIndexingRequest, type Event, type Result } from "./indexing-worker-protocol"
 import { indexingBudget, pressureFor, type IndexingPressure } from "./indexing-memory"
+import { admitStorageRuntime } from "@opencode-ai/core/chipmate/storage-migration/admission"
 
+await admitStorageRuntime("indexer")
+installAiRelay()
+const { createIndexingHost } = await import("./indexing-host")
 const budget = indexingBudget()
 
 function send(message: Result | Event) {
@@ -79,17 +83,22 @@ process.once("SIGINT", () => {
   void stop().finally(() => process.exit(0))
 })
 
+let pending = Promise.resolve()
 for await (const line of input) {
   const text = line.trim()
   if (!text) continue
   const value: unknown = JSON.parse(text)
   if (!isIndexingRequest(value)) throw new Error("Invalid indexing process request.")
-  await host.handle(value)
-  if (value.method !== "dispose") continue
-  break
+  // 普通请求保持顺序；退出必须能越过正在执行的扫描，否则取消只能等扫描完成。
+  if (value.method === "dispose") {
+    await host.handle(value)
+    break
+  }
+  pending = pending.then(() => host.handle(value))
 }
 
 await stop()
+await pending
 
 function positive(value: string | undefined, fallback: number): number {
   const parsed = Number(value)

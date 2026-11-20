@@ -141,6 +141,7 @@ export interface MarketplaceDataResponse {
 }
 
 export interface MarketplaceUser {
+  id?: string
   name: string
   tokenName?: string
 }

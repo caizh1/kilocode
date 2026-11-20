@@ -1011,3 +1011,25 @@ describe("DirectoryScanner", () => {
     expect(retry?.error).toContain("[REDACTED_PATH]")
   })
 })
+
+test("扫描途中解除内存压力不会跳过窗口之间的文件", async () => {
+  const root = await mkdtemp(join(tmpdir(), "chipmate-scan-pressure-"))
+  const cacheDir = await mkdtemp(join(tmpdir(), "chipmate-scan-pressure-cache-"))
+  try {
+    for (let index = 0; index < 12; index++) await Bun.write(join(root, `file-${index}.ts`), `export const value = ${index}\n`)
+    const cache = new CacheManager(cacheDir, root)
+    await cache.initialize()
+    const store = new Store()
+    const parser = new Parser()
+    const original = parser.parseFile.bind(parser)
+    parser.parseFile = (...args) => { scan.setMemoryPressure("normal"); return original(...args) }
+    const scan = new DirectoryScanner(new Emb(), store, parser, cache, ignore(), 60, 1)
+    scan.setMemoryPressure("constrained")
+    const result = await scan.scanDirectory(root)
+    expect(result.stats.processed).toBe(12)
+    expect(store.points).toBe(12)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+    await rm(cacheDir, { recursive: true, force: true })
+  }
+})

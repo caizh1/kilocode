@@ -8,6 +8,9 @@ type Message = {
   key?: string
   value?: unknown
   requestId?: string
+  id?: string
+  action?: string
+  projects?: unknown[]
 }
 
 async function open(page: Page) {
@@ -15,6 +18,17 @@ async function open(page: Page) {
     const messages: Message[] = []
     Object.defineProperty(window, "__chipmateIndexingMessages", { configurable: true, value: messages })
     const send = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data }))
+    const workspace = "/projects/" + "long-name-".repeat(12)
+    let paused = false
+    const storage = () => ({
+      projects: [{
+        workspace,
+        root: workspace + "/.chipmate-v2/index/fixture",
+        phase: paused ? "paused" : "ready",
+        copied: 0, total: 0, code: paused ? 0 : 4 * 1024 ** 2, documents: 0,
+        released: paused ? 4 * 1024 ** 2 : 0, used: 0, revision: paused ? 2 : 1,
+      }],
+    })
     const visible = () => localStorage.getItem("qa.indexing.showButton") !== "false"
     Object.defineProperty(window, "acquireVsCodeApi", {
       configurable: true,
@@ -22,6 +36,10 @@ async function open(page: Page) {
         postMessage: (message: Message) => {
           messages.push(structuredClone(message))
           setTimeout(() => {
+            if (message.type === "indexStorage.action") paused = message.action === "delete"
+            if (message.type === "indexStorage.list" || message.type === "indexStorage.action") {
+              send({ type: "indexStorage.response", id: message.id, data: storage() })
+            }
             if (message.type === "requestConfig") {
               send({
                 type: "configLoaded",
@@ -210,7 +228,7 @@ test("saving an unrelated display setting never emits an indexing mutation", asy
   await navigate(page, "Display")
   await clear(page)
 
-  await clickSwitch(page, "Show Token Throughput")
+  await clickSwitch(page, "Show Response Performance")
   await page.getByRole("button", { name: "Save", exact: true }).click()
   await expect.poll(async () => (await messages(page)).filter((item) => item.type === "updateSetting").length).toBe(1)
 
@@ -238,4 +256,27 @@ test("project enablement save emits one scoped config write and no duplicate set
     projectConfig: { indexing: { enabled: true } },
   })
   expect((await messages(page)).some((item) => item.type === "updateSetting")).toBe(false)
+})
+
+
+test("manages storage in a narrow settings window and shows the paused project after deletion", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 720 })
+  await open(page)
+  await page.getByRole("button", { name: "Manage storage", exact: true }).click()
+  const dialog = page.getByRole("alertdialog", { name: "Index storage" })
+  await expect(dialog).toBeVisible()
+  const row = dialog.getByRole("checkbox")
+  await row.focus()
+  await page.keyboard.press("Space")
+  await expect(row).toBeChecked()
+  const overflow = await dialog.locator(".index-storage").evaluate((element) => element.scrollWidth > element.clientWidth)
+  expect(overflow).toBe(false)
+  await dialog.getByRole("button", { name: "Delete selected (1)" }).click()
+  await expect(dialog.getByText("Automatic indexing paused", { exact: false })).toBeVisible()
+  await expect(dialog.getByRole("button", { name: "Enable indexing" })).toBeVisible()
+  const requests = (await messages(page)).filter((message) => message.type === "indexStorage.action")
+  expect(requests).toEqual([expect.objectContaining({
+    action: "delete",
+    projects: [expect.objectContaining({ revision: 1 })],
+  })])
 })

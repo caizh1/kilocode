@@ -71,7 +71,9 @@ describe("source-backed workflow guard", () => {
 
     const continued = [...first, user("u2", "继续"), user("u3", "continue")]
     expect(Guard.shell("s1", continued)).toBe(true)
-    expect(Guard.mutation("s1", continued, "/workspace", "/workspace/.chipmate/artifacts/task-1/next.md")).toBeUndefined()
+    expect(
+      Guard.mutation("s1", continued, "/workspace", "/workspace/.chipmate/artifacts/task-1/next.md"),
+    ).toBeUndefined()
   })
 
   test("does not affect another skill, another session, or a later ordinary QA turn", () => {
@@ -110,7 +112,9 @@ describe("source-backed workflow guard", () => {
 
     const continued = [...first, loaded("a1"), declared("a2", ".chipmate/artifacts/task-1"), user("u2", "继续")]
     expect(Guard.shell("s1", continued)).toBe(true)
-    expect(Guard.mutation("s1", continued, "/workspace", "/workspace/.chipmate/artifacts/task-1/next.md")).toBeUndefined()
+    expect(
+      Guard.mutation("s1", continued, "/workspace", "/workspace/.chipmate/artifacts/task-1/next.md"),
+    ).toBeUndefined()
     expect(Guard.mutation("s1", continued, "/workspace", "/workspace/.chipmate/artifacts/task-2/next.md")).toContain(
       ".chipmate/artifacts/task-1",
     )
@@ -153,11 +157,15 @@ describe("source-backed workflow guard", () => {
     Guard.activate("s1", "source-backed-detail-design", history)
     const compacted = [user("u2", "继续")]
     expect(Guard.shell("s1", compacted)).toBe(true)
-    expect(Guard.mutation("s1", compacted, "/workspace", "/workspace/.chipmate/artifacts/task-1/next.md")).toBeUndefined()
+    expect(
+      Guard.mutation("s1", compacted, "/workspace", "/workspace/.chipmate/artifacts/task-1/next.md"),
+    ).toBeUndefined()
     expect(Guard.mutation("s1", compacted, "/workspace", "/workspace/.chipmate/artifacts/task-2/next.md")).toContain(
       ".chipmate/artifacts/task-1",
     )
-    expect(Guard.artifact("s1", compacted, "/workspace", "/workspace/.chipmate/artifacts/task-1/review.md")).toBeUndefined()
+    expect(
+      Guard.artifact("s1", compacted, "/workspace", "/workspace/.chipmate/artifacts/task-1/review.md"),
+    ).toBeUndefined()
     expect(Guard.artifact("s1", compacted, "/workspace", "/workspace/src/module.c")).toBeUndefined()
     expect(Guard.artifact("s1", compacted, "/workspace", "/workspace/.chipmate/artifacts/task-2/review.md")).toContain(
       ".chipmate/artifacts/task-1",
@@ -174,7 +182,9 @@ describe("source-backed workflow guard", () => {
     Guard.sync("s1", history)
     const compacted = [user("u2", "继续")]
     expect(Guard.shell("s1", compacted)).toBe(true)
-    expect(Guard.mutation("s1", compacted, "/workspace", "/workspace/.chipmate/artifacts/task-1/next.md")).toBeUndefined()
+    expect(
+      Guard.mutation("s1", compacted, "/workspace", "/workspace/.chipmate/artifacts/task-1/next.md"),
+    ).toBeUndefined()
   })
 
   test("ignores automatic compaction user records when synchronizing and evaluating an active continuation", () => {
@@ -378,3 +388,25 @@ function checkpoint() {
     "missingTopicCount: 0",
   ].join("\n")
 }
+
+test("逐条归约与完整历史的恢复结果一致", () => {
+  const variants = [
+    [loaded("a"), declared("b", "artifacts/a"), user("c", "继续")],
+    [loaded("a"), declared("b", "artifacts/a"), user("c", "其他任务"), user("d", "继续")],
+    [loaded("a"), controlled("b", "artifacts/b", "job"), compacted("c"), user("d", " continue ")],
+    [user("a", "SBDD_JOB_REVISION=2026-08-chunked-v1"), declared("b", "artifacts/b"), user("c", "继续")],
+    [loaded("a"), declared("b", "artifacts/a")],
+    [loaded("a"), declared("b", "artifacts/a"), user("c", "继续"), declared("d", "artifacts/b"), user("e", "继续")],
+  ]
+  for (const messages of variants) {
+    Guard.reset()
+    Guard.sync("full", messages)
+    const reducer = Guard.recovery()
+    for (const message of messages) reducer.push(message)
+    reducer.sync("bounded")
+    expect(Guard.sourceBacked("bounded", messages)).toBe(Guard.sourceBacked("full", messages))
+    expect(Guard.root("bounded", messages)).toBe(Guard.root("full", messages))
+    expect(Guard.job("bounded", messages)).toBe(Guard.job("full", messages))
+  }
+  Guard.reset()
+})

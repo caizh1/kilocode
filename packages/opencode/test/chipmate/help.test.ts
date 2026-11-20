@@ -218,7 +218,8 @@ describe("generateCommandTable", () => {
 describe("ChipMate CLI customizations are wired into index.ts", () => {
   const file = (rel: string) => Bun.file(path.resolve(import.meta.dir, rel)).text()
   const INDEX = "../../src/index.ts"
-  const SETUP = "../../src/chipmate/cli/setup.ts"
+  const COMMANDS = "../../src/chipmate/cli/commands.ts"
+  const EXTRA = "../../src/chipmate/cli/extra-commands.ts"
   const BARREL = "../../src/chipmate/commands.ts"
 
   test("CLI is branded `chipmate`, not `opencode`", async () => {
@@ -239,7 +240,7 @@ describe("ChipMate CLI customizations are wired into index.ts", () => {
 
   test("registers the local ChipMate Console instead of the upstream account console", async () => {
     const index = await file(INDEX)
-    const setup = await file(SETUP)
+    const setup = await file(EXTRA)
     const barrel = await file(BARREL)
     expect(setup).toContain("ChipMateConsoleCommand")
     expect(index).not.toContain(".command(ConsoleCommand)")
@@ -247,7 +248,7 @@ describe("ChipMate CLI customizations are wired into index.ts", () => {
   })
 
   test("every .command() in index.ts has an entry in the commands array", async () => {
-    const index = await file(INDEX)
+    const index = await file(COMMANDS)
     const barrel = await file(BARREL)
 
     // Match uncommented .command(XxxCommand) calls in index.ts
@@ -267,8 +268,8 @@ describe("ChipMate CLI customizations are wired into index.ts", () => {
     // Reverse direction of the test above: every source-of-truth command must actually be
     // runnable. The merge dropped `daemon`/`profile`/`remote`/`config` from index.ts while the
     // barrel still listed them, this catches that.
-    const index = await file(INDEX)
-    const setup = await file(SETUP)
+    const index = await file(COMMANDS)
+    const setup = await file(EXTRA)
     const barrel = await file(BARREL)
 
     const registered = new Set(

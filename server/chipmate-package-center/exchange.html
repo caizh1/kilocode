@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>文字交流 · 包发布中心</title>
+  <style nonce="__NONCE__">
+    :root { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; color: #172f45; background: #e8f0f7; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; padding: 30px 20px 60px; background: radial-gradient(ellipse at top right, #d2e7ff, transparent 65%); min-height: 100vh; }
+    main { max-width: 1080px; margin: auto; display: grid; gap: 20px; }
+    header, .row, .actions, .meta { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; min-width: 0; }
+    header { padding: 8px 0; }
+    h1 { margin: 8px 0; font-size: clamp(28px, 5vw, 38px); letter-spacing: -.04em; }
+    h2 { font-size: 19px; margin: 0; }
+    p { margin: 8px 0 0; line-height: 1.6; }
+    .muted, time, .hint { color: #526a80; font-size: 13px; }
+    a { color: #1267af; text-underline-offset: 3px; }
+    a, button { overflow-wrap: anywhere; }
+    button, textarea { font: inherit; }
+    button, .button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; border: 1px solid #b5cadb; border-radius: 12px; padding: 9px 16px; background: #fff; color: #22465f; text-decoration: none; font-weight: 600; cursor: pointer; }
+    button:hover, .button:hover { background: #edf5fe; }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    :focus-visible { outline: 3px solid #147cce; outline-offset: 3px; }
+    .primary { background: #126cb5; color: white; border-color: #126cb5; }
+    .primary:hover { background: #085692; }
+    .panel, article { border: 1px solid #d2e0eb; border-radius: 22px; background: #ffffffed; padding: 24px; box-shadow: 0 12px 36px #2b50600b; min-width: 0; }
+    form { display: grid; gap: 14px; }
+    label { font-size: 16px; font-weight: 650; }
+    textarea { width: 100%; min-height: 180px; resize: vertical; padding: 15px; line-height: 1.65; border: 1px solid #adbfce; border-radius: 12px; background: #f7fafd; color: inherit; }
+    .actions { justify-content: flex-end; }
+    .hint { margin-right: auto; }
+    #status { min-height: 24px; margin: 0; font-size: 14px; }
+    #status[data-error="true"] { color: #ac2435; }
+    #messages { display: grid; gap: 14px; }
+    .meta { justify-content: flex-start; font-size: 13px; }
+    .meta strong { font-weight: 650; }
+    .record-actions { margin-top: 15px; display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+    .record-actions button { min-height: 34px; padding: 5px 12px; font-size: 13px; }
+    .record-actions a { font-size: 13px; }
+    pre { margin: 16px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.75 ui-monospace, "SFMono-Regular", "PingFang SC", monospace; tab-size: 4; }
+    .empty { padding: 28px; text-align: center; color: #526a80; border: 1px dashed #b9ccdb; border-radius: 18px; }
+    .history { display: grid; gap: 16px; }
+    #older { justify-self: center; }
+    details { line-height: 1.8; }
+    summary { cursor: pointer; font-weight: 650; }
+    code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+    @media (max-width: 560px) { body { padding: 16px 12px 36px; } .panel, article { padding: 18px; border-radius: 17px; } header nav { width: 100%; display: flex; gap: 10px; flex-wrap: wrap; } header nav .button { flex: 1; } .row .actions { width: 100%; justify-content: flex-start; } textarea { min-height: 200px; } }
+    @media (prefers-color-scheme: dark) {
+      :root { color: #e7f1fa; background: #102030; }
+      body { background: radial-gradient(ellipse at top right, #173e61, transparent 65%); }
+      .panel, article { background: #162b3f; border-color: #31516c; }
+      button, .button { background: #1d374e; border-color: #41627e; color: #deecf8; }
+      button:hover, .button:hover { background: #2c4b67; }
+      .primary { background: #217fc6; border-color: #3994da; }
+      textarea { background: #102438; border-color: #41627e; }
+      a { color: #8acaff; }
+      .muted, time, .hint, .empty { color: #b0c6d9; }
+      #status[data-error="true"] { color: #ffabb7; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div><p class="muted">包发布中心 · 数据交流口</p><h1>文字交流</h1><p class="muted" id="identity">正在验证登录状态</p></div>
+      <nav aria-label="页面导航"><a class="button" href="/">返回发布中心</a></nav>
+    </header>
+    <section class="panel" aria-label="提交文字">
+      <form id="compose">
+        <label for="text">需要交换的文字</label>
+        <textarea id="text" placeholder="粘贴说明、数据或代码；提交后，其他登录用户即可读取。" required disabled aria-describedby="limit"></textarea>
+        <div class="row">
+          <span class="hint" id="limit">0 / 16,000 字节 · 支持多行，按原文保存</span>
+          <button class="primary" id="submit" type="submit" disabled>提交文字</button>
+        </div>
+        <p class="muted">记录对所有登录用户可见，请勿提交密码或密钥。</p>
+      </form>
+    </section>
+    <p id="status" role="status" aria-live="polite"></p>
+    <section class="history" aria-labelledby="history-title">
+      <div class="row">
+        <h2 id="history-title">交流记录</h2>
+        <div class="actions"><a href="/exchange/api/latest.txt" target="_blank" rel="noopener">读取最新纯文本</a><button id="refresh" type="button" disabled>刷新记录</button></div>
+      </div>
+      <div id="messages" aria-busy="true"><p class="empty">正在读取记录…</p></div>
+      <button id="older" type="button" hidden>加载更早记录</button>
+    </section>
+    <details class="panel">
+      <summary>程序如何读取和提交</summary>
+      <p>在同一登录会话中，读取 <code>/exchange/api/messages?after=0</code> 获取 JSON；保存最后的 <code>id</code>，以后将它传给 <code>after</code> 增量读取。<code>has_more</code> 为真时继续读取下一批。</p>
+      <p><code>/exchange/api/latest.txt</code> 返回最新原文，<code>/exchange/api/messages/编号.txt</code> 返回指定原文。</p>
+      <p>写入使用 <code>POST /exchange/api/messages</code>，JSON 内容为 <code>{"text":"文字内容","request_id":"客户端生成的 UUID"}</code>。同时发送同源 <code>Origin</code> 和从 <code>/api/session</code> 获得的 <code>X-CSRF-Token</code>。同一次提交重复使用相同编号可防止重复保存。</p>
+    </details>
+  </main>
+  <script nonce="__NONCE__">
+    const editor = document.querySelector("#text")
+    const submit = document.querySelector("#submit")
+    const refresh = document.querySelector("#refresh")
+    const older = document.querySelector("#older")
+    const feed = document.querySelector("#messages")
+    const status = document.querySelector("#status")
+    const encoder = new TextEncoder()
+    const records = new Map()
+    let csrf = ""
+    let attempt = null
+    let loading = false
+    let sending = false
+    let expired = false
+    let cursor = null
+    const notice = (message, error = false) => {
+      status.textContent = message
+      status.dataset.error = String(error)
+    }
+    const api = async (path, options) => {
+      const response = await fetch(path, { cache: "no-store", ...options })
+      if (response.status === 401) {
+        expired = true
+        submit.disabled = true
+        notice("登录已失效，输入框中的文字仍保留。请先复制，再返回发布中心重新登录。", true)
+        throw new Error("登录已失效")
+      }
+      if (response.redirected || !response.headers.get("content-type")?.includes("application/json")) {
+        throw new Error("服务返回了异常响应，文字尚未确认保存")
+      }
+      const data = await response.json()
+      if (!response.ok) throw new Error(data["错误"] || `请求失败：${response.status}`)
+      return data
+    }
+    const count = () => {
+      const size = encoder.encode(editor.value).length
+      document.querySelector("#limit").textContent = `${size.toLocaleString("zh-CN")} / 16,000 字节 · 支持多行，按原文保存`
+      submit.disabled = !csrf || expired || sending || !editor.value.trim() || size > 16000
+    }
+    editor.addEventListener("input", count)
+    const render = () => {
+      const fragment = document.createDocumentFragment()
+      for (const record of [...records.values()].sort((a, b) => b.id - a.id)) {
+        const article = document.createElement("article")
+        article.id = `message-${record.id}`
+        const meta = document.createElement("div")
+        meta.className = "meta"
+        const author = document.createElement("strong")
+        author.textContent = record.author
+        const time = document.createElement("time")
+        time.dateTime = record.created_at
+        time.textContent = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Shanghai" }).format(new Date(record.created_at))
+        const number = document.createElement("span")
+        number.className = "muted"
+        number.textContent = `#${record.id}`
+        meta.append(author, time, number)
+        const text = document.createElement("pre")
+        text.textContent = record.text
+        const actions = document.createElement("div")
+        actions.className = "record-actions"
+        const copy = document.createElement("button")
+        copy.type = "button"
+        copy.textContent = "复制文字"
+        copy.setAttribute("aria-label", `复制第 ${record.id} 条文字`)
+        copy.addEventListener("click", async () => {
+          try { await navigator.clipboard.writeText(record.text); notice(`已复制第 ${record.id} 条文字`) }
+          catch (error) { notice("复制未成功，可以直接选中记录中的原文复制。", true) }
+        })
+        const plain = document.createElement("a")
+        plain.href = `/exchange/api/messages/${record.id}.txt`
+        plain.target = "_blank"
+        plain.rel = "noopener"
+        plain.textContent = "查看纯文本"
+        actions.append(copy, plain)
+        article.append(meta, text, actions)
+        fragment.append(article)
+      }
+      feed.replaceChildren(fragment)
+      if (!records.size) {
+        const empty = document.createElement("p")
+        empty.className = "empty"
+        empty.textContent = "还没有记录，提交第一条文字开始交流。"
+        feed.append(empty)
+      }
+    }
+    const load = async (mode = "new") => {
+      if (loading || expired) return
+      loading = true
+      refresh.disabled = true
+      older.disabled = true
+      feed.setAttribute("aria-busy", "true")
+      try {
+        const ids = [...records.keys()]
+        const initial = cursor === null
+        const query = new URLSearchParams()
+        if (mode === "older" && ids.length) query.set("before", String(Math.min(...ids)))
+        if (mode !== "older" && cursor !== null) query.set("after", String(cursor))
+        const data = await api(`/exchange/api/messages?${query}`)
+        for (const message of data.messages) records.set(message.id, message)
+        // 增量游标只由实际读取结果推进，不被本人的新提交或历史分页推进。
+        if (mode !== "older") cursor = Math.max(cursor || 0, ...data.messages.map((message) => message.id))
+        if (initial || mode === "older") older.hidden = !data.has_more
+        if (data.messages.length || !ids.length) render()
+        return data.messages.length
+      } finally {
+        loading = false
+        refresh.disabled = expired
+        older.disabled = false
+        feed.setAttribute("aria-busy", "false")
+      }
+    }
+    refresh.addEventListener("click", () => load().then((amount) => notice(amount ? `已读取 ${amount} 条新记录` : "已是最新记录")).catch((error) => notice(error.message, true)))
+    older.addEventListener("click", () => load("older").catch((error) => notice(error.message, true)))
+    document.querySelector("#compose").addEventListener("submit", async (event) => {
+      event.preventDefault()
+      if (submit.disabled) return
+      const text = editor.value
+      if (!attempt || attempt.text !== text) attempt = { text, request_id: crypto.randomUUID() }
+      sending = true
+      editor.disabled = true
+      count()
+      submit.textContent = "正在保存…"
+      try {
+        const data = await api("/exchange/api/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+          body: JSON.stringify(attempt)
+        })
+        records.set(data.message.id, data.message)
+        render()
+        editor.value = ""
+        attempt = null
+        notice(`第 ${data.message.id} 条文字已保存`)
+        load().catch((error) => notice(`文字已保存，其他新记录暂未刷新：${error.message}`, true))
+      } catch (error) {
+        if (!expired) notice(`${error.message}。原文已保留，再次提交不会重复保存。`, true)
+      } finally {
+        sending = false
+        editor.disabled = false
+        submit.textContent = "提交文字"
+        count()
+      }
+    })
+    const start = async () => {
+      const identity = await api("/api/session")
+      csrf = identity.csrf
+      document.querySelector("#identity").textContent = `已登录：${identity["用户"]} · 所有登录用户共享记录`
+      editor.disabled = false
+      count()
+      await load()
+      setInterval(() => {
+        if (!document.hidden && !expired) load().catch((error) => notice(`读取新记录失败：${error.message}`, true))
+      }, 10000)
+    }
+    start().catch((error) => { feed.setAttribute("aria-busy", "false"); feed.replaceChildren(); notice(error.message, true) })
+  </script>
+</body>
+</html>

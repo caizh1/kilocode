@@ -1,0 +1,239 @@
+.enterprise-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+}
+
+.enterprise-login {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  color: var(--vscode-foreground);
+  background-color: var(--vscode-sideBar-background, var(--vscode-editor-background));
+}
+
+.vscode-dark .enterprise-login {
+  background-color: color-mix(in srgb, var(--vscode-sideBar-background) 50%, #08172a);
+}
+
+.enterprise-login__content {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  width: 100%;
+  max-width: 440px;
+  min-width: 0;
+  min-height: 600px;
+  margin: 0 auto;
+  padding: 30px clamp(18px, 7%, 30px) clamp(24px, 12vh, 100px);
+  box-sizing: border-box;
+}
+
+.enterprise-login__brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  font-size: 19px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+.enterprise-login__brand-icon {
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
+}
+
+.enterprise-login__brand-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.enterprise-login__intro {
+  margin-top: clamp(38px, 8.5vh, 72px);
+}
+
+.enterprise-login__intro h1 {
+  margin: 0;
+  color: var(--vscode-foreground);
+  font-size: clamp(32px, 9.7vw, 38px);
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+.enterprise-login__intro p {
+  margin: 12px 0 0;
+  color: var(--vscode-descriptionForeground);
+  font-size: 16px;
+  line-height: 1.55;
+}
+
+.enterprise-login__hero {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 180px;
+  padding: 18px 0;
+}
+
+.enterprise-login__crystal {
+  display: block;
+  width: min(100%, 340px);
+  max-height: 100%;
+  object-fit: contain;
+  animation: enterprise-crystal-breathe 7s ease-in-out infinite;
+}
+
+@keyframes enterprise-crystal-breathe {
+  0%,
+  100% {
+    transform: translateY(0) scale(1);
+  }
+  50% {
+    transform: translateY(-5px) scale(1.025);
+  }
+}
+
+body.vscode-reduce-motion .enterprise-login__crystal {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body:not([data-vscode-theme-id]) .enterprise-login__crystal {
+    animation: none;
+  }
+}
+
+.enterprise-login__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.enterprise-login__error {
+  margin: 0 0 12px;
+  color: var(--vscode-errorForeground);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+[data-component="button"].enterprise-login__primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  min-height: 54px;
+  padding: 10px 14px;
+  border: 1px solid color-mix(in srgb, var(--vscode-button-background) 70%, white);
+  border-radius: 11px;
+  background-color: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--vscode-button-background) 22%, transparent);
+  font-size: 16px;
+  font-weight: 600;
+  white-space: normal;
+}
+
+[data-component="button"].enterprise-login__primary:hover:not(:disabled) {
+  background-color: var(--vscode-button-hoverBackground);
+}
+
+.enterprise-login__primary .codicon,
+.enterprise-login__secondary-button .codicon {
+  display: inline-flex;
+  flex: 0 0 16px;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  font-size: 16px;
+}
+
+.enterprise-login__hint {
+  margin: 12px 0 0;
+  color: var(--vscode-descriptionForeground);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.enterprise-login__secondary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+  margin-top: 24px;
+}
+
+.enterprise-login__device {
+  min-width: 0;
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.enterprise-login__url {
+  user-select: text;
+}
+
+.enterprise-login__device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.enterprise-login__device-actions [data-component="button"] {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+
+[data-component="button"].enterprise-login__secondary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 4px;
+  color: var(--vscode-textLink-foreground);
+  font-size: 13px;
+  white-space: normal;
+}
+
+[data-component="button"].enterprise-login__secondary-button:hover:not(:disabled) {
+  color: var(--vscode-textLink-activeForeground);
+}
+
+@media (forced-colors: active) {
+  [data-component="button"].enterprise-login__primary {
+    border-color: ButtonText;
+  }
+}
+
+.enterprise-content {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}

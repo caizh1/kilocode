@@ -184,7 +184,7 @@ const env = (event = false) =>
 const it = testEffect(env())
 const eventIt = testEffect(env(true))
 
-const setup = Effect.fn("SessionProcessorIncompleteRetryTest.setup")(function* (dir: string) {
+const setup = Effect.fn("SessionProcessorIncompleteRetryTest.setup")(function* (dir: string, retryModelRateLimit?: boolean) {
   const test = yield* TestLLM
   const processors = yield* SessionProcessor.Service
   const session = yield* Session.Service
@@ -213,7 +213,7 @@ const setup = Effect.fn("SessionProcessorIncompleteRetryTest.setup")(function* (
   }
   yield* session.updateMessage(msg)
   const mdl = model()
-  const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl })
+  const handle = yield* processors.create({ assistantMessage: msg, sessionID: chat.id, model: mdl, retryModelRateLimit })
   const input: LLM.StreamInput = {
     user: parent as MessageV2.User,
     sessionID: chat.id,
@@ -517,12 +517,12 @@ describe("session processor incomplete response retry", () => {
     ),
   )
 
-  it.effect("does not retry a provider error after final output", () =>
+  for (const enabled of [false, true]) it.effect(`输出后遇到限流仍保留内容并退出，持续重试开关为 ${enabled}`, () =>
     provideTmpdirProject(
       (dir) =>
         Effect.gen(function* () {
           process.env.CHIPMATE_SESSION_RETRY_LIMIT = "1"
-          const ctx = yield* setup(dir)
+          const ctx = yield* setup(dir, enabled)
           yield* ctx.test.push(
             Stream.make(
               LLMEvent.stepStart({ index: 0 }),

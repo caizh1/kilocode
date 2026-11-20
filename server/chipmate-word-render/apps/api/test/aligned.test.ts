@@ -562,7 +562,7 @@ test("install intents are same-user, one-time, expiring, revision-pinned downloa
   }
 })
 
-test("an interrupted archive response does not increase downloads", async () => {
+test("K14〔服务〕an interrupted archive response does not increase downloads", async () => {
   const data = await fixture()
   const app = build(data.db, { auth: data.auth })
   try {

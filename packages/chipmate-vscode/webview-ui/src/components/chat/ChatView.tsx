@@ -5,6 +5,7 @@
  * Main chat container that combines all chat components
  */
 
+import type { TextSelection } from "../../../../src/shared/text-selections"
 import { TurnChangesProvider } from "../../context/turn-changes"
 import { TurnChangesDock } from "./TurnChangesDock"
 import { type Component, type JSX, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
@@ -34,9 +35,6 @@ import { TranscriptSearchProvider } from "../../context/transcript-search"
 import { isPromptBlocked, isSuggesting, isQuestioning } from "./prompt-input-utils"
 import { showTabStrip } from "../../utils/local-tabs"
 import { canUseSidebarSessionActions } from "../../utils/internal-offline-ui"
-import { useDeepSeekHarness } from "../../context/deepseek-harness"
-import { DeepSeekHarnessComposer, DeepSeekHarnessConversation } from "../deepseek-harness/DeepSeekHarnessConversation"
-import { DeepSeekHarnessTaskHeader } from "../deepseek-harness/DeepSeekHarnessTaskHeader"
 import { useSessionSurface } from "../../context/session-surface"
 import type { SessionSurfacePhase } from "../../../../src/shared/session-surface"
 
@@ -51,6 +49,7 @@ interface ChatViewProps {
   continueInWorktree?: boolean
   promptBoxId?: string
   pendingSessionID?: string
+  answerSelection?: boolean
   emptyState?: () => JSX.Element
 }
 
@@ -62,7 +61,6 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const server = useServer()
   const tabs = useLocalTabs()
   const requirements = useAgentRequirements()
-  const deepSeekHarness = useDeepSeekHarness()
   const surface = useSessionSurface()
   // Show "Show Changes" only in the standalone sidebar, not inside Agent Manager
   const isSidebar = () => surface.kind() === "sidebar" && worktreeMode === undefined
@@ -71,6 +69,9 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   // Show "Continue in Worktree": only when explicitly enabled via prop
   const canContinueInWorktree = () => props.continueInWorktree === true
 
+  const [selectionRequest, setSelectionRequest] = createSignal<TextSelection>()
+  const [selectionTarget, setSelectionTarget] = createSignal<TextSelection>()
+  const navigateSelection = (selection: TextSelection) => setSelectionTarget({ ...selection })
   const id = () => session.currentSessionID()
   const hasMessages = () => session.messages().length > 0
   const idle = () => session.status() !== "busy"
@@ -384,57 +385,55 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   )
 
   return (
-    <TurnChangesProvider enabled={!deepSeekHarness.active()}>
-    <TranscriptSearchProvider>
-      <div
-        ref={chatRef}
-        onPointerDown={focused}
-        onFocusIn={focused}
-        class="chat-view"
-        classList={{ "chat-view--surface-deleted": surface.state()?.phase === "deleted" }}
-        data-ui="qa-shell"
-      >
-        <Show when={isSidebar() && !props.readonly && tabs && showTabStrip(tabs.ids())}>
-          <SessionTabStrip />
-        </Show>
-        <Show when={deepSeekHarness.active()} fallback={<TaskHeader readonly={readonly()} navigation={!readonly()} />}>
-          <DeepSeekHarnessTaskHeader />
-        </Show>
-        <SessionSurfaceBanner readonly={props.readonly === true} />
-        <div class="chat-messages-wrapper" data-ui="qa-conversation">
-          <div class="chat-messages">
-            <Show
-              when={!readonly() && !deepSeekHarness.active() && requirements.visible()}
-              fallback={
-                <Show
-                  when={deepSeekHarness.active()}
-                  fallback={
-                    <MessageList
-                      onSelectSession={props.onSelectSession}
-                      onShowHistory={props.onShowHistory}
-                      onForkMessage={props.onForkMessage}
-                      forkState={props.forkState}
-                      questions={standaloneQuestions}
-                      suggestions={standaloneSuggestions}
-                      readonly={readonly()}
-                      emptyState={props.emptyState}
-                      announce={isSidebar()}
-                      sessionID={pendingSessionID}
-                    />
-                  }
-                >
-                  <DeepSeekHarnessConversation />
-                </Show>
-              }
-            >
-              <AgentRequirements />
-            </Show>
+    <TurnChangesProvider>
+      <TranscriptSearchProvider>
+        <div
+          ref={chatRef}
+          onPointerDown={focused}
+          onFocusIn={focused}
+          class="chat-view"
+          classList={{ "chat-view--surface-deleted": surface.state()?.phase === "deleted" }}
+          data-ui="qa-shell"
+        >
+          <Show when={isSidebar() && !props.readonly && tabs && showTabStrip(tabs.ids())}>
+            <SessionTabStrip />
+          </Show>
+          <TaskHeader readonly={readonly()} navigation={!readonly()} />
+          <SessionSurfaceBanner readonly={props.readonly === true} />
+          <Show when={surface.restoring() || tabs?.waitingForSelection()}>
+            <div role="status">正在恢复输入框</div>
+          </Show>
+          <Show when={surface.bindingFailed()}>
+            <div role="status">输入框暂未恢复 <Button variant="ghost" size="small" onClick={surface.retryBinding}>重试</Button></div>
+          </Show>
+          <div class="chat-messages-wrapper" data-ui="qa-conversation">
+            <div class="chat-messages">
+              <Show
+                when={!readonly() && requirements.visible()}
+                fallback={
+                  <MessageList
+                    onSelectSession={props.onSelectSession}
+                    onShowHistory={props.onShowHistory}
+                    onForkMessage={props.onForkMessage}
+                    forkState={props.forkState}
+                    questions={standaloneQuestions}
+                    suggestions={standaloneSuggestions}
+                    readonly={readonly()}
+                    emptyState={props.emptyState}
+                    announce={isSidebar()}
+                    sessionID={pendingSessionID}
+                    onSelectText={props.answerSelection && !readonly() ? setSelectionRequest : undefined}
+                    selectionTarget={selectionTarget()}
+                  />
+                }
+              >
+                <AgentRequirements />
+              </Show>
+            </div>
           </div>
-        </div>
 
-        <Show when={dock()}>
-          <div class="chat-input" data-ui="qa-dock">
-            <Show when={!deepSeekHarness.active()}>
+          <Show when={dock()}>
+            <div class="chat-input" data-ui="qa-dock">
               <PermissionDialogController
                 request={() => (readonly() ? undefined : highRiskPermission())}
                 responding={(permissionId) => session.respondingPermissions().has(permissionId)}
@@ -464,25 +463,25 @@ export const ChatView: Component<ChatViewProps> = (props) => {
               <Show when={!readonly() && idle() && !blocked() && hasActions(hasMessages())}>
                 {renderActions(hasMessages())}
               </Show>
-              <Show when={!readonly() && !deepSeekHarness.active()}>
+              <Show when={!readonly()}>
                 <TurnChangesDock />
                 <PromptInput
+                  predictionEnabled={isSidebar()}
                   blocked={blocked}
                   blockedReason={requirementReason}
                   suggesting={suggesting}
                   questioning={questioning}
                   boxId={props.promptBoxId}
                   pendingSessionID={pendingSessionID()}
+                  selectionRequest={selectionRequest()}
+                  onSelectionHandled={() => setSelectionRequest(undefined)}
+                  onNavigateSelection={props.answerSelection ? navigateSelection : undefined}
                 />
               </Show>
-            </Show>
-            <Show when={!readonly() && deepSeekHarness.active()}>
-              <DeepSeekHarnessComposer />
-            </Show>
-          </div>
-        </Show>
-      </div>
-    </TranscriptSearchProvider>
+            </div>
+          </Show>
+        </div>
+      </TranscriptSearchProvider>
     </TurnChangesProvider>
   )
 }
@@ -501,9 +500,10 @@ const SessionSurfaceBanner: Component<{ readonly: boolean }> = (props) => {
   const server = useServer()
   const language = useLanguage()
   const mirrored = () =>
-    !props.readonly && !!surface.state() && !surface.canMutate() && surface.state()?.phase !== "deleted"
-  const visible = () => surface.kind() === "main-editor" || mirrored()
+    !props.readonly && !!surface.state() && !surface.canMutate() && surface.state()?.phase !== "deleted" && !surface.state()?.storageMaintenance
+  const visible = () => surface.kind() === "main-editor" || mirrored() || surface.state()?.storageMaintenance
   const status = () =>
+    surface.state()?.storageMaintenance ? language.t("session.surface.status.storageMaintenance") :
     language.t(
       surfaceStatusKey(
         surface.kind() === "main-editor" && surface.state()?.phase === "sidebar"

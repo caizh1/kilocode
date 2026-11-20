@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../enterprise-login"
 import path from "node:path"
 import * as vscode from "vscode"
 import type { ChipMateConnectionService } from "../cli-backend"
@@ -128,7 +129,7 @@ export function registerHighConfidenceCodeComments(
     output,
     status,
     preview,
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.generateCommentsForCurrentFunction",
       commentCommandHandler(
         GENERATE_CURRENT_FUNCTION_COMMENTS_COMMAND,
@@ -137,7 +138,7 @@ export function registerHighConfidenceCodeComments(
         activity,
       ),
     ),
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.generateCommentsForSelectedFunctions",
       commentCommandHandler(
         GENERATE_SELECTED_FUNCTION_COMMENTS_COMMAND,
@@ -146,7 +147,7 @@ export function registerHighConfidenceCodeComments(
         activity,
       ),
     ),
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.generateCommentsForCurrentCodeTarget",
       commentCommandHandler(
         GENERATE_CURRENT_CODE_TARGET_COMMENTS_COMMAND,
@@ -155,7 +156,7 @@ export function registerHighConfidenceCodeComments(
         activity,
       ),
     ),
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.generateCommentsForSelectedCodeTargets",
       commentCommandHandler(
         GENERATE_SELECTED_CODE_TARGETS_COMMENTS_COMMAND,
@@ -164,7 +165,7 @@ export function registerHighConfidenceCodeComments(
         activity,
       ),
     ),
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.generateCommentsForCurrentFileHeader",
       commentCommandHandler(
         GENERATE_CURRENT_FILE_HEADER_COMMENTS_COMMAND,
@@ -173,7 +174,7 @@ export function registerHighConfidenceCodeComments(
         activity,
       ),
     ),
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.generateCommentsForCurrentFile",
       commentCommandHandler(
         GENERATE_CURRENT_FILE_COMMENTS_COMMAND,
@@ -182,7 +183,7 @@ export function registerHighConfidenceCodeComments(
         activity,
       ),
     ),
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.generateCommentsForSelectedLogicBlock",
       commentCommandHandler(
         GENERATE_SELECTED_LOGIC_BLOCK_COMMENTS_COMMAND,

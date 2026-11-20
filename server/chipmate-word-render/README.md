@@ -50,8 +50,6 @@ server/chipmate-word-render/
 | `POST /render/word` | 接收 `filename`、`docxBase64` 和可选 `timeoutMs`，返回 PDF、逐页 PNG、字段刷新状态和目录计数。仅在 UNO 刷新后标题、Heading、drawing、目录条目及数字页码全部验证通过时返回 `updatedDocxBase64`；无目录返回 `not-required`。 |
 | `POST /render/mermaid` | 接收 `source`、可选 `filename`、`scale`（1–4）和 `timeoutMs`，返回裁剪后的 PNG 和尺寸信息。 |
 | `GET /packages/manifest.json` | 扫描包目录内的 VSIX，生成 schema v2 更新清单；按内部发行目标返回版本、SHA-256、大小、下载 URL 与 `latestByTarget`。 |
-| `GET /packages/runtimes/deepseek-harness/manifest.json` | 返回固定的 DeepSeek Harness 运行时清单；不依赖插件市场开关。 |
-| `GET /packages/runtimes/deepseek-harness/<version>/<target>/<sha256>.zip` | 按内容哈希分发不可变运行时，支持完整下载与 Range。 |
 | `GET /packages/<file>` | 下载包目录中的文件，路径越界会被拒绝。 |
 | `GET /marketplace/skills` | 返回 ChipMate 兼容的 Skill Market 目录，下载链接被规范化为同源 URL。 |
 | `GET /marketplace/manifest.json` | 返回 Skill Market 的概要与告警。 |
@@ -137,7 +135,6 @@ VERSION=$(node -p 'require("./package.json").version')
 IMAGE="chipmate-word-render:${VERSION}"
 ARCHIVE="chipmate-word-render-${VERSION}-linux-amd64.docker.tar.gz"
 
-CHIPMATE_DSH_RUNTIME_CATALOG=/path/to/dsh-runtimes/manifest.json npm run runtime:seed
 docker build --pull --no-cache --platform linux/amd64 -t "$IMAGE" .
 docker save "$IMAGE" | gzip -9 > "$ARCHIVE"
 shasum -a 256 "$ARCHIVE" > "${ARCHIVE}.sha256"
@@ -161,7 +158,7 @@ gzip -t "$ARCHIVE"
 
 ## 生成包含预置 skills 的完整离线交付包
 
-`build-offline-bundle.mjs` 会把已经内置 Windows/Linux DeepSeek Harness 运行时的 Docker 归档、安装脚本，以及 ChipMate 仓库 `.chipmate/skills/` 中的 `source-backed-detail-design` 和 `documents` 组合到 `out/chipmate-server-offline-<version>-linux-amd64.tar.gz`。运行时不会在离线包外层重复保存；脚本总是按当前 Docker 归档重新计算内外层校验文件。执行前必须已经完成上一节的镜像归档构建：
+`build-offline-bundle.mjs` 会把Docker 归档、安装脚本，以及 ChipMate 仓库 `.chipmate/skills/` 中的 `source-backed-detail-design` 和 `documents` 组合到 `out/chipmate-server-offline-<version>-linux-amd64.tar.gz`。脚本总是按当前 Docker 归档重新计算内外层校验文件。执行前必须已经完成上一节的镜像归档构建：
 
 ```bash
 node build-offline-bundle.mjs
@@ -195,7 +192,7 @@ chmod +x install-render-server.sh
 curl -fsS http://127.0.0.1:6001/health
 ```
 
-安装脚本会先校验同目录 `.sha256`（如存在），再导入镜像，把镜像内置的 DeepSeek Harness 运行时逐个校验并原子合并到宿主机 package root，最后以 `--restart unless-stopped` 启动容器。合并只新增或替换当前内容寻址文件和 manifest，不删除旧运行时。默认把宿主机 `/home/share/chipmate/packages` 只读挂载为 `/packages`，把 `/home/share/chipmate/data/skill-market` 和 `/home/share/chipmate/data/review-rules` 分别可写挂载为 `/data/skill-market` 与 `/data/review-rules`，避免升级丢失市场和规则发布状态。升级前会把现有 `skills.json`、归档、SQLite、legacy-latest 和整个 `extensions/` 复制到带 UTC 时间戳的备份目录。预置 `source-backed-detail-design` 与 `documents` 只替换其受管归档和元数据，同时保留用户自建 skill、现有下载数与收藏数。可按部署环境覆盖服务名、端口和宿主机目录：
+安装脚本会先校验同目录 `.sha256`（如存在），再导入镜像，最后以 `--restart unless-stopped` 启动容器。默认把宿主机 `/home/share/chipmate/packages` 只读挂载为 `/packages`，把 `/home/share/chipmate/data/skill-market` 和 `/home/share/chipmate/data/review-rules` 分别可写挂载为 `/data/skill-market` 与 `/data/review-rules`，避免升级丢失市场和规则发布状态。升级前会把现有 `skills.json`、归档、SQLite、legacy-latest 和整个 `extensions/` 复制到带 UTC 时间戳的备份目录。预置 `source-backed-detail-design` 与 `documents` 只替换其受管归档和元数据，同时保留用户自建 skill、现有下载数与收藏数。可按部署环境覆盖服务名、端口和宿主机目录：
 
 ```bash
 PORT=6001 \

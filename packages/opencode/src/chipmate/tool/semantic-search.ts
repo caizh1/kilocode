@@ -45,8 +45,8 @@ export const SemanticSearchTool = Tool.define(
         const prefix = normalizeSearchPath(params.path)
         if (!ChipMateIndexing.ready()) return unavailable()
         const status = yield* Effect.promise(() => ChipMateIndexing.current())
-        const state = status.pipelines?.rag.state
-        if (state === "Disabled" || state === "Error") return unavailable(state)
+        const initial = status.pipelines?.rag.state
+        if (initial === "Disabled" || initial === "Error") return unavailable(initial)
 
         yield* ctx.ask({
           permission: "semantic_search",
@@ -58,7 +58,11 @@ export const SemanticSearchTool = Tool.define(
           },
         })
 
-        const matches = yield* Effect.promise(() => ChipMateIndexing.search(params.query, prefix))
+        const matches = yield* Effect.promise((signal) => ChipMateIndexing.search(params.query, prefix, signal))
+        // 等待审批或进程槽期间，索引可能退出或重新初始化，不能用查询前的状态解释空结果。
+        if (!ChipMateIndexing.ready()) return unavailable()
+        const state = (yield* Effect.promise(() => ChipMateIndexing.current())).pipelines?.rag.state
+        if (state === "Disabled" || state === "Error") return unavailable(state)
 
         const results = matches.flatMap<SearchResult>((item) => {
           const payload = item.payload

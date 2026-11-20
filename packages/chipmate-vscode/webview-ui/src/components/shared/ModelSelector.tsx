@@ -150,6 +150,7 @@ export interface ModelSelectorBaseProps {
   disabled?: boolean
   /** Include the provider name in the trigger label for settings that choose across providers. */
   showProviderName?: boolean
+  hideProviderInTrigger?: boolean
   /** Show a compact connected status indicator inside the trigger. */
   showConnectionStatus?: boolean
   /** Return a user-facing reason when a catalog item must remain visible but cannot be selected. */
@@ -274,8 +275,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   const hasProviders = () => visibleModels().length > 0
   const setup = () =>
     props.customProviderOnly === true && props.customProviderIDs !== undefined && props.customProviderIDs.length === 0
-  const canOpen = () =>
-    !props.disabled && (hasProviders() || setup() || ((props.allowClear ?? false) && !!selection()))
+  const canOpen = () => !props.disabled && (hasProviders() || setup() || ((props.allowClear ?? false) && !!selection()))
 
   // Debounce search input to avoid re-filtering on every keystroke
   createEffect(() => {
@@ -782,6 +782,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
 
   const triggerLabel = () => {
     const active = activeModel()
+    if (props.hideProviderInTrigger && active) return sanitizeName(active.name)
     if (props.showProviderName && active) return `${active.providerName} · ${active.name}`
     return buildTriggerLabel(
       activeModel()?.name,
@@ -840,7 +841,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
             return !canOpen()
           },
           get title() {
-            return activeModel()?.id
+            return activeModel() ? `${activeModel()!.name} · ${activeModel()!.id}` : triggerLabel()
           },
           get ["aria-label"]() {
             return controlLabel()
@@ -1040,7 +1041,6 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                         const hovered = () => isSelected(row.key)
                         const preActive = () => isPreActive(row.key)
                         const starred = () => favoriteKeys().has(modelKey(model.providerID, model.id))
-                        const showProvider = () => row.kind === "favorite"
                         const showSelect = () => expanded() && preActive() && !isActive(model) && !disabledReason()
                         const starLabel = () =>
                           `${starred() ? language.t("model.favorite.remove") : language.t("model.favorite.add")}: ${sanitizeName(model.name)}`
@@ -1073,6 +1073,11 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                                 if (pointer()) setSelectedKey(row.key)
                               }}
                             >
+                              <span class="model-selector-item-check" aria-hidden="true">
+                                <Show when={chosen(row)}>
+                                  <Icon name="check" size="small" />
+                                </Show>
+                              </span>
                               <div class="model-selector-item-left">
                                 <span class="model-selector-item-name">
                                   {(() => {
@@ -1115,7 +1120,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
                                     </Show>
                                   </span>
                                 </Show>
-                                <Show when={showProvider()}>
+                                <Show when={props.hideProviderInTrigger || row.kind === "favorite"}>
                                   <span class="model-selector-item-provider-tag">{model.providerName}</span>
                                 </Show>
                                 <Show when={disabledReason()}>
@@ -1212,6 +1217,7 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
         requestAnimationFrame(() => window.dispatchEvent(new CustomEvent("focusPrompt", { detail: { restore: true } })))
       }}
       customProviderOnly
+      hideProviderInTrigger
       customProviderIDs={custom()}
     />
   )

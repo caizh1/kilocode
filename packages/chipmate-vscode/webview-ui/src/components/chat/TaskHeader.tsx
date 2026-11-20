@@ -14,6 +14,7 @@ import {
   Show,
   createMemo,
   createSignal,
+  createUniqueId,
   createEffect,
   on,
   onMount,
@@ -23,7 +24,6 @@ import {
 import { IconButton } from "@chipmate/chipmate-ui/icon-button"
 import { Tooltip } from "@chipmate/chipmate-ui/tooltip"
 import { Icon } from "@chipmate/chipmate-ui/icon"
-import { Checkbox } from "@chipmate/chipmate-ui/checkbox"
 import { Popover } from "@chipmate/chipmate-ui/popover"
 import { useSession } from "../../context/session"
 import { calcTokenUsage, collapseCostBreakdown } from "../../context/session-utils"
@@ -41,14 +41,15 @@ import { formatCNY, formatUSD, hasModelUsage, tokenSummary, usageBilling } from 
 import { SessionRenameEditor } from "../shared/SessionRenameEditor"
 import { target as todoTarget } from "../../context/todo-revert"
 import type { Part, TodoItem, ExtensionMessage } from "../../types/messages"
+import { formatCompactCount } from "../../utils/format"
 
 interface TaskHeaderProps {
   readonly?: boolean
   navigation?: boolean
 }
 
-const ConversationNavigatorTrigger: Component<JSX.ButtonHTMLAttributes<HTMLButtonElement>> = (props) => (
-  <button {...props} data-slot="conversation-navigator-trigger" />
+const HeaderButton: Component<JSX.ButtonHTMLAttributes<HTMLButtonElement> & { "data-slot"?: string }> = (props) => (
+  <button {...props} />
 )
 
 export const TaskHeader: Component<TaskHeaderProps> = (props) => {
@@ -89,7 +90,7 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
     if (!usage) return undefined
     const tokens = usage.tokens.toLocaleString(language.locale())
     const pct = usage.percentage !== null ? `${usage.percentage}%` : undefined
-    return { tokens, pct }
+    return { tokens, pct, compact: formatCompactCount(usage.tokens) }
   })
 
   const tokens = createMemo(() => {
@@ -106,7 +107,12 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
   })
 
   const vscode = useVSCode()
-  const [expanded, setExpanded] = createSignal(true)
+  const [panel, setPanel] = createSignal<"usage" | "todos" | "menu">()
+  const expanded = () => panel() === "usage"
+  const [narrow, setNarrow] = createSignal(false)
+  const id = createUniqueId()
+  const [todoList, setTodoList] = createSignal<HTMLUListElement>()
+  const [headerRow, setHeaderRow] = createSignal<HTMLDivElement>()
   const [navigationMode, setNavigationMode] = createSignal<ConversationNavigationMode>("closed")
   const [selectedNavigationMessageID, setSelectedNavigationMessageID] = createSignal<string>()
   let restorePromptFrame = 0
@@ -130,8 +136,17 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
 
   // Read initial value from VS Code settings
   onMount(() => vscode.postMessage({ type: "requestTimelineSetting" }))
+  createEffect(() => {
+    const row = headerRow()
+    if (!row) return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setNarrow(entry.contentRect.width < 420)
+    })
+    observer.observe(row)
+    onCleanup(() => observer.disconnect())
+  })
   const handler = (e: MessageEvent<ExtensionMessage>) => {
-    if (e.data.type === "timelineSettingLoaded") setExpanded(e.data.visible)
+    if (e.data.type === "timelineSettingLoaded" && e.data.visible) setPanel("usage")
   }
   window.addEventListener("message", handler)
   onCleanup(() => window.removeEventListener("message", handler))
@@ -206,18 +221,13 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
     })
   }
 
-  createEffect(() => {
-    if (props.navigation === false || navigationMode() !== "inputs") return
-    if (!session.hasOlderMessages() || session.loadingOlderMessages()) return
-    session.loadOlderMessages()
-  })
-
   createEffect(
     on(
       session.currentSessionID,
       () => {
         setNavigationMode("closed")
         setSelectedNavigationMessageID(undefined)
+        setPanel(undefined)
         search.setActive(false)
         resetSearch()
       },
@@ -263,11 +273,15 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
     if (restoreNavigationTriggerFrame) cancelAnimationFrame(restoreNavigationTriggerFrame)
   })
 
-  const toggle = () => {
-    const next = !expanded()
-    setExpanded(next)
-    vscode.postMessage({ type: "updateSetting", key: "showTaskTimeline", value: next })
+  const changePanel = (next: "usage" | "todos" | "menu" | undefined) => {
+    const previous = expanded()
+    setPanel(next)
+    if (previous !== expanded())
+      vscode.postMessage({ type: "updateSetting", key: "showTaskTimeline", value: expanded() })
   }
+  createEffect(() => {
+    if (panel() === "todos" && !session.todos().length) changePanel(undefined)
+  })
 
   const todos = createMemo(() => session.todos())
   const hasTodos = createMemo(() => todos().length > 0)
@@ -283,7 +297,6 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
     return language.t("task.todos.progress", { done: String(done), total: String(total) })
   })
 
-  const [todosOpen, setTodosOpen] = createSignal(false)
   const [renaming, setRenaming] = createSignal<{ id: string; title: string }>()
 
   const startRename = () => {
@@ -314,81 +327,222 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
     todoTarget({ messages: session.messages(), parts: session.allParts() }, idx)
 
   const revertTodo = (part: Part | undefined) => {
-    if (session.status() !== "idle") return
+    if (props.readonly || session.status() !== "idle") return
     if (part?.type !== "tool") return
     if (!part.messageID) return
     session.revertSession(part.messageID, part.id)
   }
 
+  createEffect(() => {
+    const visible = panel()
+    if (visible !== "usage" && visible !== "todos") return
+    const frame = requestAnimationFrame(() => {
+      document.getElementById(`${id}-${visible}`)?.querySelector<HTMLElement>("[data-autofocus]")?.focus()
+    })
+    onCleanup(() => cancelAnimationFrame(frame))
+  })
+
+  createEffect(() => {
+    const list = todoList()
+    if (!list || panel() !== "todos") return
+    const frame = requestAnimationFrame(() => {
+      const current = list.querySelector<HTMLElement>('[data-status="in_progress"]')
+      const target = current?.previousElementSibling ?? current
+      if (target) list.scrollTop += target.getBoundingClientRect().top - list.getBoundingClientRect().top
+    })
+    onCleanup(() => cancelAnimationFrame(frame))
+  })
+
+  const usagePanel = () => (
+    <section data-component="task-header-graph" id={`${id}-usage`} aria-label={language.t("task.header.usage")}>
+      <div data-slot="task-header-section-heading">
+        <h3>{language.t("task.header.usage")}</h3>
+        <button
+          type="button"
+          data-autofocus
+          aria-label={language.t("common.close")}
+          onClick={() => changePanel(undefined)}
+        >
+          <Icon name="close" size="small" />
+        </button>
+      </div>
+      <Show when={hasTimeline()} fallback={<p data-slot="task-header-empty">{language.t("task.header.noActivity")}</p>}>
+        <h4>{language.t("task.header.activity")}</h4>
+        <TaskTimeline />
+      </Show>
+      <ContextProgress detailed />
+      <Show when={tokens()}>{(tk) => <TaskUsage tokens={tk()} usage={session.modelUsage()} />}</Show>
+      <Show when={!session.modelUsage() && compactCost()}>
+        {(value) => (
+          <Tooltip value={compactCostTooltip()}>
+            <span>
+              {language.t("context.usage.sessionCost")} {value()}
+            </span>
+          </Tooltip>
+        )}
+      </Show>
+    </section>
+  )
+  const todoPanel = () => (
+    <section data-component="task-header-todos" id={`${id}-todos`} aria-label={language.t("task.header.todos")}>
+      <div data-slot="task-header-section-heading">
+        <h3>{language.t("task.header.todoTitle")}</h3>
+        <span>{todoSummary()}</span>
+        <IconButton
+          icon="close"
+          size="small"
+          variant="ghost"
+          onClick={() => changePanel(undefined)}
+          aria-label={language.t("common.close")}
+          data-autofocus
+        />
+      </div>
+      <div data-slot="task-header-todos-progress" aria-hidden="true">
+        <span style={{ width: `${(doneCount() / totalCount()) * 100}%` }} />
+      </div>
+      <ul ref={setTodoList} data-slot="task-header-todos-list">
+        <For each={todos()}>
+          {(todo: TodoItem, idx) => {
+            const part = createMemo(() => (todo.status === "completed" ? donePart(idx()) : undefined))
+            return (
+              <li data-slot="task-header-todo" data-status={todo.status}>
+                <span
+                  class={`codicon codicon-${todo.status === "completed" ? "pass" : todo.status === "in_progress" ? "record" : todo.status === "cancelled" ? "circle-slash" : "circle-large-outline"}`}
+                  aria-hidden="true"
+                />
+                <div data-slot="task-header-todo-body">
+                  <span
+                    data-slot="task-header-todo-content"
+                    data-completed={todo.status === "completed" ? "" : undefined}
+                  >
+                    {todo.content}
+                  </span>
+                  <span data-slot="task-header-todo-state">{language.t(`task.header.state.${todo.status}`)}</span>
+                  <Show when={!props.readonly && part()}>
+                    <button
+                      type="button"
+                      data-slot="task-header-todo-revert"
+                      disabled={session.status() !== "idle"}
+                      onClick={() => revertTodo(part())}
+                      aria-label={language.t("task.header.revertLabel", { content: todo.content })}
+                    >
+                      {language.t("task.header.revert")}
+                    </button>
+                  </Show>
+                </div>
+              </li>
+            )
+          }}
+        </For>
+      </ul>
+      <p data-slot="task-header-todos-hint">{language.t("task.header.todosHint")}</p>
+    </section>
+  )
+  const floatingProps = {
+    placement: "bottom-end" as const,
+    gutter: 8,
+    slide: true,
+    fitViewport: true,
+    overflowPadding: 8,
+    modal: false,
+  }
+
   return (
     <Show when={hasMessages()}>
-      <div data-component="task-header" data-qa-navigation-compact={props.navigation !== false ? "" : undefined}>
-        <div data-slot="task-header-title">
-          <Show
-            when={!renaming()}
-            fallback={
-              <SessionRenameEditor
-                title={renaming()?.title ?? ""}
-                autosize
-                onSave={commitRename}
-                onCancel={cancelRename}
-              />
-            }
-          >
-            <span
-              data-slot="task-header-title-trigger"
-              data-renamable={canRename() ? "" : undefined}
-              title={canRename() ? language.t("agentManager.worktree.doubleClickRename") : title()}
-              tabIndex={canRename() ? 0 : undefined}
-              role={canRename() ? "button" : undefined}
-              onDblClick={startRename}
-              onKeyDown={(e) => {
-                if (!canRename() || (e.key !== "Enter" && e.key !== " ")) return
-                e.preventDefault()
-                startRename()
-              }}
+      <div data-component="task-header-shell">
+        <div
+          ref={setHeaderRow}
+          data-component="task-header"
+          data-qa-navigation-compact={props.navigation !== false ? "" : undefined}
+        >
+          <div data-slot="task-header-title">
+            <Show
+              when={!renaming()}
+              fallback={
+                <SessionRenameEditor
+                  title={renaming()?.title ?? ""}
+                  autosize
+                  onSave={commitRename}
+                  onCancel={cancelRename}
+                />
+              }
             >
-              <span data-slot="task-header-title-label" dir="auto">
-                {title()}
-              </span>
-            </span>
-          </Show>
-        </div>
-        <div data-slot="task-header-stats">
-          <Show when={(!expanded() || !hasTimeline()) && compactCost()}>
-            {(c) => (
-              <Tooltip value={compactCostTooltip()} placement="bottom">
-                <span>{c()}</span>
-              </Tooltip>
-            )}
-          </Show>
-          <Show when={context()}>
-            {(ctx) => (
-              <Tooltip
-                value={ctx().pct ? `${ctx().tokens} tokens (${ctx().pct} of context)` : `${ctx().tokens} tokens`}
-                placement="bottom"
+              <span
+                data-slot="task-header-title-trigger"
+                data-renamable={canRename() ? "" : undefined}
+                title={title()}
+                tabIndex={canRename() ? 0 : undefined}
+                role={canRename() ? "button" : undefined}
+                onDblClick={startRename}
+                onKeyDown={(e) => {
+                  if (!canRename() || (e.key !== "Enter" && e.key !== " ")) return
+                  e.preventDefault()
+                  startRename()
+                }}
               >
-                <span>{ctx().pct ?? ctx().tokens}</span>
+                <span data-slot="task-header-title-label" dir="auto">
+                  {title()}
+                </span>
+              </span>
+            </Show>
+          </div>
+          <div data-slot="task-header-metrics">
+            <Show when={context()}>
+              {(ctx) => (
+                <Tooltip
+                  value={ctx().pct ? `${ctx().tokens} tokens (${ctx().pct} of context)` : `${ctx().tokens} tokens`}
+                  placement="bottom"
+                >
+                  <span data-slot="task-header-context">
+                    <strong>{ctx().compact}</strong>
+                  </span>
+                </Tooltip>
+              )}
+            </Show>
+            <Show when={!props.readonly}>
+              <Tooltip value={language.t("command.session.compact")} placement="bottom">
+                <IconButton
+                  icon="compress"
+                  size="small"
+                  variant="ghost"
+                  disabled={!manualCompaction.available()}
+                  onClick={manualCompaction.request}
+                  aria-label={language.t("command.session.compact")}
+                />
               </Tooltip>
-            )}
-          </Show>
-          <Show when={!props.readonly}>
-            <Tooltip value={language.t("command.session.compact")} placement="bottom">
-              <IconButton
-                icon="compress"
-                size="small"
-                variant="ghost"
-                disabled={!manualCompaction.available()}
-                onClick={manualCompaction.request}
-                aria-label={language.t("command.session.compact")}
-              />
-            </Tooltip>
-          </Show>
-          <Show when={hasMessages()}>
+            </Show>
+          </div>
+
+          <div data-slot="task-header-actions">
+            <Show when={!narrow() && hasTodos()}>
+              <Popover
+                {...floatingProps}
+                open={panel() === "todos"}
+                onOpenChange={(open) => changePanel(open ? "todos" : undefined)}
+                class="task-header-popover"
+                contentLabel={language.t("task.header.todoTitle")}
+                triggerAs={HeaderButton}
+                triggerProps={{
+                  "data-slot": "task-header-todos-trigger",
+                  "aria-label": todoSummary(),
+                  title: todoSummary(),
+                }}
+                trigger={
+                  <>
+                    <Icon name="checklist" size="small" />
+                    <span data-all-done={allDone() ? "" : undefined}>
+                      {doneCount()}/{totalCount()}
+                    </span>
+                  </>
+                }
+              >
+                {todoPanel()}
+              </Popover>
+            </Show>
             <Show when={props.navigation !== false}>
               <Popover
                 placement="bottom-end"
-                gutter={6}
+                gutter={8}
                 slide
                 fitViewport
                 overflowPadding={8}
@@ -397,23 +551,20 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
                 modal={false}
                 contentLabel={language.t("chat.navigation.title")}
                 class={`conversation-navigator-popover conversation-navigator-popover--${navigationMode()}`}
-                triggerAs={ConversationNavigatorTrigger}
+                triggerAs={HeaderButton}
                 triggerProps={{
                   type: "button",
+                  "data-slot": "conversation-navigator-trigger",
                   "aria-label": language.t("chat.navigation.title"),
+                  title: language.t("chat.navigation.title"),
                   onClick: () => {
                     triggerRequestedClose = navigationMode() !== "closed"
                   },
                 }}
                 trigger={
                   <>
-                    <Icon name="checklist" size="small" />
+                    <Icon name="bullet-list" size="small" />
                     <span>{language.t("chat.navigation.title")}</span>
-                    <Icon
-                      name="chevron-down"
-                      size="small"
-                      style={navigationMode() !== "closed" ? { transform: "rotate(180deg)" } : undefined}
-                    />
                   </>
                 }
               >
@@ -440,74 +591,75 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
                 />
               </Tooltip>
             </Show>
-            <button
-              data-slot="task-header-expand"
-              onClick={toggle}
-              aria-expanded={expanded()}
-              aria-label="Toggle timeline"
+
+            <Show
+              when={!narrow()}
+              fallback={
+                <Popover
+                  {...floatingProps}
+                  open={!!panel()}
+                  onOpenChange={(open) => changePanel(open ? "menu" : undefined)}
+                  class="task-header-popover"
+                  contentLabel={language.t("common.moreOptions")}
+                  triggerAs={HeaderButton}
+                  triggerProps={{ "data-slot": "task-header-more", "aria-label": language.t("common.moreOptions") }}
+                  trigger={<span class="codicon codicon-ellipsis" aria-hidden="true" />}
+                >
+                  <Show
+                    when={panel() === "todos"}
+                    fallback={
+                      <Show
+                        when={expanded()}
+                        fallback={
+                          <div data-slot="task-header-menu">
+                            <Show when={hasTodos()}>
+                              <button data-autofocus type="button" onClick={() => changePanel("todos")}>
+                                <Icon name="checklist" size="small" />
+                                <span>{language.t("task.header.todoTitle")}</span>
+                                <span>
+                                  {doneCount()}/{totalCount()}
+                                </span>
+                              </button>
+                            </Show>
+                            <button data-autofocus type="button" onClick={() => changePanel("usage")}>
+                              <span class="codicon codicon-graph" aria-hidden="true" />
+                              <span>{language.t("task.header.usage")}</span>
+                            </button>
+                          </div>
+                        }
+                      >
+                        {usagePanel()}
+                      </Show>
+                    }
+                  >
+                    {todoPanel()}
+                  </Show>
+                </Popover>
+              }
             >
-              <Icon name="chevron-down" size="small" style={expanded() ? { transform: "rotate(180deg)" } : undefined} />
-            </button>
-          </Show>
-        </div>
-      </div>
-      <Show when={props.navigation === false && search.active()}>
-        <TranscriptSearch />
-      </Show>
-      {/* Expanded graph section: timeline + context bar + token breakdown */}
-      <Show when={expanded() && hasTimeline()}>
-        <div data-component="task-header-graph">
-          <TaskTimeline />
-          <div data-slot="task-header-graph-row">
-            <ContextProgress />
-          </div>
-          <Show when={tokens()}>{(tk) => <TaskUsage tokens={tk()} usage={session.modelUsage()} />}</Show>
-        </div>
-      </Show>
-      <Show when={hasTodos()}>
-        <div
-          data-component="task-header-todos"
-          data-qa-navigation-compact={props.navigation !== false ? "" : undefined}
-        >
-          <button
-            data-slot="task-header-todos-trigger"
-            onClick={() => setTodosOpen((v) => !v)}
-            aria-expanded={todosOpen()}
-          >
-            <Icon name="checklist" size="small" />
-            <span data-slot="task-header-todos-summary" data-all-done={allDone() ? "" : undefined}>
-              {todoSummary()}
-            </span>
-            <Icon
-              name="chevron-down"
-              size="small"
-              data-slot="task-header-todos-arrow"
-              data-open={todosOpen() ? "" : undefined}
-            />
-          </button>
-          <Show when={todosOpen()}>
-            <div data-slot="task-header-todos-list">
-              <For each={todos()}>
-                {(todo: TodoItem, idx) => {
-                  const part = createMemo(() => (todo.status === "completed" ? donePart(idx()) : undefined))
-                  return (
-                    <Tooltip value={part() ? language.t("settings.checkpoints.title") : undefined} placement="bottom">
-                      <Checkbox readOnly checked={todo.status === "completed"} onClick={() => revertTodo(part())}>
-                        <span
-                          data-slot="task-header-todo-content"
-                          data-completed={todo.status === "completed" ? "" : undefined}
-                        >
-                          {todo.content}
-                        </span>
-                      </Checkbox>
-                    </Tooltip>
-                  )
+              <Popover
+                {...floatingProps}
+                open={expanded()}
+                onOpenChange={(open) => changePanel(open ? "usage" : undefined)}
+                class="task-header-popover"
+                contentLabel={language.t("task.header.usage")}
+                triggerAs={HeaderButton}
+                triggerProps={{
+                  "data-slot": "task-header-expand",
+                  "aria-label": language.t("task.header.usage"),
+                  title: language.t("task.header.usage"),
                 }}
-              </For>
-            </div>
-          </Show>
+                trigger={<span class="codicon codicon-graph" aria-hidden="true" />}
+              >
+                {usagePanel()}
+              </Popover>
+            </Show>
+          </div>
         </div>
-      </Show>
+        <Show when={props.navigation === false && search.active()}>
+          <TranscriptSearch />
+        </Show>
+      </div>
     </Show>
   )
 }

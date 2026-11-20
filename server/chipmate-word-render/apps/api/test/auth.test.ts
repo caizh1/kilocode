@@ -5,7 +5,7 @@ import { join } from "node:path"
 import test from "node:test"
 import { MarketDb } from "@chipmate/market-db"
 import { AuthSecrets } from "../src/auth-secrets.ts"
-import { applyUserFilter, validateLdapConfig, type LdapConfig } from "../src/ldap.ts"
+import { LdapError, applyUserFilter, validateLdapConfig, type LdapConfig } from "../src/ldap.ts"
 import { build } from "../src/index.ts"
 import { authentication, deviceTokens, webLogin } from "./auth-fixture.ts"
 
@@ -213,3 +213,38 @@ async function setup(now?: () => number) {
     },
   }
 }
+
+
+test("LDAP 暂时失败不消费刷新令牌，恢复后原令牌成功轮换", async () => {
+  const fixture = await setup()
+  try {
+    const tokens = await deviceTokens(fixture.app)
+    const lookup = fixture.auth.ldap.lookup.bind(fixture.auth.ldap)
+    fixture.auth.ldap.lookup = async () => { throw new LdapError("LDAP_UNAVAILABLE", "测试目录暂时不可用") }
+    const failed = await fixture.app.inject({ method: "POST", url: "/api/v1/auth/token/refresh", payload: { refreshToken: tokens.refreshToken } })
+    assert.equal(failed.statusCode, 503)
+    assert.equal(failed.json().refreshState, "unchanged")
+    assert.equal((await fixture.app.inject({ method: "GET", url: "/api/v1/auth/me", headers: { authorization: `Bearer ${tokens.accessToken}` } })).statusCode, 200)
+    fixture.auth.ldap.lookup = lookup
+    const recovered = await fixture.app.inject({ method: "POST", url: "/api/v1/auth/token/refresh", payload: { refreshToken: tokens.refreshToken } })
+    assert.equal(recovered.statusCode, 200)
+  } finally { await fixture.close() }
+})
+
+test("LDAP 校验期间注销，迟到刷新不能恢复已撤销令牌", async () => {
+  const fixture = await setup()
+  try {
+    const tokens = await deviceTokens(fixture.app)
+    const lookup = fixture.auth.ldap.lookup.bind(fixture.auth.ldap)
+    let release!: () => void
+    let enter!: () => void
+    const entered = new Promise<void>(resolve => { enter = resolve })
+    const pending = new Promise<void>(resolve => { release = resolve })
+    fixture.auth.ldap.lookup = async (...args) => { enter(); await pending; return lookup(...args) }
+    const request = fixture.app.inject({ method: "POST", url: "/api/v1/auth/token/refresh", payload: { refreshToken: tokens.refreshToken } })
+    await entered
+    assert.equal((await fixture.app.inject({ method: "POST", url: "/api/v1/auth/token/revoke", headers: { authorization: `Bearer ${tokens.accessToken}` } })).statusCode, 200)
+    release()
+    assert.equal((await request).statusCode, 401)
+  } finally { await fixture.close() }
+})

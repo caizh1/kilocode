@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../enterprise-login"
 import { focusedChatSurface, clearChatSurface } from "./focused-surface"
 import * as vscode from "vscode"
 import type { ChipMateProvider } from "../../ChipMateProvider"
@@ -73,7 +74,7 @@ export function registerCodeActions(
     vscode.window.onDidChangeActiveTextEditor((editor) => {
       if (editor) clearChatSurface()
     }),
-    vscode.commands.registerCommand("chipmate.v2.explainCode", async () => {
+    registerEnterpriseCommand("chipmate.v2.explainCode", async () => {
       const ctx = getEditorContext()
       if (!ctx) return
       const prompt = createPrompt("EXPLAIN", {
@@ -87,7 +88,7 @@ export function registerCodeActions(
       provider.postMessage({ type: "triggerTask", text: prompt })
     }),
 
-    vscode.commands.registerCommand("chipmate.v2.fixCode", async () => {
+    registerEnterpriseCommand("chipmate.v2.fixCode", async () => {
       const ctx = getEditorContext()
       if (!ctx) return
       const prompt = createPrompt("FIX", {
@@ -102,7 +103,7 @@ export function registerCodeActions(
       provider.postMessage({ type: "triggerTask", text: prompt })
     }),
 
-    vscode.commands.registerCommand("chipmate.v2.improveCode", async () => {
+    registerEnterpriseCommand("chipmate.v2.improveCode", async () => {
       const ctx = getEditorContext()
       if (!ctx) return
       const prompt = createPrompt("IMPROVE", {
@@ -116,7 +117,7 @@ export function registerCodeActions(
       provider.postMessage({ type: "triggerTask", text: prompt })
     }),
 
-    vscode.commands.registerCommand("chipmate.v2.addToContext", async () => {
+    registerEnterpriseCommand("chipmate.v2.addToContext", async () => {
       const ctx = getEditorContext()
       if (!ctx) return
       const prompt = createPrompt("ADD_TO_CONTEXT", {
@@ -130,7 +131,7 @@ export function registerCodeActions(
       view.postMessage({ type: "appendChatBoxMessage", text: prompt })
     }),
 
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.addExplorerPathsToQa",
       async (resource?: vscode.Uri, selected?: vscode.Uri[]) => {
         const paths = await references(resource, selected)
@@ -144,7 +145,7 @@ export function registerCodeActions(
       },
     ),
 
-    vscode.commands.registerCommand("chipmate.v2.focusChatInput", async () => {
+    registerEnterpriseCommand("chipmate.v2.focusChatInput", async () => {
       const view = target()
       if (!(await revealTarget(view))) return
       view.postMessage({ type: "action", action: "focusInput" })
@@ -156,7 +157,7 @@ export function registerCodeActions(
     // focus; invoking straight from the palette sidesteps that path
     // entirely, the same way terminalAddToContext etc. do. Toggles: the
     // webview closes the search bar itself if it's already open.
-    vscode.commands.registerCommand("chipmate.v2.toggleChatSearch", async () => {
+    registerEnterpriseCommand("chipmate.v2.toggleChatSearch", async () => {
       const view = target()
       if (!(await revealTarget(view))) return
       view.postMessage({ type: "action", action: "focusSearch" })

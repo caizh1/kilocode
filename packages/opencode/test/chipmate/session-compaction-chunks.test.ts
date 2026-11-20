@@ -700,6 +700,10 @@ describe("ChipMateCompactionChunks", () => {
     const result = await failure(error, false, false, true)
 
     expect(result.result).toBe("stop")
+    const marker = result.messages.find((message) => message.parts.some((part) => part.type === "compaction"))
+    const status = ChipMateCompactionStatus.value(ChipMateCompactionStatus.find(marker?.parts ?? []))
+    expect(status?.state).toBe("failed")
+    expect(status?.completedAt).toBeNumber()
     expect(result.summary?.info.role).toBe("assistant")
     if (result.summary?.info.role !== "assistant") return
     expect(result.summary.info.finish).toBe("error")
@@ -731,6 +735,10 @@ describe("ChipMateCompactionChunks", () => {
     )
 
     expect(result.result).toBe("stop")
+    const marker = result.messages.find((message) => message.parts.some((part) => part.type === "compaction"))
+    const status = ChipMateCompactionStatus.value(ChipMateCompactionStatus.find(marker?.parts ?? []))
+    expect(status?.state).toBe("failed")
+    expect(status?.completedAt).toBeNumber()
     expect(result.summary?.info.role).toBe("assistant")
     if (result.summary?.info.role !== "assistant") return
     expect(result.summary.info.error?.name).toBe("ContextOverflowError")

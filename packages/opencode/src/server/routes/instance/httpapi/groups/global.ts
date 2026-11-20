@@ -1,3 +1,4 @@
+import { ConflictError } from "../errors" // chipmate_change
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { EventV2 } from "@opencode-ai/core/event"
 import { EventManifest } from "@/event-manifest"
@@ -106,7 +107,7 @@ export const GlobalApi = HttpApi.make("global").add(
       HttpApiEndpoint.patch("configUpdate", GlobalPaths.config, {
         payload: ConfigV1.Info,
         success: described(ConfigV1.Info, "Successfully updated global config"),
-        error: HttpApiError.BadRequest,
+        error: [HttpApiError.BadRequest, ConflictError], // chipmate_change
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "global.config.update",
@@ -116,6 +117,7 @@ export const GlobalApi = HttpApi.make("global").add(
       ),
       HttpApiEndpoint.post("dispose", GlobalPaths.dispose, {
         success: described(Schema.Boolean, "Global disposed"),
+        error: ConflictError, // chipmate_change
       }).annotateMerge(
         OpenApi.annotations({
           identifier: "global.dispose",

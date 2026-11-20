@@ -1,4 +1,4 @@
-import { registerScheduler } from "./services/scheduler"
+import { initializeEnterpriseLogin, registerEnterpriseCommand } from "./services/enterprise-login"
 import { initializeDiagnostics, diagnostic } from "./services/diagnostics/record"
 import { initializeDiagnosticService } from "./services/diagnostics/service"
 import { disposeAppearance } from "./appearance"
@@ -46,8 +46,10 @@ import { registerCoexistence } from "./chipmate/coexistence"
 import { isolate } from "./chipmate/storage"
 import { INTERNAL_OFFLINE_CONTEXT, isInternalOfflineBuild } from "./shared/internal-offline"
 import { migrateLegacyProductState } from "./migration/legacy-product-state"
+import { prepareStorage } from "./chipmate/storage-migration/bootstrap"
+import { registerStorageRetry } from "./chipmate/storage-migration/retry"
+import { registerStorageDiagnostics } from "./chipmate/storage-migration/diagnostics"
 import { migratePackagedModelState } from "./migration/packaged-model-state"
-import { disposeDeepSeekHarnessService, getDeepSeekHarnessService } from "./services/deepseek-harness/service"
 import { registerChatHistoryMigration } from "./commands/chat-history-migration"
 import { SessionSurfaceCoordinator } from "./services/session-surface/coordinator"
 import { SessionForkCoordinator } from "./services/session-fork/coordinator"
@@ -57,9 +59,13 @@ import {
   type MainEditorPanelStateV1,
   type SessionSurfaceKey,
 } from "./shared/session-surface"
+import { registerScheduler } from "./services/scheduler"
+import { registerPrAutopilot } from "./services/pr-autopilot"
 import { registerPatentRadar } from "./patent-radar/register"
+import { registerEnterpriseAccountCommand } from "./chipmate-provider/enterprise-account-title"
 
 let agentManager: AgentManagerProvider | undefined
+let connection: ChipMateConnectionService | undefined
 let shuttingDown = false
 
 const RESTORE_KEY = "chipmate.v2.workbench.restore"
@@ -88,7 +94,7 @@ export async function activate(source: vscode.ExtensionContext) {
 }
 
 async function activateDiagnosticHost(source: vscode.ExtensionContext) {
-  const context = isolate(source)
+  const context = isolate(source, await prepareStorage(source))
   initializeDiagnostics(context)
   context.subscriptions.push({ dispose: disposeAppearance })
   const updateLog = createUpdateLog()
@@ -141,7 +147,10 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
   const telemetry = TelemetryProxy.getInstance()
 
   // Create shared connection service (one server for all webviews)
+  const login = await initializeEnterpriseLogin(context)
   const connectionService = new ChipMateConnectionService(context)
+  connection = connectionService
+  context.subscriptions.push(login.onDidChange(state => { if (!state.authenticated && !state.expired) void connectionService.suspendForLogin().catch(() => console.warn("[ChipMate New] 登录失效后的后台停止未完成；旧转发能力已撤销")) }))
   initializeDiagnosticService(context, connectionService)
   context.subscriptions.push(registerTurnChangesEdits(connectionService))
   const sessionSurfaces = new SessionSurfaceCoordinator(context)
@@ -520,28 +529,29 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
 
   // Register toolbar button command handlers
   context.subscriptions.push(
-    vscode.commands.registerCommand("chipmate.v2.sidebarTitle.plusButtonClicked", () => {
+    registerEnterpriseAccountCommand(() => provider.openEnterpriseAccount()),
+    registerEnterpriseCommand("chipmate.v2.sidebarTitle.plusButtonClicked", () => {
       track("new_task", "chipmate.v2.plusButtonClicked")
     }),
-    vscode.commands.registerCommand("chipmate.v2.sidebarTitle.historyButtonClicked", () => {
+    registerEnterpriseCommand("chipmate.v2.sidebarTitle.historyButtonClicked", () => {
       track("history", "chipmate.v2.historyButtonClicked")
     }),
-    vscode.commands.registerCommand("chipmate.v2.sidebarTitle.agentManagerOpen", () => {
+    registerEnterpriseCommand("chipmate.v2.sidebarTitle.agentManagerOpen", () => {
       track("agent_manager", "chipmate.v2.agentManagerOpen")
     }),
-    vscode.commands.registerCommand("chipmate.v2.sidebarTitle.chipmateClawOpen", () => {
+    registerEnterpriseCommand("chipmate.v2.sidebarTitle.chipmateClawOpen", () => {
       track("chipmateclaw", "chipmate.v2.chipmateClawOpen")
     }),
-    vscode.commands.registerCommand("chipmate.v2.sidebarTitle.marketplaceButtonClicked", () => {
+    registerEnterpriseCommand("chipmate.v2.sidebarTitle.marketplaceButtonClicked", () => {
       track("marketplace", "chipmate.v2.marketplaceButtonClicked")
     }),
-    vscode.commands.registerCommand("chipmate.v2.sidebarTitle.profileButtonClicked", () => {
+    registerEnterpriseCommand("chipmate.v2.sidebarTitle.profileButtonClicked", () => {
       track("profile", "chipmate.v2.profileButtonClicked")
     }),
-    vscode.commands.registerCommand("chipmate.v2.sidebarTitle.settingsButtonClicked", () => {
+    registerEnterpriseCommand("chipmate.v2.sidebarTitle.settingsButtonClicked", () => {
       track("settings", "chipmate.v2.settingsButtonClicked")
     }),
-    vscode.commands.registerCommand("chipmate.v2.appearance.new", async (view?: string) => {
+    registerEnterpriseCommand("chipmate.v2.appearance.new", async (view?: string) => {
       if (view === "chipmate.v2.AgentManagerPanel") {
         await vscode.commands.executeCommand("chipmate.v2.agentManager.newTab")
         return
@@ -553,7 +563,7 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       }
       await openAppearanceSidebar(provider, "plusButtonClicked")
     }),
-    vscode.commands.registerCommand("chipmate.v2.appearance.history", async () => {
+    registerEnterpriseCommand("chipmate.v2.appearance.history", async () => {
       const tab = activeTabProvider()
       if (tab) {
         tab.postMessage({ type: "action", action: "historyButtonClicked" })
@@ -561,55 +571,55 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       }
       await openAppearanceSidebar(provider, "historyButtonClicked")
     }),
-    vscode.commands.registerCommand("chipmate.v2.plusButtonClicked", () => {
+    registerEnterpriseCommand("chipmate.v2.plusButtonClicked", () => {
       const tab = activeTabProvider()
       if (tab) tab.postMessage({ type: "action", action: "plusButtonClicked" })
       else provider.postMessage({ type: "action", action: "plusButtonClicked" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManagerOpen", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManagerOpen", () => {
       agentManagerProvider.openPanel()
     }),
-    vscode.commands.registerCommand("chipmate.v2.designDocOpen", () => {
+    registerEnterpriseCommand("chipmate.v2.designDocOpen", () => {
       designDocProvider.openPanel()
     }),
-    vscode.commands.registerCommand("chipmate.v2.marketplaceButtonClicked", (directory?: string | null) => {
+    registerEnterpriseCommand("chipmate.v2.marketplaceButtonClicked", (directory?: string | null) => {
       marketplacePanelProvider.openPanel(directory)
     }),
-    vscode.commands.registerCommand("chipmate.v2.chipmateClawOpen", () => {
+    registerEnterpriseCommand("chipmate.v2.chipmateClawOpen", () => {
       if (internal) return
       chipmateClawProvider.openPanel()
     }),
-    vscode.commands.registerCommand("chipmate.v2.historyButtonClicked", () => {
+    registerEnterpriseCommand("chipmate.v2.historyButtonClicked", () => {
       const tab = activeTabProvider()
       if (tab) tab.postMessage({ type: "action", action: "historyButtonClicked" })
       else provider.postMessage({ type: "action", action: "historyButtonClicked" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.cycleAgentMode", () => {
+    registerEnterpriseCommand("chipmate.v2.cycleAgentMode", () => {
       const tab = activeTabProvider()
       if (tab) tab.postMessage({ type: "action", action: "cycleAgentMode" })
       else provider.postMessage({ type: "action", action: "cycleAgentMode" })
       agentManagerProvider.postMessage({ type: "action", action: "cycleAgentMode" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.cyclePreviousAgentMode", () => {
+    registerEnterpriseCommand("chipmate.v2.cyclePreviousAgentMode", () => {
       const tab = activeTabProvider()
       if (tab) tab.postMessage({ type: "action", action: "cyclePreviousAgentMode" })
       else provider.postMessage({ type: "action", action: "cyclePreviousAgentMode" })
       agentManagerProvider.postMessage({ type: "action", action: "cyclePreviousAgentMode" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.profileButtonClicked", () => {
+    registerEnterpriseCommand("chipmate.v2.profileButtonClicked", () => {
       if (internal) {
         settingsEditorProvider.openPanel("settings", "providers", settingsReturnTarget())
         return
       }
       settingsEditorProvider.openPanel("profile")
     }),
-    vscode.commands.registerCommand("chipmate.v2.settingsButtonClicked", (tab?: string) => {
+    registerEnterpriseCommand("chipmate.v2.settingsButtonClicked", (tab?: string) => {
       settingsEditorProvider.openPanel("settings", tab, settingsReturnTarget())
     }),
-    vscode.commands.registerCommand("chipmate.v2.openIndexingSettings", () => {
+    registerEnterpriseCommand("chipmate.v2.openIndexingSettings", () => {
       settingsEditorProvider.openPanel("settings", "indexing", settingsReturnTarget())
     }),
-    vscode.commands.registerCommand("chipmate.v2.showMemory", async () => {
+    registerEnterpriseCommand("chipmate.v2.showMemory", async () => {
       if (agentManagerProvider.isActive()) {
         await agentManagerProvider.showMemory()
         return
@@ -619,7 +629,7 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       await target.waitForReady()
       await target.showMemory()
     }),
-    vscode.commands.registerCommand("chipmate.v2.toggleMemory", async () => {
+    registerEnterpriseCommand("chipmate.v2.toggleMemory", async () => {
       if (agentManagerProvider.isActive()) {
         await agentManagerProvider.toggleMemory()
         return
@@ -629,7 +639,7 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       await target.waitForReady()
       await target.toggleMemory()
     }),
-    vscode.commands.registerCommand("chipmate.v2.generateTerminalCommand", async () => {
+    registerEnterpriseCommand("chipmate.v2.generateTerminalCommand", async () => {
       const input = await vscode.window.showInputBox({
         prompt: "Describe the terminal command you want to generate",
         placeHolder: "e.g., find all .ts files modified in the last 24 hours",
@@ -639,10 +649,11 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       await provider.waitForReady()
       provider.postMessage({ type: "triggerTask", text: `Generate a terminal command: ${input}` })
     }),
-    vscode.commands.registerCommand("chipmate.v2.toggleRemote", () => {
+    registerEnterpriseCommand("chipmate.v2.toggleRemote", () => {
       remoteService.toggle().catch((err) => console.error("[ChipMate New] toggleRemote command failed:", err))
     }),
-    vscode.commands.registerCommand("chipmate.v2.openInTab", (arg?: { sessionID?: string; draftID?: string }) => {
+    registerEnterpriseCommand("chipmate.v2.openInTab", (arg?: { sessionID?: string; draftID?: string; directory?: string }) => {
+      if (arg?.sessionID && arg.directory) provider.setSessionDirectory(arg.sessionID, arg.directory)
       const active = activeTabProvider()?.getPinnedSurfaceKey()
       const key = arg?.sessionID
         ? ({ kind: "session", id: arg.sessionID } as const)
@@ -655,78 +666,78 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
               : ({ kind: "draft", id: `main-pending:${randomUUID()}` } as const)))
       return openMainEditor(key)
     }),
-    vscode.commands.registerCommand("chipmate.v2.returnToSidebar", () => {
+    registerEnterpriseCommand("chipmate.v2.returnToSidebar", () => {
       const key = activeTabProvider()?.getPinnedSurfaceKey() ?? sessionSurfaces.keyForSurface("sidebar")
       return key ? returnToSidebar(key) : undefined
     }),
-    vscode.commands.registerCommand(
+    registerEnterpriseCommand(
       "chipmate.v2.showChanges",
       (arg?: { sessionId?: string; turnId?: string; initialSourceId?: string }) => {
         diffViewerProvider.openFromCommand(arg)
       },
     ),
-    vscode.commands.registerCommand("chipmate.v2.openSubAgentViewer", (sessionID: string, title?: string) => {
+    registerEnterpriseCommand("chipmate.v2.openSubAgentViewer", (sessionID: string, title?: string) => {
       subAgentViewerProvider.openPanel(sessionID, title)
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.previousSession", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.previousSession", () => {
       agentManagerProvider.postMessage({ type: "action", action: "sessionPrevious" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.nextSession", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.nextSession", () => {
       agentManagerProvider.postMessage({ type: "action", action: "sessionNext" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.previousTab", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.previousTab", () => {
       agentManagerProvider.postMessage({ type: "action", action: "tabPrevious" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.nextTab", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.nextTab", () => {
       agentManagerProvider.postMessage({ type: "action", action: "tabNext" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.search", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.search", () => {
       agentManagerProvider.postMessage({ type: "action", action: "search" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.showTerminal", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.showTerminal", () => {
       // Route through the webview so it can reach into the active session
       // state and open the VS Code integrated terminal for it.
       agentManagerProvider.postMessage({ type: "action", action: "showTerminal" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.runScript", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.runScript", () => {
       agentManagerProvider.postMessage({ type: "action", action: "runScript" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.toggleDiff", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.toggleDiff", () => {
       agentManagerProvider.postMessage({ type: "action", action: "toggleDiff" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.showShortcuts", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.showShortcuts", () => {
       agentManagerProvider.postMessage({ type: "action", action: "showShortcuts" })
     }),
 
-    vscode.commands.registerCommand("chipmate.v2.agentManager.newTab", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.newTab", () => {
       agentManagerProvider.postMessage({ type: "action", action: "newTab" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.newTerminal", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.newTerminal", () => {
       agentManagerProvider.postMessage({ type: "action", action: "newTerminal" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.closeTab", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.closeTab", () => {
       agentManagerProvider.postMessage({ type: "action", action: "closeTab" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.newWorktree", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.newWorktree", () => {
       agentManagerProvider.postMessage({ type: "action", action: "newWorktree" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.quickWorktree", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.quickWorktree", () => {
       agentManagerProvider.postMessage({ type: "action", action: "quickWorktree" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.openWorktree", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.openWorktree", () => {
       agentManagerProvider.postMessage({ type: "action", action: "openWorktree" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.openPR", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.openPR", () => {
       agentManagerProvider.postMessage({ type: "action", action: "openPR" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.closeWorktree", () => {
+    registerEnterpriseCommand("chipmate.v2.agentManager.closeWorktree", () => {
       agentManagerProvider.postMessage({ type: "action", action: "closeWorktree" })
     }),
-    vscode.commands.registerCommand("chipmate.v2.agentManager.advancedWorktree", () =>
+    registerEnterpriseCommand("chipmate.v2.agentManager.advancedWorktree", () =>
       agentManagerProvider.openAdvancedWorktree(),
     ),
     ...Array.from({ length: 9 }, (_, i) =>
-      vscode.commands.registerCommand(`chipmate.v2.agentManager.jumpTo${i + 1}`, () => {
+      registerEnterpriseCommand(`chipmate.v2.agentManager.jumpTo${i + 1}`, () => {
         agentManagerProvider.postMessage({ type: "action", action: `jumpTo${i + 1}` })
       }),
     ),
@@ -776,11 +787,13 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
 
   registerHeapSnapshot(context, connectionService)
   registerChatHistoryMigration(context, connectionService)
+  registerStorageDiagnostics(context)
   registerPatentRadar(context, connectionService)
-  registerScheduler(context, connectionService)
+  registerScheduler(context, connectionService, login)
+  registerPrAutopilot(context, connectionService, login)
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("chipmate.v2.reload", () => {
+    registerEnterpriseCommand("chipmate.v2.reload", () => {
       provider.reload().catch((e) => console.error("[ChipMate New] reload command failed:", e))
     }),
   )
@@ -800,21 +813,14 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
   )
 
   const updateCheckService = registerUpdateCheck(context, updateLog)
+  await registerStorageRetry(context, async (prepared) => {
+    if (!(await connectionService.pauseForStorageMigration(prepared))) return undefined
+    return {
+      release: async () => { await connectionService.resumeAfterStorageMigration() },
+      confirm: async () => true,
+    }
+  }, () => connectionService.storageProcessIdentity(), () => sessionSurfaces.pauseForStorageMigration())
   void updateCheckService.checkOnStartup()
-
-  const deepSeekHarness = getDeepSeekHarnessService(context)
-  if (deepSeekHarness.runtimeAvailable()) {
-    void deepSeekHarness
-      .prefetchRuntime()
-      .catch((error) =>
-        updateLog.warn(
-          `[DeepSeek Harness] 后台运行时预取失败：${error instanceof Error ? error.message : String(error)}`,
-        ),
-      )
-  }
-  context.subscriptions.push(
-    vscode.commands.registerCommand("chipmate.v2.retryDeepSeekHarnessRuntime", () => deepSeekHarness.retryRuntime()),
-  )
 
   // Dispose services when extension deactivates (kills the server)
   context.subscriptions.push({
@@ -844,9 +850,14 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
 
 export async function deactivate() {
   shuttingDown = true
-  await agentManager?.shutdown()
-  await disposeDeepSeekHarnessService()
-  TelemetryProxy.getInstance().shutdown()
+  try {
+    await agentManager?.shutdown()
+  } finally {
+    // VS Code 只等待 deactivate 的 Promise；订阅中的异步注销可能被宿主退出打断。
+    await connection?.dispose()
+    connection = undefined
+    TelemetryProxy.getInstance().shutdown()
+  }
 }
 
 type MainEditorDependencies = {
@@ -931,8 +942,6 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
   tabProvider.setDiffVirtualProvider(input.diffVirtualProvider)
   const registered = input.sessionSurfaces.registerPanel(input.key, panel, surfaceId, {
     directory: input.saved.directory,
-    mode: input.saved.mode,
-    taskId: input.saved.taskId,
     title: input.saved.title,
   })
   if (!registered) {
@@ -958,15 +967,13 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
   }
   tabProvider.resolveWebviewPanel(panel)
   input.tabPanels.set(panel, tabProvider)
-  panel.onDidDispose(
-    () => {
-      input.sessionSurfaces.releasePanelFor(panel)
-      input.tabPanels.delete(panel)
-      tabProvider.dispose()
-    },
-    null,
-    input.context.subscriptions,
-  )
+  // 订阅由面板自己的 emitter 管理。放入扩展级 subscriptions 会让已关闭
+  // 面板的 disposable 闭包继续持有 provider，直到整个扩展宿主退出。
+  panel.onDidDispose(() => {
+    input.sessionSurfaces.releasePanelFor(panel)
+    input.tabPanels.delete(panel)
+    tabProvider.dispose()
+  })
   let key = input.sessionSurfaces.resolveKey(input.key)
   try {
     const draftRevision = await input.sessionSurfaces.loadDraftRevision(key)
@@ -983,34 +990,12 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
     key = input.sessionSurfaces.resolveKey(key)
     const latestDraftRevision = await input.sessionSurfaces.loadDraftRevision(key)
     await input.sessionSurfaces.waitForSurfaceReady(surfaceId, key, latestDraftRevision)
-    if (input.saved.mode === "deepseek-harness") await input.sessionSurfaces.detachDshOwner(key)
-    const projection =
-      input.saved.mode === "deepseek-harness"
-        ? input.sessionSurfaces.waitForDshProjection(surfaceId, key)
-        : undefined
     const claimed = input.sessionSurfaces.claimMain(key, surfaceId)
-    await Promise.all([
-      projection,
-      input.sessionSurfaces.waitForSurfaceReady(surfaceId, key, latestDraftRevision, claimed.token?.epoch),
-    ])
+    await input.sessionSurfaces.waitForSurfaceReady(surfaceId, key, latestDraftRevision, claimed.token?.epoch)
     panel.reveal(panel.viewColumn, false)
   } catch (error) {
     console.error("[ChipMate New] 会话打开主编辑区失败", error)
-    if (
-      !(await detachDshOwnerSafely(
-        input.sessionSurfaces,
-        key,
-        input.saved.mode === "deepseek-harness" && input.sessionSurfaces.canUseDshTransport(surfaceId),
-        "主编辑区打开失败且官方 DSH 客户端未安全释放",
-      ))
-    )
-      return
-    const projection =
-      input.saved.mode === "deepseek-harness"
-        ? input.sessionSurfaces.waitForDshProjection("sidebar", key)
-        : undefined
     input.sessionSurfaces.claimSidebar(key)
-    await projection?.catch(() => undefined)
     input.sessionSurfaces.releasePanelFor(panel)
     panel.dispose()
     const detail = error instanceof Error ? error.message : String(error)
@@ -1048,15 +1033,8 @@ async function returnChipMateToSidebar(input: {
     input.sessionSurfaces.bindSurface("sidebar", key)
     const draftRevision = await input.sessionSurfaces.loadDraftRevision(key)
     await input.sessionSurfaces.waitForSurfaceReady("sidebar", key, draftRevision)
-    const state = input.sessionSurfaces.stateForSurface(input.tabPanels.get(panel)?.getSurfaceId() ?? "")
-    if (state?.mode === "deepseek-harness") await input.sessionSurfaces.detachDshOwner(key)
-    const projection =
-      state?.mode === "deepseek-harness" ? input.sessionSurfaces.waitForDshProjection("sidebar", key) : undefined
     const claimed = input.sessionSurfaces.claimSidebar(key)
-    await Promise.all([
-      projection,
-      input.sessionSurfaces.waitForSurfaceReady("sidebar", key, draftRevision, claimed.token?.epoch),
-    ])
+    await input.sessionSurfaces.waitForSurfaceReady("sidebar", key, draftRevision, claimed.token?.epoch)
     input.sessionSurfaces.releasePanelFor(panel)
     panel.dispose()
   } catch (error) {
@@ -1078,20 +1056,7 @@ async function restoreMainEditorAfterReturnFailure(
   void vscode.window.showErrorMessage(`收回侧栏失败，主编辑区仍保持打开：${detail}`)
   const surfaceId = input.tabPanels.get(panel)?.getSurfaceId()
   if (!surfaceId) return
-  const state = input.sessionSurfaces.stateForSurface("sidebar")
-  if (
-    !(await detachDshOwnerSafely(
-      input.sessionSurfaces,
-      input.key,
-      state?.mode === "deepseek-harness" && !input.sessionSurfaces.canUseDshTransport(surfaceId),
-      "收回失败且官方 DSH 客户端未安全释放",
-    ))
-  )
-    return
-  const projection =
-    state?.mode === "deepseek-harness" ? input.sessionSurfaces.waitForDshProjection(surfaceId, input.key) : undefined
   input.sessionSurfaces.claimMain(input.key, surfaceId)
-  await projection?.catch(() => undefined)
 }
 
 async function flushSessionSurfaceOwner(
@@ -1101,23 +1066,6 @@ async function flushSessionSurfaceOwner(
 ): Promise<boolean> {
   try {
     await sessionSurfaces.flushOwner(key)
-    return true
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error)
-    void vscode.window.showErrorMessage(`${errorPrefix}：${detail}`)
-    return false
-  }
-}
-
-async function detachDshOwnerSafely(
-  sessionSurfaces: SessionSurfaceCoordinator,
-  key: SessionSurfaceKey,
-  enabled: boolean,
-  errorPrefix: string,
-): Promise<boolean> {
-  if (!enabled) return true
-  try {
-    await sessionSurfaces.detachDshOwner(key)
     return true
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error)
@@ -1138,8 +1086,6 @@ function resolveMainEditorPanelState(value: unknown): MainEditorPanelStateV1 {
         sessionSurfaceVersion: 1,
         key: state.key,
         directory: typeof state.directory === "string" ? state.directory : undefined,
-        mode: state.mode === "deepseek-harness" ? "deepseek-harness" : "qa",
-        taskId: typeof state.taskId === "string" ? state.taskId : undefined,
         title: typeof state.title === "string" ? state.title : undefined,
         draftRevision: typeof state.draftRevision === "number" ? state.draftRevision : 0,
       }
@@ -1148,7 +1094,6 @@ function resolveMainEditorPanelState(value: unknown): MainEditorPanelStateV1 {
       return {
         sessionSurfaceVersion: 1,
         key: { kind: "session", id: state.sidebarActiveSessionTabID },
-        mode: "qa",
         draftRevision: 0,
       }
     }
@@ -1156,7 +1101,6 @@ function resolveMainEditorPanelState(value: unknown): MainEditorPanelStateV1 {
   return {
     sessionSurfaceVersion: 1,
     key: { kind: "draft", id: `main-pending:${randomUUID()}` },
-    mode: "qa",
     draftRevision: 0,
   }
 }

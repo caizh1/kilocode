@@ -1,10 +1,20 @@
 import { expect, test, type Page } from "@playwright/test"
 
 const STORY = "chat--qa-navigation-long-420"
-const HEADER_STORY = "chat--task-header-with-todos"
+const HEADER_STORY = "chat-header-redesign--default"
 const READONLY_HEADER_STORY = "chat--task-header-readonly-search"
 
 async function load(page: Page, width = 420, theme = "dark-modern") {
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "acquireVsCodeApi", {
+      value: () => ({
+        postMessage: (message: unknown) =>
+          window.dispatchEvent(new CustomEvent("qaNavigationHostRequest", { detail: message })),
+        getState: () => undefined,
+        setState: () => undefined,
+      }),
+    })
+  })
   await page.setViewportSize({ width, height: 720 })
   const scheme = theme === "light-modern" || theme === "hc-light" ? "light" : "dark"
   await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" })
@@ -18,6 +28,14 @@ async function openInputs(page: Page) {
   await expect(page.getByRole("tab", { name: "我的输入" })).toHaveAttribute("aria-selected", "true")
 }
 
+async function loadEarlierInputs(page: Page) {
+  const button = page.getByRole("button", { name: "载入更早输入", exact: true })
+  for (let i = 0; i < 10 && (await button.count()); i++) {
+    await button.click()
+    await expect(page.getByText("正在载入更早输入…")).toHaveCount(0)
+  }
+}
+
 async function loadCompactHeader(page: Page, width: number, theme = "dark-modern") {
   await page.setViewportSize({ width, height: 720 })
   const scheme = theme === "light-modern" || theme === "hc-light" ? "light" : "dark"
@@ -27,7 +45,7 @@ async function loadCompactHeader(page: Page, width: number, theme = "dark-modern
   await page.waitForSelector('[data-component="task-header"][data-qa-navigation-compact]')
 
   const expand = page.locator('[data-slot="task-header-expand"]')
-  if ((await expand.getAttribute("aria-expanded")) === "true") await expand.click()
+  if ((await expand.count()) && (await expand.getAttribute("aria-expanded")) === "true") await expand.click()
   await expect(page.locator('[data-component="task-header-graph"]')).toHaveCount(0)
 }
 
@@ -45,7 +63,7 @@ async function conversationLayout(page: Page) {
 }
 
 test("对话导航以不挤占会话面积的锚定浮层展开", async ({ page }) => {
-  for (const width of [380, 420]) {
+  for (const width of [480, 640]) {
     await load(page, width)
     const before = await conversationLayout(page)
     await openInputs(page)
@@ -62,6 +80,7 @@ test("对话导航以不挤占会话面积的锚定浮层展开", async ({ page 
         width: panelBox.width,
         height: panelBox.height,
         triggerBottom: triggerBox.bottom,
+        statusBottom: document.querySelector('[data-component="task-header"]')!.getBoundingClientRect().bottom,
         triggerRight: triggerBox.right,
         viewportWidth: document.documentElement.clientWidth,
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -71,10 +90,10 @@ test("对话导航以不挤占会话面积的锚定浮层展开", async ({ page 
     const after = await conversationLayout(page)
 
     expect(geometry.width, `${width}px 浮层超过 360px`).toBeLessThanOrEqual(360)
-    expect(geometry.height, `${width}px 浮层超过 220px`).toBeLessThanOrEqual(220)
+    expect(geometry.height, `${width}px 浮层超过 320px`).toBeLessThanOrEqual(320)
     expect(geometry.left).toBeGreaterThanOrEqual(7)
     expect(geometry.right).toBeLessThanOrEqual(geometry.viewportWidth - 7)
-    expect(geometry.top).toBeGreaterThanOrEqual(geometry.triggerBottom)
+    expect(geometry.top).toBeGreaterThanOrEqual(geometry.statusBottom)
     const rightAligned = Math.abs(geometry.right - geometry.triggerRight) <= 8
     const clampedToViewport = Math.abs(geometry.right - (geometry.viewportWidth - 12)) <= 4
     expect(
@@ -90,19 +109,17 @@ test("对话导航以不挤占会话面积的锚定浮层展开", async ({ page 
   }
 })
 
-test("普通 QA 常驻导航保持紧凑双行并保留全部入口", async ({ page }) => {
+test("普通 QA 常驻导航保持紧凑单行并保留全部入口", async ({ page }) => {
   for (const [width, theme] of [
-    [380, "dark-modern"],
-    [420, "dark-modern"],
-    [420, "light-modern"],
-    [420, "hc-black"],
+    [480, "dark-modern"],
+    [640, "dark-modern"],
+    [640, "light-modern"],
+    [640, "hc-black"],
   ] as const) {
     await loadCompactHeader(page, width, theme)
 
     const layout = await page.locator('[data-component="task-header"]').evaluate((header) => {
-      const todos = document.querySelector<HTMLElement>(
-        '[data-component="task-header-todos"][data-qa-navigation-compact]',
-      )!
+      const todos = document.querySelector<HTMLElement>('[data-component="task-header"]')!
       const title = header.querySelector<HTMLElement>('[data-slot="task-header-title-label"]')!
       const navigation = header.querySelector<HTMLElement>('[data-slot="conversation-navigator-trigger"]')!
       const top = header.getBoundingClientRect()
@@ -113,22 +130,22 @@ test("普通 QA 常驻导航保持紧凑双行并保留全部入口", async ({ p
         totalHeight: bottom.bottom - top.top,
         separated: top.bottom <= bottom.top,
         titleSingleLine: titleStyle.whiteSpace === "nowrap",
-        titleClipped: title.scrollWidth > title.clientWidth,
+        titleFits: title.getBoundingClientRect().right <= navigation.getBoundingClientRect().left,
         navigationHeight: navigation.getBoundingClientRect().height,
         overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       }
     })
 
-    expect(layout.headerHeight, `${width}px / ${theme} 标题行过高`).toBeLessThanOrEqual(32)
-    expect(layout.totalHeight, `${width}px / ${theme} 常驻区超过 58px`).toBeLessThanOrEqual(58)
-    expect(layout.separated).toBe(true)
+    expect(layout.headerHeight, `${width}px / ${theme} 标题行过高`).toBeLessThanOrEqual(44)
+    expect(layout.totalHeight, `${width}px / ${theme} 常驻区超过 84px`).toBeLessThanOrEqual(42)
+    expect(layout.separated).toBe(false)
     expect(layout.titleSingleLine).toBe(true)
-    expect(layout.titleClipped).toBe(true)
+    expect(layout.titleFits).toBe(true)
     expect(layout.navigationHeight).toBeGreaterThanOrEqual(24)
     expect(layout.overflow, `${width}px / ${theme} 出现横向溢出`).toBeLessThanOrEqual(0)
   }
 
-  await loadCompactHeader(page, 420)
+  await loadCompactHeader(page, 640)
   const navigation = page.locator('[data-slot="conversation-navigator-trigger"]')
   await navigation.focus()
   await expect(navigation).toBeFocused()
@@ -151,7 +168,7 @@ test("紧凑导航在极窄及 150% 缩放等效宽度下安全换行且不溢�
     await loadCompactHeader(page, width)
     const bounds = await page.evaluate(() => {
       const header = document.querySelector<HTMLElement>('[data-component="task-header"]')!
-      const todos = document.querySelector<HTMLElement>('[data-component="task-header-todos"]')!
+      const todos = document.querySelector<HTMLElement>('[data-component="task-header"]')!
       const navigation = document.querySelector<HTMLElement>('[data-slot="conversation-navigator-trigger"]')!
       return {
         headerLeft: header.getBoundingClientRect().left,
@@ -201,10 +218,10 @@ test("导航浮层按触发器、外部点击、收起按钮和 Escape 恢复正
   await expect(prompt).toBeFocused()
 
   await openInputs(page)
-  const timeline = page.getByRole("button", { name: "Toggle timeline" })
+  const timeline = page.locator('[data-slot="task-header-more"]')
   await timeline.click()
   await expect(page.locator('[data-component="conversation-navigator"]')).toHaveCount(0)
-  await expect(timeline).toBeFocused()
+  await expect(page.locator('[data-slot="task-header-menu"] button').first()).toBeFocused()
 
   await openInputs(page)
   const filter = page.getByRole("textbox", { name: "筛选我的输入…" })
@@ -217,6 +234,7 @@ test("导航浮层按触发器、外部点击、收起按钮和 Escape 恢复正
 test("重新打开导航保留真实选中项、恢复远距离位置并在切换会话后重置", async ({ page }) => {
   await load(page)
   await openInputs(page)
+  await loadEarlierInputs(page)
   await expect(page.getByText("160 条输入")).toBeVisible({ timeout: 5_000 })
   await expect(page.getByText("正在载入更早输入…")).toHaveCount(0)
 
@@ -251,11 +269,13 @@ test("重新打开导航保留真实选中项、恢复远距离位置并在切�
   await expect(reset).toContainText("所有用户输入都要收录")
 })
 
-test("我的输入自动加载完整历史、中文筛选并完成 20/20 稳定 ID 居中跳转", async ({ page }) => {
+test("我的输入按需加载历史、中文筛选并完成 20/20 稳定 ID 居中跳转", async ({ page }) => {
   await load(page)
   await openInputs(page)
 
-  await expect(page.getByText("正在载入更早输入…")).toBeVisible()
+  await expect(page.getByText("正在载入更早输入…")).toHaveCount(0)
+  await expect(page.getByRole("button", { name: "载入更早输入", exact: true })).toBeVisible()
+  await loadEarlierInputs(page)
   await expect(page.getByText("160 条输入")).toBeVisible({ timeout: 5_000 })
   await expect(page.getByText("正在载入更早输入…")).toHaveCount(0)
 
@@ -270,7 +290,7 @@ test("我的输入自动加载完整历史、中文筛选并完成 20/20 稳定 
     await entry.click()
 
     await expect(page.locator('[data-component="conversation-navigator"]')).toHaveCount(0)
-    const target = page.locator(`[data-message="navigation-user-${number}"]`)
+    const target = page.locator(`[data-row="user"][data-message="navigation-user-${number}"]`)
     await expect(target).toHaveAttribute("data-navigation-active", "")
     await expect(target).toBeFocused()
     await expect
@@ -328,12 +348,12 @@ test("双页签、全文搜索回归、Command 入口和 Escape 焦点恢复", a
 
 test("420/200、浅色、高对比和减少动效均无横向溢出", async ({ page }) => {
   for (const [width, theme] of [
-    [420, "dark-modern"],
+    [640, "dark-modern"],
     [200, "dark-modern"],
     [280, "dark-modern"],
     [300, "dark-modern"],
-    [420, "light-modern"],
-    [420, "hc-black"],
+    [640, "light-modern"],
+    [640, "hc-black"],
   ] as const) {
     await load(page, width, theme)
     await openInputs(page)
@@ -352,7 +372,7 @@ test("420/200、浅色、高对比和减少动效均无横向溢出", async ({ p
     expect(layout.right, `${width}px / ${theme} 浮层越过右侧安全边距：${JSON.stringify(layout)}`).toBeLessThanOrEqual(
       layout.viewport - 7,
     )
-    expect(layout.height, `${width}px / ${theme} 浮层超过 220px`).toBeLessThanOrEqual(220)
+    expect(layout.height, `${width}px / ${theme} 浮层超过 320px`).toBeLessThanOrEqual(320)
     expect(layout.overflow, `${width}px / ${theme} 出现横向溢出`).toBeLessThanOrEqual(0)
     const motion = await page
       .locator(".vscode-session-turn[data-navigation-active] .vscode-session-turn-user")

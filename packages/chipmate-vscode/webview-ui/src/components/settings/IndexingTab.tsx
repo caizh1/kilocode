@@ -1,6 +1,8 @@
 import { Component, For, Show, createMemo, createSignal, onCleanup } from "solid-js"
 import { Button } from "@chipmate/chipmate-ui/button"
 import { Card } from "@chipmate/chipmate-ui/card"
+import { useDialog } from "@chipmate/chipmate-ui/context/dialog"
+import IndexStorageDialog from "./IndexStorageDialog"
 import { DEFAULT_VECTOR_STORE, isFileExtension, parseFileExtensions } from "@chipmate/chipmate-indexing/config"
 import { formatChipMateEmbeddingModelLabel, getChipMateEmbeddingModel } from "@chipmate/chipmate-indexing/embedding-models"
 import { Select } from "@chipmate/chipmate-ui/select"
@@ -223,6 +225,7 @@ function providerFields(
 }
 
 const IndexingTab: Component = () => {
+  const dialog = useDialog()
   const { globalConfig, projectConfig, settings, updateGlobalConfig, updateProjectConfig, updateSetting } = useConfig()
   const indexing = useIndexing()
   const embeds = useChipMateEmbeddingModels()
@@ -513,6 +516,11 @@ const IndexingTab: Component = () => {
   const content = (_scope: IndexingScope) => (
     <div style={{ display: "flex", "flex-direction": "column", gap: "16px" }}>
       <Card>
+        <SettingsRow title={language.t("settings.indexStorage.title")}>
+          <Button size="small" variant="secondary" onClick={() => dialog.show(() => <IndexStorageDialog />)}>
+            {language.t("settings.indexStorage.open")}
+          </Button>
+        </SettingsRow>
         <SettingsRow
           title={language.t("settings.indexing.status.title")}
           description={localizeIndexingText(indexing.status().message, language.t)}

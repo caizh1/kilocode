@@ -1,3 +1,4 @@
+import { inMaintenanceDirectory } from "@/chipmate/pr-autopilot/workspace-path" // chipmate_change
 import { orderPermissions } from "@/chipmate/config/permission-order" // chipmate_change - preserve explicit permission priority
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
@@ -352,7 +353,7 @@ const layer = Layer.effect(
           getInsertionIndex: () => 0,
         })
         const updated = applyEdits(original, edits)
-        if (updated !== original) {
+        if (updated !== original && !inMaintenanceDirectory(options.path)) {
           yield* fs.writeFileString(options.path, updated).pipe(Effect.catch(() => Effect.void))
         }
         // chipmate_change end
@@ -492,7 +493,8 @@ const layer = Layer.effect(
       function* (ctx: InstanceContext) {
         // chipmate_change start - warning accumulator and legacy ChipMate config
         const warnings: Warning[] = []
-        yield* Effect.promise(() => LegacyProductStateMigration.project(ctx.directory, ctx.worktree))
+        const maintenance = inMaintenanceDirectory(ctx.directory)
+        if (!maintenance) yield* Effect.promise(() => LegacyProductStateMigration.project(ctx.directory, ctx.worktree))
         // Untrusted project config may only read files inside this root (worktree, or directory for non-git projects).
         const projectRoot = ctx.worktree === "/" ? ctx.directory : ctx.worktree
         const auth = yield* authSvc.all().pipe(Effect.orDie)
@@ -516,12 +518,16 @@ const layer = Layer.effect(
           result = mergeConfigConcatArrays(result, defaults.provider ? { provider: defaults.provider } : {})
         }
         // chipmate_change end
-        const legacy = yield* Effect.promise(() =>
-          ChipMateConfig.loadLegacyConfigs({
-            projectDir: ctx.directory,
-            merge: mergeConfigConcatArrays,
-          }),
-        )
+        // chipmate_change start - project configuration is data for a maintenance run
+        const legacy = maintenance
+          ? { config: {} as Info, warnings: [] }
+          : yield* Effect.promise(() =>
+              ChipMateConfig.loadLegacyConfigs({
+                projectDir: ctx.directory,
+                merge: mergeConfigConcatArrays,
+              }),
+            )
+        // chipmate_change end
         result = mergeConfigConcatArrays(result, legacy.config)
         // Legacy rules are discovered from fixed global/project directories, so their paths safely identify the
         // source boundary even though the migrator returns them as one merged instruction list.
@@ -711,8 +717,8 @@ const layer = Layer.effect(
           yield* Effect.logDebug("loaded custom config", { path: Flag.CHIPMATE_CONFIG })
         }
 
-        if (!Flag.CHIPMATE_DISABLE_PROJECT_CONFIG) {
-          // chipmate_change start - also discover chipmate.json project files
+        // chipmate_change start - discover project config outside maintenance worktrees
+        if (!Flag.CHIPMATE_DISABLE_PROJECT_CONFIG && !maintenance) {
           for (const name of ["chipmate", "opencode"] as const) {
             for (const file of yield* ConfigPaths.files(name, ctx.directory, ctx.worktree).pipe(Effect.orDie)) {
               yield* merge(
@@ -728,18 +734,22 @@ const layer = Layer.effect(
               )
             }
           }
-          // chipmate_change end
         }
+        // chipmate_change end
 
         result.agent = result.agent || {}
         result.mode = result.mode || {}
         result.plugin = result.plugin || []
 
         // chipmate_change start - include config directories from the primary checkout
-        const directories = yield* ConfigPaths.directories(ctx.directory, ctx.worktree)
-        const primary = Flag.CHIPMATE_DISABLE_PROJECT_CONFIG
-          ? []
-          : yield* primaryPaths(ctx.directory, ctx.worktree, [...ProductProfile.dirs])
+        const sources = yield* ConfigPaths.directories(ctx.directory, ctx.worktree)
+        const directories = maintenance
+          ? sources.filter((dir) => dir === Flag.CHIPMATE_CONFIG_DIR || !containsPath(dir, ctx))
+          : sources
+        const primary =
+          Flag.CHIPMATE_DISABLE_PROJECT_CONFIG || maintenance
+            ? []
+            : yield* primaryPaths(ctx.directory, ctx.worktree, [...ProductProfile.dirs])
         for (const dir of unique([...directories, ...primary])) {
           if (existsSync(dir)) yield* Effect.promise(() => LegacyProductStateMigration.configDirectory(dir))
         }

@@ -172,6 +172,7 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
               headers: {
                 "Content-Type": "application/json",
                 Authorization: `Bearer ${token}`,
+                ...(process.env.CHIPMATE_PLATFORM === "vscode" ? { "x-chipmate-feature": "autocomplete", "x-chipmate-operation": crypto.randomUUID() } : {}),
                 ...(target.provider === "chipmate"
                   ? buildChipMateHeaders(undefined, { chipmateOrganizationId: info?.organizationId })
                   : {}),
@@ -284,6 +285,10 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
         return reject("auth-missing", 401, source)
       }
       if (!authorized && item?.type === "api") headers.Authorization = `Bearer ${item.key}`
+      if (process.env.CHIPMATE_PLATFORM === "vscode") {
+        headers["x-chipmate-feature"] = "autocomplete/qwen"
+        headers["x-chipmate-operation"] = crypto.randomUUID()
+      }
 
       const request = yield* HttpServerRequest.HttpServerRequest
       const signal =
@@ -399,6 +404,7 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${token}`,
+                ...(process.env.CHIPMATE_PLATFORM === "vscode" ? { "x-chipmate-feature": "autocomplete", "x-chipmate-operation": crypto.randomUUID() } : {}),
               ...(target.provider === "chipmate"
                 ? buildChipMateHeaders(undefined, { chipmateOrganizationId: proxy?.organizationId })
                 : {}),
@@ -536,6 +542,7 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
 
       const headers: Record<string, string> = {
         Authorization: `Bearer ${token}`,
+                ...(process.env.CHIPMATE_PLATFORM === "vscode" ? { "x-chipmate-feature": "autocomplete", "x-chipmate-operation": crypto.randomUUID() } : {}),
         "Content-Type": "application/json",
       }
       const org = getOrganizationId(info)

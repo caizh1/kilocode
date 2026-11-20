@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../enterprise-login"
 import * as vscode from "vscode"
 import type { ChipMateConnectionService } from "../cli-backend"
 import { AutocompleteServiceManager } from "./AutocompleteServiceManager"
@@ -384,32 +385,32 @@ export const registerAutocompleteProvider = (
   context.subscriptions.push(watcher, coordinator, { dispose: state }, ...(coexistence ? [coexistence] : []))
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("chipmate.v2.autocomplete.reload", () => {
+    registerEnterpriseCommand("chipmate.v2.autocomplete.reload", () => {
       if (gate && !gate.autocomplete()) return
       void vscode.commands.executeCommand("editor.action.inlineSuggest.trigger")
     }),
-    vscode.commands.registerCommand("chipmate.v2.autocomplete.codeActionQuickFix", () => {
+    registerEnterpriseCommand("chipmate.v2.autocomplete.codeActionQuickFix", () => {
       return
     }),
-    vscode.commands.registerCommand("chipmate.v2.autocomplete.cancelSuggestions", () => {
+    registerEnterpriseCommand("chipmate.v2.autocomplete.cancelSuggestions", () => {
       if (gate && !gate.autocomplete()) return
       void vscode.commands.executeCommand("editor.action.inlineSuggest.hide")
       void vscode.commands.executeCommand("setContext", "chipmate.v2.autocomplete.hasSuggestions", false)
     }),
-    vscode.commands.registerCommand("chipmate.v2.autocomplete.generateSuggestions", () => {
+    registerEnterpriseCommand("chipmate.v2.autocomplete.generateSuggestions", () => {
       if (gate && !gate.autocomplete()) return
       void vscode.commands.executeCommand("editor.action.inlineSuggest.trigger")
     }),
-    vscode.commands.registerCommand("chipmate.v2.autocomplete.showIncompatibilityExtensionPopup", () => {
+    registerEnterpriseCommand("chipmate.v2.autocomplete.showIncompatibilityExtensionPopup", () => {
       return
     }),
-    vscode.commands.registerCommand("chipmate.v2.autocomplete.disable", () => {
+    registerEnterpriseCommand("chipmate.v2.autocomplete.disable", () => {
       return
     }),
-    vscode.commands.registerCommand("chipmate.v2.autocomplete.nextEdit.acceptOrJump", () => {
+    registerEnterpriseCommand("chipmate.v2.autocomplete.nextEdit.acceptOrJump", () => {
       return
     }),
-    vscode.commands.registerCommand("chipmate.v2.autocomplete.nextEdit.dismiss", () => {
+    registerEnterpriseCommand("chipmate.v2.autocomplete.nextEdit.dismiss", () => {
       return
     }),
   )

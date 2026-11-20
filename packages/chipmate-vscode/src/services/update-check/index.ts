@@ -4,6 +4,7 @@ import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import { createHash, randomUUID } from "node:crypto"
 import { createReadStream } from "node:fs"
+import { Flock } from "@opencode-ai/core/util/flock"
 import { chipmateServerEndpoints } from "../chipmate-server"
 import {
   CHIPMATE_UPDATE_TARGETS,
@@ -15,8 +16,10 @@ import { installDetail, installInCurrentProfile } from "./install"
 import { compareVersions, parseVersion } from "./version"
 export { compareVersions } from "./version"
 import { readVsixManifest } from "./vsix"
+import { packageName, pruneUpdateCache, type UpdateIdentity } from "./cache"
 import {
   markPendingUpdateReloadRequested,
+  pendingActivation,
   writePendingUpdateActivation,
   type PendingUpdateActivation,
 } from "./activation"
@@ -78,12 +81,6 @@ type Config = {
   timeoutMs: number
   downloadTimeoutMs: number
   maxDownloadBytes: number
-}
-
-type Identity = {
-  publisher: string
-  name: string
-  version: string
 }
 
 export type UpdateLog = Pick<Console, "log" | "warn" | "error"> & {
@@ -167,6 +164,12 @@ export class UpdateCheckService implements vscode.Disposable {
   }
 
   async checkOnStartup(): Promise<void> {
+    try {
+      await this.withCacheLock(() => this.pruneCache())
+    } catch (error) {
+      this.cacheWarning(error)
+    }
+    if (this.disposed) return
     const cfg = this.config()
     if (!cfg.enabled || !cfg.checkOnStartup) {
       this.schedule(cfg)
@@ -338,7 +341,7 @@ export class UpdateCheckService implements vscode.Disposable {
 
   private async offer(cfg: Config, result: Extract<Probe, { status: "available" }>): Promise<void> {
     if (cfg.autoDownload) {
-      await this.prepare(cfg, result.item, result.url)
+      await this.withCacheLock(() => this.prepare(cfg, result.item, result.url), true)
       this.info(`版本 ${result.item.version} 已下载并校验，等待用户确认安装并重载窗口。`)
     }
     const install = await this.promptInstallAndReload(
@@ -407,6 +410,7 @@ export class UpdateCheckService implements vscode.Disposable {
     try {
       const file = await task
       this.transactions.set(key, { state: "prepared", file })
+      await this.pruneCache(item.version).catch((error) => this.cacheWarning(error))
       return file
     } catch (err) {
       this.transactions.delete(key)
@@ -448,7 +452,7 @@ export class UpdateCheckService implements vscode.Disposable {
       return current
     }
     this.ensureActive()
-    const task = this.apply(cfg, item, url).then(async () => {
+    const task = this.withCacheLock(() => this.apply(cfg, item, url), true).then(async () => {
       this.ensureActive()
       this.info(`版本 ${item.version} 已安装，立即请求完整窗口重载。`)
       await this.requestReload(item.version)
@@ -639,10 +643,47 @@ export class UpdateCheckService implements vscode.Disposable {
     )
   }
 
+  private get cacheDirectory(): string {
+    return path.join(this.context.globalStorageUri.fsPath, "update-check")
+  }
+
   private packagePath(item: Package): string {
-    const dir = path.join(this.context.globalStorageUri.fsPath, "update-check")
-    const name = `${safe(item.publisher)}.${safe(item.name)}-${safe(item.version)}.vsix`
-    return path.join(dir, name)
+    return path.join(this.cacheDirectory, packageName(item))
+  }
+
+  private async pruneCache(version?: string): Promise<void> {
+    const candidate = version ? { version, pending: pendingActivation(this.context)?.expectedVersion } : undefined
+    const result = await pruneUpdateCache(
+      this.cacheDirectory, this.identity(), this.deps.now(), (msg) => this.warn(msg), candidate,
+    )
+    if (result?.files) this.info(`已回收 ${result.files} 个更新缓存文件，共 ${result.bytes} 字节。`)
+  }
+
+  private cacheWarning(error: unknown): void {
+    if (!this.disposed && (error as NodeJS.ErrnoException)?.code !== "ENOENT")
+      this.warn(`无法清理更新缓存，将于后续启动重试：${message(error)}`)
+  }
+
+  private async withCacheLock<T>(action: () => Promise<T>, download = false): Promise<T> {
+    this.ensureActive()
+    const controller = this.controller()
+    if (download) this.downloads.add(controller)
+    try {
+      return await Flock.withLock(
+        "chipmate-update-cache",
+        () => {
+          this.downloads.delete(controller)
+          return action()
+        },
+        { dir: path.join(this.context.globalStorageUri.fsPath, "state", "locks"), signal: controller.signal },
+      )
+    } catch (error) {
+      if (download && controller.signal.aborted && !this.disposed) throw new UpdateError("download", "更新下载已取消。")
+      throw error
+    } finally {
+      this.downloads.delete(controller)
+      this.controllers.delete(controller)
+    }
   }
 
   private controller(): AbortController {
@@ -790,7 +831,7 @@ export class UpdateCheckService implements vscode.Disposable {
     }
   }
 
-  private identity(): Identity {
+  private identity(): UpdateIdentity {
     const raw = this.context.extension.packageJSON as Record<string, unknown>
     return {
       publisher: String(raw.publisher ?? ""),
@@ -1047,10 +1088,6 @@ function hashFile(file: string): Promise<string> {
 
 function intervalMs(cfg: Config): number {
   return cfg.intervalHours * 60 * 60 * 1000
-}
-
-function safe(value: string): string {
-  return value.replace(/[^A-Za-z0-9._-]/g, "_")
 }
 
 function positive(value: unknown, fallback: number): number {

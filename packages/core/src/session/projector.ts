@@ -339,7 +339,7 @@ const layer = Layer.effectDiscard(
         yield* db
           .insert(PartTable)
           .values({ id, message_id: messageID, session_id: sessionID, time_created: event.data.time, data })
-          .onConflictDoUpdate({ target: PartTable.id, set: { data } })
+          .onConflictDoUpdate({ target: PartTable.id, set: { data, time_updated: sql`max(${PartTable.time_updated} + 1, ${event.data.time})` } }) // chipmate_change - invalidate historical body continuations after edits
           .run()
           .pipe(Effect.orDie)
         const previous = row && usage(row.data)

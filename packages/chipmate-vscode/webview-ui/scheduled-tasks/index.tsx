@@ -1,5 +1,6 @@
 import "../appearance"
 import "@chipmate/chipmate-ui/styles"
+import "../src/styles/titanium-studio.css"
 import "./scheduled-tasks.css"
 import { render } from "solid-js/web"
 import { SchedulerApp } from "./SchedulerApp"

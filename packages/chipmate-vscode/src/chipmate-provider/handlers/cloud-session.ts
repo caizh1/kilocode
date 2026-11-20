@@ -13,7 +13,8 @@ import {
   mapCloudSessionMessageToWebviewMessage,
 } from "../../chipmate-provider-utils"
 import type { MessageFile } from "../message-files"
-import { reviewMetadata, type ReviewMessageData } from "../../shared/review-comments"
+import type { ReviewMessageData } from "../../shared/review-comments"
+import { messageContextMetadata, type TextSelection } from "../../shared/text-selections"
 import { modelSelection } from "../../shared/provider-model"
 import { completesWithoutStatus } from "../command-completion"
 
@@ -133,6 +134,7 @@ export async function handleImportAndSend(
   command?: string,
   commandArgs?: string,
   sessionSurfaceDraftRevision?: number,
+  selections?: TextSelection[],
 ): Promise<void> {
   const failedText = command ? `/${command} ${commandArgs ?? ""}`.trim() : text
   const fail = (error: string, sessionID = `cloud:${cloudSessionId}`) => {
@@ -144,6 +146,7 @@ export async function handleImportAndSend(
       messageID,
       files,
       review: command ? undefined : review,
+      selections: command ? undefined : selections,
     })
   }
   const model = modelSelection(providerID, modelID)
@@ -250,7 +253,11 @@ export async function handleImportAndSend(
           parts.push({ type: "file", mime: f.mime, url: f.url, filename: f.filename, source: f.source })
         }
       }
-      parts.push({ type: "text", text, metadata: review ? reviewMetadata(review) : undefined })
+      parts.push({
+        type: "text",
+        text,
+        metadata: { ...messageContextMetadata(review, selections), chipmateRetryModelRateLimit: true },
+      })
 
       const editorContext = await ctx.gatherEditorContext()
       await client.session.promptAsync(

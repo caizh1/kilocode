@@ -358,8 +358,8 @@ describe("PromptInput send origin contract", () => {
     expect(source.indexOf("beginPendingSend(pendingId)")).toBeLessThan(
       source.indexOf("await terminal.resolveAttachment"),
     )
-    expect(source).toMatch(/await terminal\.resolveAttachment\(message, id\)/)
-    expect(source).toMatch(/await git\.resolveAttachment\(message, id, context\)/)
+    expect(source).toMatch(/await terminal\.resolveAttachment\(draft, id\)/)
+    expect(source).toMatch(/await git\.resolveAttachment\(draft, id, context\)/)
   })
 
   it("passes the captured origin to message and command sends", () => {
@@ -391,14 +391,14 @@ describe("SessionSurface 发送事务契约", () => {
     const start = prompt.indexOf("const handleSend = async () =>")
     const end = prompt.indexOf("\n  const collapse", start)
     const body = prompt.slice(start, end)
-    const commit = body.indexOf("await commitSharedDraft(ownerKey, committedContent)")
+    const commit = body.indexOf("await commitSharedDraft(ownerKey, committedContent,")
     const send = Math.min(
       ...[body.indexOf("session.sendMessage("), body.indexOf("session.sendCommand(")].filter((value) => value >= 0),
     )
     const missing = body.indexOf("if (!submitted)")
     const clear = body.lastIndexOf('setText("")')
     expect(commit).toBeGreaterThan(-1)
-    expect(prompt).toContain("await surface.commitDraft(content)")
+    expect(prompt).toContain("await surface.commitDraft(content, operationId,")
     expect(send).toBeGreaterThan(commit)
     expect(missing).toBeGreaterThan(send)
     expect(clear).toBeGreaterThan(missing)

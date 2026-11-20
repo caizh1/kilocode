@@ -1,3 +1,6 @@
+import * as PrAgent from "@/chipmate/pr-autopilot/agent" // chipmate_change
+import { inMaintenanceDirectory } from "@/chipmate/pr-autopilot/workspace-path" // chipmate_change
+import { interruptOnAbort } from "@/chipmate/tool/abort" // chipmate_change
 import { isScheduledTurn, assertLease } from "@/chipmate/scheduler/execution" // chipmate_change
 import * as TurnChanges from "@/chipmate/turn-changes/runtime" // chipmate_change
 import { Agent } from "@/agent/agent"
@@ -60,6 +63,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   memoryCache: MemoryMarker.Cache // chipmate_change
 }) {
   const tools: Record<string, AITool> = {}
+  if (inMaintenanceDirectory(input.session.directory) && !PrAgent.active(input.session.id)) return tools // chipmate_change
   const run = yield* EffectBridge.make()
   const plugin = yield* Plugin.Service
   const permission = yield* Permission.Service
@@ -94,52 +98,74 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     // chipmate_change start
     metadata: (val) => input.processor.metadata(options.toolCallId, val),
     ask: (req) =>
-      ChipMateSessionPrompt.askPermission({
-        permission,
-        agents,
-        sessions,
-        origins: permissionOrigins,
-        agent: input.agent,
-        session: input.session,
-        request: {
-          ...req,
-          sessionID: input.session.id,
-          tool: { messageID: input.processor.message.id, callID: options.toolCallId },
-        },
-      }).pipe(
-        // record why the call was allowed onto the tool part, then discard the outcome for the tool-facing ask
-        Effect.tap((approval) =>
-          input.processor.metadata(options.toolCallId, {
-            metadata: {
-              approval: PermissionProvenance.tagOutsideWorkspace(
-                approval,
-                req.permission,
-                PermissionProvenance.filepathOf(req.metadata),
-              ),
-            },
-          }),
+      Effect.promise(() =>
+        PrAgent.waiting(input.session.id, {
+          kind: "permission",
+          call: options.toolCallId,
+          details: { permission: req.permission, patterns: req.patterns },
+        }),
+      )
+        .pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const changedValidation =
+                req.permission === "bash" && (yield* Effect.promise(() => PrAgent.changedValidation(input.session.id)))
+              return yield* ChipMateSessionPrompt.askPermission({
+                permission,
+                agents,
+                sessions,
+                origins: permissionOrigins,
+                agent: input.agent,
+                session: input.session,
+                request: {
+                  ...req,
+                  forceAsk:
+                    req.forceAsk ||
+                    changedValidation ||
+                    PrAgent.requiresApproval(input.session.id, req.permission, args.command, args.workdir),
+                  sessionID: input.session.id,
+                  tool: { messageID: input.processor.message.id, callID: options.toolCallId },
+                },
+              })
+            }),
+          ),
+        )
+        .pipe(
+          Effect.onExit(() => Effect.promise(() => PrAgent.waiting(input.session.id, undefined, options.toolCallId))),
+          interruptOnAbort(options.abortSignal), // chipmate_change - 取消交互等待，不中断已经开始的文件写入
+          // record why the call was allowed onto the tool part, then discard the outcome for the tool-facing ask
+          Effect.tap((approval) =>
+            input.processor.metadata(options.toolCallId, {
+              metadata: {
+                approval: PermissionProvenance.tagOutsideWorkspace(
+                  approval,
+                  req.permission,
+                  PermissionProvenance.filepathOf(req.metadata),
+                ),
+              },
+            }),
+          ),
+          // record why the call was denied too, so JSON exports and clients can explain the denial
+          Effect.tapErrorTag("PermissionDeniedError", (err) =>
+            input.processor.metadata(options.toolCallId, {
+              metadata: {
+                approval: PermissionProvenance.tagOutsideWorkspace(
+                  PermissionProvenance.classifyDenial({
+                    ruleset: err.ruleset,
+                    permission: req.permission,
+                    patterns: req.patterns,
+                    agent: input.agent.name,
+                    origins: permissionOrigins,
+                  }),
+                  req.permission,
+                  PermissionProvenance.filepathOf(req.metadata),
+                ),
+              },
+            }),
+          ),
+          Effect.asVoid,
+          Effect.orDie,
         ),
-        // record why the call was denied too, so JSON exports and clients can explain the denial
-        Effect.tapErrorTag("PermissionDeniedError", (err) =>
-          input.processor.metadata(options.toolCallId, {
-            metadata: {
-              approval: PermissionProvenance.tagOutsideWorkspace(
-                PermissionProvenance.classifyDenial({
-                  ruleset: err.ruleset,
-                  permission: req.permission,
-                  patterns: req.patterns,
-                  agent: input.agent.name,
-                  origins: permissionOrigins,
-                }),
-                req.permission,
-                PermissionProvenance.filepathOf(req.metadata),
-              ),
-            },
-          }),
-        ),
-        Effect.asVoid,
-        Effect.orDie,
-      ),
   })
   // chipmate_change end
 
@@ -164,7 +190,12 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   })
   // chipmate_change end
   for (const item of visible) {
-    if (item.id === "scheduled_task" && isScheduledTurn(input.session.id, input.processor.message.parentID)) continue // chipmate_change
+    if (PrAgent.active(input.session.id) && !PrAgent.toolNames.has(item.id)) continue // chipmate_change
+    if (
+      (item.id === "scheduled_task" || item.id === "pr_autopilot") &&
+      isScheduledTurn(input.session.id, input.processor.message.parentID)
+    )
+      continue // chipmate_change
     // chipmate_change end
     // chipmate_change start - SWE-Pruner (experimental): advertise the focus parameter on prunable tools
     const pruner = swe && SwePruner.prunable(item.id)
@@ -179,13 +210,27 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
           Effect.gen(function* () {
             yield* assertLease(input.session.id, input.processor.message.parentID) // chipmate_change
             const ctx = context(args, options)
+            yield* PrAgent.guard(input.session.id, item.id, args) // chipmate_change
             yield* plugin.trigger(
               "tool.execute.before",
               { tool: item.id, sessionID: ctx.sessionID, callID: ctx.callID },
               { args },
             )
             // chipmate_change start
-            let result = yield* SandboxPolicy.executeTool(ctx.sessionID, item, item.execute(args, ctx))
+            if (item.id === "question")
+              yield* Effect.promise(() =>
+                PrAgent.waiting(input.session.id, { kind: "question", call: options.toolCallId, details: args }),
+              ) // chipmate_change
+            const execution = SandboxPolicy.executeTool(ctx.sessionID, item, item.execute(args, ctx))
+            let result = yield* (
+              item.id === "question" ? execution.pipe(interruptOnAbort(options.abortSignal)) : execution
+            ).pipe(
+              Effect.onExit(() =>
+                item.id === "question"
+                  ? Effect.promise(() => PrAgent.waiting(input.session.id, undefined, options.toolCallId))
+                  : Effect.void,
+              ),
+            ) // chipmate_change - 失败或取消的问题也必须释放待答状态
             // SWE-Pruner (experimental): prune the output when the model provided a focus question.
             // Runs before tool.execute.after so plugins observe the final output the model will
             // see; pruning is signalled to them via metadata.swePruner.
@@ -218,7 +263,8 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   }
 
   // chipmate_change - Embedded Review cannot expose external or mutating MCP tools
-  const restricted = embedded || (yield* SandboxPolicy.networkRestricted(input.session.id))
+  const restricted =
+    PrAgent.active(input.session.id) || embedded || (yield* SandboxPolicy.networkRestricted(input.session.id))
   const hasMcpResourceServer = Object.values(yield* mcp.clients()).some(
     (client) => !!client.getServerCapabilities()?.resources,
   )
@@ -472,115 +518,116 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
 
   const mcpTools = restricted ? {} : yield* mcp.tools() // chipmate_change
 
-  for (const [key, item] of Object.entries(mcpTools)) { // chipmate_change
-  const execute = item.execute
-  if (!execute) continue
+  for (const [key, item] of Object.entries(mcpTools)) {
+    // chipmate_change
+    const execute = item.execute
+    if (!execute) continue
 
-  const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
-  const transformed = ProviderTransform.schema(input.model, { ...schema, properties: schema.properties ?? {} })
-  item.inputSchema = jsonSchema(transformed)
-  item.execute = (args, opts) =>
-    run.promise(
-      Effect.gen(function* () {
-        const ctx = context(args, opts)
-        yield* plugin.trigger(
-          "tool.execute.before",
-          { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId },
-          { args },
-        )
-        // chipmate_change start
-        const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* SandboxPolicy.executeMcp(
-          ctx.sessionID,
-          item,
-          Effect.gen(function* () {
-            yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
-            yield* assertLease(input.session.id, input.processor.message.parentID) // chipmate_change
-            return yield* Effect.promise(() => execute(args, opts))
-          }),
-        ).pipe(
-          // chipmate_change end
-          Effect.withSpan("Tool.execute", {
-            attributes: {
-              "tool.name": key,
-              "tool.call_id": opts.toolCallId,
-              "session.id": ctx.sessionID,
-              "message.id": input.processor.message.id,
-            },
-          }),
-        )
-        yield* plugin.trigger(
-          "tool.execute.after",
-          { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId, args },
-          result,
-        )
+    const schema = yield* Effect.promise(() => Promise.resolve(asSchema(item.inputSchema).jsonSchema))
+    const transformed = ProviderTransform.schema(input.model, { ...schema, properties: schema.properties ?? {} })
+    item.inputSchema = jsonSchema(transformed)
+    item.execute = (args, opts) =>
+      run.promise(
+        Effect.gen(function* () {
+          const ctx = context(args, opts)
+          yield* plugin.trigger(
+            "tool.execute.before",
+            { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId },
+            { args },
+          )
+          // chipmate_change start
+          const result: Awaited<ReturnType<NonNullable<typeof execute>>> = yield* SandboxPolicy.executeMcp(
+            ctx.sessionID,
+            item,
+            Effect.gen(function* () {
+              yield* ctx.ask({ permission: key, metadata: {}, patterns: ["*"], always: ["*"] })
+              yield* assertLease(input.session.id, input.processor.message.parentID) // chipmate_change
+              return yield* Effect.promise(() => execute(args, opts))
+            }),
+          ).pipe(
+            // chipmate_change end
+            Effect.withSpan("Tool.execute", {
+              attributes: {
+                "tool.name": key,
+                "tool.call_id": opts.toolCallId,
+                "session.id": ctx.sessionID,
+                "message.id": input.processor.message.id,
+              },
+            }),
+          )
+          yield* plugin.trigger(
+            "tool.execute.after",
+            { tool: key, sessionID: ctx.sessionID, callID: opts.toolCallId, args },
+            result,
+          )
 
-        const textParts: string[] = []
-        const attachments: Omit<SessionV1.FilePart, "id" | "sessionID" | "messageID">[] = []
-        for (const contentItem of result.content) {
-          if (contentItem.type === "text") textParts.push(contentItem.text)
-          else if (contentItem.type === "image") {
-            attachments.push({
-              type: "file",
-              mime: contentItem.mimeType,
-              url: `data:${contentItem.mimeType};base64,${contentItem.data}`,
-            })
-          } else if (contentItem.type === "resource") {
-            const { resource } = contentItem
-            if (resource.text) textParts.push(resource.text)
-            if (resource.blob) {
-              const mime = resource.mimeType ?? "application/octet-stream"
-              const size = base64Size(resource.blob)
-              if (!SUPPORTED_MCP_RESOURCE_ATTACHMENT_MIMES.has(mime)) {
-                textParts.push(
-                  `[Binary MCP resource omitted: ${resource.uri} (${mime}, ${formatBytes(size)}) is not a supported attachment type]`,
-                )
-                continue
-              }
-              if (size > MAX_MCP_RESOURCE_BLOB_BYTES) {
-                textParts.push(
-                  `[Binary MCP resource omitted: ${resource.uri} (${mime}, ${formatBytes(size)}) exceeds ${formatBytes(MAX_MCP_RESOURCE_BLOB_BYTES)}]`,
-                )
-                continue
-              }
+          const textParts: string[] = []
+          const attachments: Omit<SessionV1.FilePart, "id" | "sessionID" | "messageID">[] = []
+          for (const contentItem of result.content) {
+            if (contentItem.type === "text") textParts.push(contentItem.text)
+            else if (contentItem.type === "image") {
               attachments.push({
                 type: "file",
-                mime,
-                url: `data:${mime};base64,${resource.blob}`,
-                filename: resource.uri,
+                mime: contentItem.mimeType,
+                url: `data:${contentItem.mimeType};base64,${contentItem.data}`,
               })
+            } else if (contentItem.type === "resource") {
+              const { resource } = contentItem
+              if (resource.text) textParts.push(resource.text)
+              if (resource.blob) {
+                const mime = resource.mimeType ?? "application/octet-stream"
+                const size = base64Size(resource.blob)
+                if (!SUPPORTED_MCP_RESOURCE_ATTACHMENT_MIMES.has(mime)) {
+                  textParts.push(
+                    `[Binary MCP resource omitted: ${resource.uri} (${mime}, ${formatBytes(size)}) is not a supported attachment type]`,
+                  )
+                  continue
+                }
+                if (size > MAX_MCP_RESOURCE_BLOB_BYTES) {
+                  textParts.push(
+                    `[Binary MCP resource omitted: ${resource.uri} (${mime}, ${formatBytes(size)}) exceeds ${formatBytes(MAX_MCP_RESOURCE_BLOB_BYTES)}]`,
+                  )
+                  continue
+                }
+                attachments.push({
+                  type: "file",
+                  mime,
+                  url: `data:${mime};base64,${resource.blob}`,
+                  filename: resource.uri,
+                })
+              }
             }
           }
-        }
 
-        const truncated = yield* truncate.output(textParts.join("\n\n"), {}, input.agent)
-        const metadata = {
-          ...result.metadata,
-          truncated: truncated.truncated,
-          ...(truncated.truncated && { outputPath: truncated.outputPath }),
-        }
+          const truncated = yield* truncate.output(textParts.join("\n\n"), {}, input.agent)
+          const metadata = {
+            ...result.metadata,
+            truncated: truncated.truncated,
+            ...(truncated.truncated && { outputPath: truncated.outputPath }),
+          }
 
-        const output = {
-          title: "",
-          metadata,
-          output: truncated.content,
-          attachments: attachments.map((attachment) => ({
-            ...attachment,
-            id: PartID.ascending(),
-            sessionID: ctx.sessionID,
-            messageID: input.processor.message.id,
-          })),
-          content: result.content,
-        }
-        if (opts.abortSignal?.aborted) {
-          yield* input.processor.completeToolCall(opts.toolCallId, output)
-        }
-        return output
-      }),
-    )
-  tools[key] = item
-}
+          const output = {
+            title: "",
+            metadata,
+            output: truncated.content,
+            attachments: attachments.map((attachment) => ({
+              ...attachment,
+              id: PartID.ascending(),
+              sessionID: ctx.sessionID,
+              messageID: input.processor.message.id,
+            })),
+            content: result.content,
+          }
+          if (opts.abortSignal?.aborted) {
+            yield* input.processor.completeToolCall(opts.toolCallId, output)
+          }
+          return output
+        }),
+      )
+    tools[key] = item
+  }
 
-  yield* TurnChanges.wrapTools(tools, input.session.id) // chipmate_change
+  yield* (yield* TurnChanges.Service).wrapTools(tools, input.session.id) // chipmate_change
   return tools
 })
 

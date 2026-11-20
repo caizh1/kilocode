@@ -1,6 +1,7 @@
 import fs from "node:fs/promises"
 import { realpathSync, statSync } from "node:fs"
 import path from "node:path"
+import { resolveStoredPath } from "../storage/resource"
 
 export namespace ConfigVariableGuard {
   export type FileScope = {
@@ -31,13 +32,14 @@ export namespace ConfigVariableGuard {
 
   function check(file: string, token: string, scope?: FileScope) {
     if (!scope) return
-    const root = realpathSync.native(scope.root)
+    const root = realpathSync.native(resolveStoredPath(scope.root))
     if (inside(root, file)) return
     throw new BlockedError(`blocked file reference outside project config scope: "${token}"`)
   }
 
   export async function read(filePath: string, scope?: FileScope & { token?: string }) {
-    const file = await fs.open(filePath, "r")
+    const filename = resolveStoredPath(filePath)
+    const file = await fs.open(filename, "r")
     try {
       // Resolve the file the fd actually points at, then validate the scope and read through the same fd
       // (file.readFile) so the validated inode is exactly the one we read.
@@ -47,7 +49,7 @@ export namespace ConfigVariableGuard {
       // so we realpath the caller's path and then confirm, via fstat vs. stat on that resolved path, that it
       // still refers to the same inode as the open fd. If an attacker swapped the path between open and check,
       // the inodes differ and we reject rather than validating one inode while reading another.
-      const target = process.platform === "linux" ? `/proc/self/fd/${file.fd}` : filePath
+      const target = process.platform === "linux" ? `/proc/self/fd/${file.fd}` : filename
       const resolved = realpathSync.native(target)
       if (process.platform !== "linux" && scope) {
         const opened = await file.stat()

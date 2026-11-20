@@ -10,6 +10,8 @@ test.beforeEach(async ({ page }) => {
   const found: string[] = []
   issues.set(page, found)
   page.on("console", (msg) => {
+    // 普通用户探测独立管理员会话时，契约允许返回401；其他资源错误仍然阻断。
+    if (/\/api\/v1\/admin\/auth\/session(?:$|\?)/.test(msg.location().url) && /status of 401/.test(msg.text())) return
     if (msg.type() === "error" || msg.type() === "warning") found.push(`${msg.type()}: ${msg.text()}`)
   })
   page.on("pageerror", (err) => found.push(`pageerror: ${err.message}`))

@@ -387,7 +387,26 @@ describe("server workspace helpers", () => {
       CHIPMATE_PRODUCT_PROFILE: "chipmate-v2",
       CHIPMATE_STORAGE_ROOT: "/global-storage/v2",
       CHIPMATE_VSCODE_GLOBAL_STORAGE: "/global-storage/v2",
+      CHIPMATE_STORAGE_SOURCE: "/global-storage/v2",
+      CHIPMATE_STORAGE_GENERATION: "1",
     })
+  })
+
+  it("使用当前迁移位置和代次覆盖继承的旧后端位置", () => {
+    const env = resolveManagedServerEnv(
+      {
+        CHIPMATE_STORAGE_ROOT: "/stale/v2",
+        CHIPMATE_STORAGE_SOURCE: "/stale-source/v2",
+        CHIPMATE_STORAGE_GENERATION: "0",
+        CHIPMATE_TEST_STORAGE_HOME: "/test-only",
+      },
+      "/independent/v2",
+      "/original/v2",
+    )
+    expect(env.CHIPMATE_STORAGE_ROOT).toBe("/independent/v2")
+    expect(env.CHIPMATE_STORAGE_SOURCE).toBe("/original/v2")
+    expect(env.CHIPMATE_STORAGE_GENERATION).toBe("1")
+    expect(env.CHIPMATE_TEST_STORAGE_HOME).toBeUndefined()
   })
 })
 

@@ -5,6 +5,7 @@
  * This file is the style entrypoint for chat-related webview styles.
  */
 
+@import "./text-selections.css";
 @import "./session-title-editor.css";
 @import "./task-header.css";
 @import "./manual-compaction.css";
@@ -30,6 +31,8 @@
 @import "./settings.css";
 @import "./qa-liquid-glass.css";
 @import "./titanium-studio.css";
+@import "./task-header-toolbar.css";
+@import "./composer-toolbar.css";
 @import "./qa-tool-call.css";
 @import "./ufs-review.css";
 @import "./high-contrast.css";

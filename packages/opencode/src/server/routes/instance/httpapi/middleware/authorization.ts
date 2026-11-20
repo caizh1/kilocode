@@ -1,3 +1,5 @@
+import { editorRequest } from "@/chipmate/editor-maintenance" // chipmate_change
+import { ConflictError } from "../errors" // chipmate_change
 import { ServerAuth } from "@/server/auth"
 import { Effect, Encoding, Layer, Redacted } from "effect"
 import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
@@ -13,7 +15,7 @@ const AUTH_TOKEN_QUERY = "auth_token"
 const UNAUTHORIZED = 401
 const WWW_AUTHENTICATE = 'Basic realm="Secure Area"'
 // chipmate_change start - require auth for high-risk permission toggles even when global auth is optional
-const REQUIRED_AUTH_PATHS = new Set(["/permission/allow-everything"])
+const REQUIRED_AUTH_PATHS = new Set(["/permission/allow-everything", "/pr-autopilot/command"])
 // chipmate_change end
 
 // Avoid HttpApiSecurity alternatives here: Effect security middleware wraps the
@@ -22,7 +24,7 @@ const REQUIRED_AUTH_PATHS = new Set(["/permission/allow-everything"])
 export class Authorization extends HttpApiMiddleware.Service<Authorization>()(
   "@opencode/ExperimentalHttpApiAuthorization",
   {
-    error: HttpApiError.UnauthorizedNoContent,
+    error: [HttpApiError.UnauthorizedNoContent, ConflictError], // chipmate_change
   },
 ) {}
 
@@ -135,7 +137,7 @@ export const authorizationLayer = Layer.effect(
         const url = new URL(request.url, "http://localhost") // chipmate_change - inspect endpoint-specific auth policy
         if (!guarded(url, config)) return yield* effect // chipmate_change
         return yield* credentialFromRequest(request).pipe(
-          Effect.flatMap((credential) => validateCredential(effect, credential, config, true)), // chipmate_change
+          Effect.flatMap((credential) => validateCredential(editorRequest(effect), credential, config, true)), // chipmate_change
         )
       }),
     )

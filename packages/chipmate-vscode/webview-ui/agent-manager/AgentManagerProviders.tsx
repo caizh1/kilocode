@@ -1,3 +1,4 @@
+import { EnterpriseLogin } from "../src/components/EnterpriseLogin"
 /** @jsxImportSource solid-js */
 
 import type { Component } from "solid-js"
@@ -15,7 +16,6 @@ import { VSCodeProvider } from "../src/context/vscode"
 import { SessionSurfaceProvider } from "../src/context/session-surface"
 import { ServerProvider } from "../src/context/server"
 import { ProviderProvider } from "../src/context/provider"
-import { DeepSeekHarnessProvider } from "../src/context/deepseek-harness"
 import { ConfigProvider } from "../src/context/config"
 import { DisplayProvider } from "../src/context/display"
 import { ChipMateEmbeddingModelsProvider } from "../src/context/chipmate-embedding-models"
@@ -37,6 +37,7 @@ export const AgentManagerApp: Component = () => {
     <ThemeProvider defaultTheme="chipmate-vscode">
       <DialogProvider>
         <VSCodeProvider>
+          <EnterpriseLogin>
           <SessionSurfaceProvider unmanaged>
             <MermaidDownloadBridge />
             <PlantUmlBridge />
@@ -47,34 +48,32 @@ export const AgentManagerApp: Component = () => {
                     <CodeComponentProvider component={Code}>
                       <FileComponentProvider component={File}>
                         <ProviderProvider>
-                          <DeepSeekHarnessProvider>
-                            <ConfigProvider>
-                              <SpeechToTextPrewarm />
-                              <DisplayProvider>
-                                <IndexingProvider>
-                                  <ChipMateEmbeddingModelsProvider>
-                                    <ImageModelsProvider>
-                                      <NotificationsProvider>
-                                        <SessionProvider>
-                                          <AgentRequirementsProvider>
-                                            <MemoryProvider>
-                                              <FeedbackProvider>
-                                                <WorktreeModeProvider>
-                                                  <DataBridge>
-                                                    <AgentManagerContent />
-                                                  </DataBridge>
-                                                </WorktreeModeProvider>
-                                              </FeedbackProvider>
-                                            </MemoryProvider>
-                                          </AgentRequirementsProvider>
-                                        </SessionProvider>
-                                      </NotificationsProvider>
-                                    </ImageModelsProvider>
-                                  </ChipMateEmbeddingModelsProvider>
-                                </IndexingProvider>
-                              </DisplayProvider>
-                            </ConfigProvider>
-                          </DeepSeekHarnessProvider>
+                          <ConfigProvider>
+                            <SpeechToTextPrewarm />
+                            <DisplayProvider>
+                              <IndexingProvider>
+                                <ChipMateEmbeddingModelsProvider>
+                                  <ImageModelsProvider>
+                                    <NotificationsProvider>
+                                      <SessionProvider>
+                                        <AgentRequirementsProvider>
+                                          <MemoryProvider>
+                                            <FeedbackProvider>
+                                              <WorktreeModeProvider>
+                                                <DataBridge>
+                                                  <AgentManagerContent />
+                                                </DataBridge>
+                                              </WorktreeModeProvider>
+                                            </FeedbackProvider>
+                                          </MemoryProvider>
+                                        </AgentRequirementsProvider>
+                                      </SessionProvider>
+                                    </NotificationsProvider>
+                                  </ImageModelsProvider>
+                                </ChipMateEmbeddingModelsProvider>
+                              </IndexingProvider>
+                            </DisplayProvider>
+                          </ConfigProvider>
                         </ProviderProvider>
                       </FileComponentProvider>
                     </CodeComponentProvider>
@@ -83,6 +82,7 @@ export const AgentManagerApp: Component = () => {
               </LanguageBridge>
             </ServerProvider>
           </SessionSurfaceProvider>
+          </EnterpriseLogin>
         </VSCodeProvider>
         <Toast.Region />
       </DialogProvider>

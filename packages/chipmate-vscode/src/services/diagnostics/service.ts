@@ -1,3 +1,6 @@
+import { conversationDiagnostic, conversationReports, readConversation, validateTraceBatch } from "./conversation"
+import { conversationStore } from "./record"
+import type { WebviewTraceAck } from "../../shared/conversation-trace"
 import * as vscode from "vscode"
 import { join } from "node:path"
 import { readFile, mkdir } from "node:fs/promises"
@@ -18,7 +21,17 @@ import { collect } from "./collect"
 import { buildBundle, verifyBundle, pruneBundles, type Bundle } from "./bundle"
 import { diagnostic } from "./record"
 
-type Surface = { key?: object; directory: string; sessionID?: string; post: (message: DiagnosticResponse) => void }
+type Surface = { key?: object; directory: string; sessionID?: string; surfaceId?: string; post: (message: DiagnosticResponse | WebviewTraceAck) => void }
+const diagnosticMessage = (message: DiagnosticRequest) =>
+  typeof message?.type === "string" && message.type.startsWith("diagnostics.")
+
+function formatConversationTime(date: Date, timeZone = "UTC") {
+  try {
+    return date.toLocaleString(undefined, { timeZone, timeZoneName: "short" })
+  } catch {
+    return date.toLocaleString(undefined, { timeZone: "UTC", timeZoneName: "short" })
+  }
+}
 type Job = {
   listeners: Map<object, Surface["post"]>
   options: DiagnosticOptions
@@ -36,9 +49,10 @@ export function diagnosticsService() {
 }
 export function initializeDiagnosticService(context: vscode.ExtensionContext, connection: ChipMateConnectionService) {
   service = new DiagnosticsService(context, connection)
-  const unsubscribe = connection.onStateChange((state) =>
-    diagnostic("连接状态变化", { state }, state === "error" ? "ERROR" : "INFO", "extension.connection"),
-  )
+  const unsubscribe = connection.onStateChange((state) => {
+    diagnostic("连接状态变化", { state }, state === "error" ? "ERROR" : "INFO", "extension.connection")
+    conversationDiagnostic({ stage: "connection", result: state })
+  })
   context.subscriptions.push({ dispose: unsubscribe })
   const cache = join(context.globalStorageUri.fsPath, "diagnostics", "bundles")
   void mkdir(cache, { recursive: true, mode: 0o700 })
@@ -49,10 +63,18 @@ export function initializeDiagnosticService(context: vscode.ExtensionContext, co
     context.subscriptions.push(
       vscode.commands.registerCommand(`chipmate.v2.diagnostics.${mode}`, () => service?.native(mode)),
     )
+  context.subscriptions.push(vscode.commands.registerCommand(
+    "chipmate.v2.diagnostics.copyConversation", () => service?.copyConversation(),
+  ))
   return service
 }
 export class DiagnosticsService {
   private job?: Job
+  private conversationBatches = new Map<string, number>()
+  private conversationInFlight = new Map<string, Promise<void>>()
+  private conversationWrites = Promise.resolve()
+  private resize = { first: 0, last: 0, started: 0, latest: 0, count: 0 }
+  private resizeTimer?: ReturnType<typeof setTimeout>
   private eventBudget = { time: 0, count: 0 }
   private readonly auth
   private readonly subscriptions: vscode.Disposable[]
@@ -87,11 +109,13 @@ export class DiagnosticsService {
   }
   dispose() {
     this.job?.abort.abort()
+    this.flushResize()
     this.subscriptions.forEach((item) => item.dispose())
     if (service === this) service = undefined
   }
   async handle(message: DiagnosticRequest, surface: Surface): Promise<boolean> {
-    if (!message || typeof message.type !== "string" || !message.type.startsWith("diagnostics.")) return false
+    if (!diagnosticMessage(message)) return false
+    if (message.type === "diagnostics.conversation") return this.recordConversation(message, surface)
     if (
       message.type === "diagnostics.event" ||
       message.type === "diagnostics.context" ||
@@ -121,11 +145,101 @@ export class DiagnosticsService {
       )
     return true
   }
+  private async recordConversation(message: DiagnosticRequest, surface: Surface) {
+    const batch = validateTraceBatch(message)
+    const store = conversationStore()
+    if (!batch || !store) return true
+    const inFlight = this.conversationInFlight.get(batch.runId)
+    if (inFlight) {
+      await inFlight
+      return true
+    }
+    if (this.conversationInFlight.size >= 128) return true
+    const work = this.conversationWrites.catch(() => undefined).then(async () => {
+      const previous = this.conversationBatches.get(batch.runId) ?? 0
+      const records = batch.records.filter((record) => record.sequence > previous)
+      if (records.length) {
+        const before = await store.flush()
+        const first = records[0]!.sequence
+        if (batch.lostThrough && batch.lostThrough >= previous + 1 && batch.lostThrough < first) conversationDiagnostic({
+          stage: "trace-gap", surfaceId: surface.surfaceId, clientSeq: previous + 1,
+          count: batch.lostThrough - previous, result: "Webview 未确认队列达到上限",
+        }, surface.directory)
+        for (const record of records) conversationDiagnostic({ ...record, surfaceId: surface.surfaceId }, surface.directory, "conversation.webview", {
+          runId: batch.runId, sequence: record.sequence, time: record.time,
+          timeZone: typeof batch.timeZone === "string" ? batch.timeZone : undefined,
+        })
+        const after = await store.flush()
+        if (after.dropped !== before.dropped) return
+        this.conversationBatches.set(batch.runId, records.at(-1)!.sequence)
+        if (this.conversationBatches.size > 128) this.conversationBatches.delete(this.conversationBatches.keys().next().value!)
+      }
+      surface.post({ type: "diagnostics.conversationAck", runId: batch.runId,
+        sequence: this.conversationBatches.get(batch.runId) ?? previous })
+    })
+    this.conversationWrites = work
+    this.conversationInFlight.set(batch.runId, work)
+    await work.finally(() => this.conversationInFlight.delete(batch.runId))
+    return true
+  }
+
+  private flushResize() {
+    clearTimeout(this.resizeTimer)
+    this.resizeTimer = undefined
+    const { first, last, started, latest, count } = this.resize
+    if (count) conversationDiagnostic({
+      stage: "resize-observer", count, elapsed: latest - started,
+      result: `${new Date(first).toISOString()} 至 ${new Date(last).toISOString()}`,
+    })
+    this.resize = { first: 0, last: 0, started: 0, latest: 0, count: 0 }
+  }
+
+  async copyConversation() {
+    try {
+      this.flushResize()
+      await this.conversationWrites
+      const end = Date.now()
+      const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? ""
+      const traces = await readConversation(folder, end - 7 * 86400_000, end, AbortSignal.timeout(10_000))
+      const reports = conversationReports(traces.records, traces.notes)
+      if (!reports.length) {
+        void vscode.window.showInformationMessage("当前保留范围内没有可关联的对话操作")
+        return
+      }
+      const preferred = reports.find((report) => report.issue) ?? reports[0]!
+      const option = (report: typeof preferred) => {
+        const date = new Date(report.time)
+        const options = { timeZoneName: "short" } as const
+        const time = formatConversationTime(date, report.timeZone)
+        return { report, label: `${time}  ${report.label}`, description: report.issue ? "慢操作或有诊断缺口" : "已记录" }
+      }
+      const choice = await vscode.window.showQuickPick([option(preferred), ...reports.filter((report) => report !== preferred).slice(0, 49).map(option)], {
+        title: "选择要复制的对话诊断",
+      })
+      if (!choice) return
+      const header = `ChipMate ${this.context.extension.packageJSON.version} · ${vscode.env.remoteName ?? "本地"} · 事件时间为 UTC`
+      await vscode.env.clipboard.writeText(`${header}\n\n${choice.report.text}`)
+      void vscode.window.showInformationMessage("已复制对话诊断")
+    } catch {
+      void vscode.window.showWarningMessage("暂时无法读取对话诊断")
+    }
+  }
+
   private async begin(
     message: Extract<DiagnosticRequest, { type: "diagnostics.event" | "diagnostics.context" | "diagnostics.start" }>,
     surface: Surface,
   ) {
     if (message.type === "diagnostics.event") {
+      if (message.message?.startsWith("ResizeObserver loop")) {
+        this.resize.last = Date.now()
+        this.resize.latest = performance.now()
+        if (!this.resize.count++) {
+          this.resize.first = this.resize.last
+          this.resize.started = this.resize.latest
+        }
+        this.resizeTimer ??= setTimeout(() => this.flushResize(), 10_000)
+        return true
+      }
       if (Date.now() - this.eventBudget.time > 60000) this.eventBudget = { time: Date.now(), count: 0 }
       if (++this.eventBudget.count <= 30 && ["error", "rejection", "message-error"].includes(message.event))
         diagnostic(

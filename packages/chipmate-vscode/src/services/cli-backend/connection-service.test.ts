@@ -151,6 +151,19 @@ describe("ChipMateConnectionService viewed sessions", () => {
 })
 
 describe("ChipMateConnectionService drainPendingPrompts", () => {
+  test("共享模式保存前保留审批、问题和等待状态", async () => {
+    const service = new ChipMateConnectionService({} as any)
+    const calls: string[] = []
+    ;(service as any).config = { clientID: "window-a" }
+    ;(service as any).shared = true
+    ;(service as any).client = { permission: { list: async () => { calls.push("permission"); return { data: [] } } } }
+    ;(service as any).directoryProviders.add(() => ["/tmp/shared-project"])
+    service.onClearPendingPrompts(() => calls.push("clear"))
+    await service.drainPendingPrompts()
+    expect(calls).toEqual([])
+    await expect(service.drainPendingPrompts(AbortSignal.abort(new Error("已取消保存")))).rejects.toThrow("已取消保存")
+  })
+
   test("ignores stale NotFoundError replies while draining permissions", async () => {
     const service = new ChipMateConnectionService({
       subscriptions: [],
@@ -183,6 +196,8 @@ describe("ChipMateConnectionService drainPendingPrompts", () => {
 
   test("drains four directories concurrently and suggestions once", async () => {
     const service = new ChipMateConnectionService({} as any)
+    // isolated 模式也有调度客户端 ID；不能据此跳过原有交互清理。
+    ;(service as any).config = { clientID: "isolated-scheduler" }
     const dirs = ["/tmp/a", "/tmp/b", "/tmp/c", "/tmp/d", "/tmp/e"]
     const gates = new Map(dirs.map((dir) => [dir, Promise.withResolvers<void>()]))
     const fifth = Promise.withResolvers<void>()

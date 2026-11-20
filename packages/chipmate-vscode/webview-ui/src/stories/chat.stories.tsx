@@ -1117,7 +1117,7 @@ for (let index = 1; index <= 160; index += 1) {
       type: "text",
       text:
         index === 160
-          ? "所有用户输入都要收录，最新内容排在最前面\n只覆盖普通 QA，先不要影响 DeepSeek Harness"
+          ? "所有用户输入都要收录，最新内容排在最前面"
           : `第 ${index} 个历史问题：如何验证长对话中的稳定定位？\n这是用于筛选和远距离跳转的完整原文。`,
     },
   ]
@@ -1139,13 +1139,26 @@ function QANavigationLongStory() {
   const [sessionID, setSessionID] = createSignal(SESSION_ID)
   const onStreamTick = () => setStreamTick((value) => value + 1)
   const onSwitchSession = () => setSessionID((value) => (value === SESSION_ID ? `${SESSION_ID}-alternate` : SESSION_ID))
+  // 此处仅回放扩展分页协议；真实 VS Code 验收另外验证后端落盘、读取和定位。
+  const onHostRequest = (event: Event) => {
+    const request = (event as CustomEvent<{ type: string; requestId: string; before?: string }>).detail
+    if (request.type !== "historySearchPage") return
+    const end = request.before ? Number(request.before) : navigationMessages.length
+    const start = Math.max(0, end - 80)
+    const messages = navigationMessages.slice(start, end).map((message) => ({ ...message, parts: navigationParts[message.id] }))
+    queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
+      data: { type: "historySearchPage", requestId: request.requestId, messages, cursor: start ? String(start) : undefined },
+    })))
+  }
   onMount(() => {
     window.addEventListener("qaNavigationStreamTick", onStreamTick)
     window.addEventListener("qaNavigationSwitchSession", onSwitchSession)
+    window.addEventListener("qaNavigationHostRequest", onHostRequest)
   })
   onCleanup(() => {
     window.removeEventListener("qaNavigationStreamTick", onStreamTick)
     window.removeEventListener("qaNavigationSwitchSession", onSwitchSession)
+    window.removeEventListener("qaNavigationHostRequest", onHostRequest)
   })
   const loadedMessages = () => {
     streamTick()
@@ -1809,6 +1822,7 @@ export const CompactionLifecycleStates: Story = {
     <StoryProviders sessionID={SESSION_ID} status="busy" noPadding>
       <div style={{ display: "grid", gap: "12px", padding: "12px", "max-width": "520px" }}>
         <CompactionStatusCard
+          messageID="compaction-running"
           status={{
             state: "running",
             source: "manual",
@@ -1821,6 +1835,7 @@ export const CompactionLifecycleStates: Story = {
           }}
         />
         <CompactionStatusCard
+          messageID="compaction-retry"
           status={{
             state: "running",
             source: "manual",
@@ -1831,6 +1846,7 @@ export const CompactionLifecycleStates: Story = {
           }}
         />
         <CompactionStatusCard
+          messageID="compaction-succeeded"
           status={{
             state: "succeeded",
             source: "auto",
@@ -1842,6 +1858,7 @@ export const CompactionLifecycleStates: Story = {
           }}
         />
         <CompactionStatusCard
+          messageID="compaction-failed"
           status={{
             state: "failed",
             source: "manual",
@@ -1853,6 +1870,7 @@ export const CompactionLifecycleStates: Story = {
           }}
         />
         <CompactionStatusCard
+          messageID="compaction-interrupted"
           status={{
             state: "interrupted",
             source: "manual",

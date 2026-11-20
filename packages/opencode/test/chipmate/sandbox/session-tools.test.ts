@@ -1,3 +1,4 @@
+import * as TurnChanges from "@/chipmate/turn-changes/runtime"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import { existsSync } from "node:fs"
 import fs from "node:fs/promises"
@@ -142,6 +143,7 @@ const base = Layer.mergeAll(
   AppNodeBuilder.build(FSUtil.node),
   AppNodeBuilder.build(CrossSpawnSpawner.node),
   RuntimeFlags.layer(),
+  AppNodeBuilder.build(TurnChanges.node),
 )
 const registry = Layer.effect(
   ToolRegistry.Service,

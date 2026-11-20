@@ -25,6 +25,13 @@ export namespace ChipMateSnapshotMaterialize {
   }
 
   export const ref = (gitdir: string) => `refs/chipmate/materialize/${Hash.fast(path.resolve(gitdir))}`
+
+  // 等待连续空闲后再打包借用对象，减少与当前任务争用快照锁。
+  export const idle = () => {
+    const raw = Number(process.env["CHIPMATE_SNAPSHOT_MATERIALIZE_IDLE_MS"])
+    return Number.isFinite(raw) && raw >= 0 ? raw : 10_000
+  }
+
   const snapshotRef = (hash: string, time = Date.now()) => `refs/chipmate/snapshots/${time}/${hash}`
 
   const pack = Effect.fnUntraced(function* (input: Input, dir: string, name: string, objects: string[]) {

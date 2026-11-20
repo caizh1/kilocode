@@ -1,3 +1,4 @@
+import { inheritEditorExecution } from "./editor-ownership"
 import { Telemetry } from "@chipmate/chipmate-telemetry"
 import { Agent } from "@/agent/agent"
 import { TuiEvent } from "@/server/tui-event"
@@ -53,6 +54,10 @@ export const PlanFollowupRuntime = {
   async session<A, E>(run: (svc: Session.Interface) => Effect.Effect<A, E>) {
     const { AppRuntime } = await import("@/effect/app-runtime")
     return AppRuntime.runPromise(Session.Service.use(run))
+  },
+  async cancel(sessionID: SessionID) {
+    const [item, app] = await Promise.all([import("@/session/prompt"), import("@/effect/app-runtime")])
+    return app.AppRuntime.runPromise(item.SessionPrompt.Service.use((svc) => svc.cancel(sessionID)))
   },
   async loop(sessionID: SessionID) {
     const [item, app] = await Promise.all([import("@/session/prompt"), import("@/effect/app-runtime")])
@@ -403,6 +408,11 @@ export namespace PlanFollowup {
             log.warn("failed to clear follow-up busy status", { sessionID: next.id, err })
           })
 
+        const release = inheritEditorExecution(next.id, input.sessionID, () => {
+          ctl.abort()
+          void PlanFollowupRuntime.cancel(next.id).catch((error) => log.warn("窗口退出后取消规划后续任务失败", { error }))
+        })
+        let queued = false
         try {
           const file = input.file ?? Session.plan(session, Instance.current)
           const todos = await PlanFollowupRuntime.todo.get(input.sessionID)
@@ -488,18 +498,22 @@ export namespace PlanFollowup {
             },
           })
 
+          queued = true
           void queue
             .catch((error) => {
               log.error("failed to start follow-up session", { sessionID: next.id, error })
               void idle()
             })
             .finally(() => {
+              release()
               if (pending.get(next.id) === ctl) pending.delete(next.id)
             })
         } catch (error) {
           if (pending.get(next.id) === ctl) pending.delete(next.id)
           await idle()
           throw error
+        } finally {
+          if (!queued) release()
         }
       },
     })

@@ -91,4 +91,11 @@ export namespace HistoryMigrationMaintenance {
     gate = undefined
     return true
   }
+
+  export function renew(token: string) {
+    clearExpired()
+    if (!gate || gate.token !== token) return false
+    gate.expires = Date.now() + TIMEOUT
+    return true
+  }
 }

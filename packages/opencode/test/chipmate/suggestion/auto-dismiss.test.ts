@@ -6,12 +6,8 @@ import { provideTestInstance } from "../../fixture/fixture"
 import { MessageID, SessionID } from "../../../src/session/schema"
 import { tmpdir } from "../../fixture/fixture"
 
-describe("Suggestion.show auto-dismiss on queued followup", () => {
-  test("show rejects immediately when a followup is queued on the session", async () => {
-    // A tool that calls Suggestion.show after a queued prompt has arrived would
-    // otherwise block the turn on user input. Verify the pre-emptive
-    // hasFollowup check rejects with DismissedError before any pending entry
-    // is registered or a Shown event is published.
+describe("排队时保留当前任务的交互", () => {
+  test("建议等待用户处理，不被排队消息自动取消", async () => {
     await using tmp = await tmpdir({ git: true })
     await provideTestInstance({
       directory: tmp.path,
@@ -47,13 +43,15 @@ describe("Suggestion.show auto-dismiss on queued followup", () => {
         await Bun.sleep(10)
         expect(ChipMateSessionPromptQueue.hasFollowup(sessionID)).toBe(true)
 
-        await expect(
-          Suggestion.show({
-            sessionID,
-            text: "Continue with the task?",
-            actions: [{ label: "Continue", prompt: "Continue with the task" }],
-          }),
-        ).rejects.toBeInstanceOf(Suggestion.DismissedError)
+        const answer = Suggestion.show({
+          sessionID,
+          text: "是否继续当前任务？",
+          actions: [{ label: "继续", prompt: "继续当前任务" }],
+        })
+        const pending = await Suggestion.list()
+        expect(pending).toHaveLength(1)
+        await Suggestion.accept({ requestID: pending[0]!.id, index: 0 })
+        expect((await answer).prompt).toBe("继续当前任务")
         expect(await Suggestion.list()).toEqual([])
 
         release.resolve()

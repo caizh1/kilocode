@@ -1,3 +1,4 @@
+import { canAnswerInEditor } from "@/chipmate/editor-ownership" // chipmate_change
 import { AllowEverythingPermission } from "@/chipmate/permission/allow-everything" // chipmate_change
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Permission } from "@/permission"
@@ -17,13 +18,26 @@ export const permissionHandlers = HttpApiBuilder.group(InstanceHttpApi, "permiss
     const svc = yield* Permission.Service
 
     const list = Effect.fn("PermissionHttpApi.list")(function* () {
-      return yield* svc.list()
+      // chipmate_change start
+      const pending = yield* svc.list()
+      const checked = yield* Effect.forEach(pending, (item) => canAnswerInEditor(item.sessionID).pipe(Effect.map((allowed) => ({ item, allowed }))))
+      return checked.filter((item) => item.allowed).map((item) => item.item)
+      // chipmate_change end
     })
+
+    // chipmate_change start
+    const checkOwner = Effect.fn(function* (id: string) {
+      const request = (yield* svc.list()).find((item) => item.id === id)
+      if (request && !(yield* canAnswerInEditor(request.sessionID)))
+        return yield* Effect.fail(new PermissionNotFoundError({ requestID: id, message: "请求不属于当前窗口" }))
+    })
+    // chipmate_change end
 
     const reply = Effect.fn("PermissionHttpApi.reply")(function* (ctx: {
       params: { requestID: PermissionV1.ID }
       payload: PermissionV1.ReplyBody
     }) {
+      yield* checkOwner(ctx.params.requestID) // chipmate_change
       yield* svc
         .reply({
           // chipmate_change
@@ -50,6 +64,7 @@ export const permissionHandlers = HttpApiBuilder.group(InstanceHttpApi, "permiss
       params: { requestID: PermissionV1.ID }
       payload: Schema.Schema.Type<typeof SaveAlwaysRulesBody>
     }) {
+      yield* checkOwner(ctx.params.requestID) // chipmate_change
       yield* svc
         .saveAlwaysRules({
           requestID: ctx.params.requestID,
@@ -72,6 +87,7 @@ export const permissionHandlers = HttpApiBuilder.group(InstanceHttpApi, "permiss
     const allowEverything = Effect.fn("PermissionHttpApi.allowEverything")(function* (ctx: {
       payload: Schema.Schema.Type<typeof AllowEverythingBody>
     }) {
+      if (ctx.payload.requestID) yield* checkOwner(ctx.payload.requestID) // chipmate_change
       return yield* AllowEverythingPermission.effect({
         enable: ctx.payload.enable,
         requestID: ctx.payload.requestID ? PermissionV1.ID.make(ctx.payload.requestID) : undefined,

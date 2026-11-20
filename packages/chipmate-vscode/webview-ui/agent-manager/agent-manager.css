@@ -4587,3 +4587,18 @@ body.vscode-high-contrast-light {
     transition: none;
   }
 }
+
+.am-pr-entry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 4px;
+  color: var(--vscode-icon-foreground);
+  background: transparent;
+}
+.am-pr-entry:hover { background: var(--vscode-toolbar-hoverBackground); }
+.am-pr-entry:focus-visible { outline: 1px solid var(--vscode-focusBorder); }

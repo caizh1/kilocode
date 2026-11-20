@@ -38,6 +38,44 @@ function args(form: FormState) {
 }
 
 describe("validateCustomProvider – variant name validation", () => {
+  it("发现 DeepSeek V4.1 时启用推理且保留运行时生成等级", () => {
+    const ids = [
+      "deepseek-flash",
+      "deepseek-v4.1-flash",
+      "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+      "Deepseek -v4.1-flash",
+      "DeepSeek V4.1 Flash",
+      "deepseek_v4.1_flash",
+      "Vendor/DeepSeek - V4.1 - Flash",
+    ]
+    const result = mergeDiscoveredModels([], ids.map((id) => ({ id, name: id })))
+    expect(result.models.every((model) => model.reasoning)).toBe(true)
+    expect(result.models.every((model) => model.variants.length === 0)).toBe(true)
+    const form = base()
+    form.models = result.models
+    expect(validateCustomProvider(args(form)).result?.config.models).toEqual(
+      Object.fromEntries(ids.map((id) => [id, { name: id, reasoning: true }])),
+    )
+  })
+
+  it("不猜测相似名称的能力，也不覆盖已配置模型", () => {
+    const existing = createAutocompleteModel("deepseek-flash")
+    const ids = [
+      "deepseek-flash",
+      "deepseek-v4.1-flash-custom",
+      "other-deepseek-flash",
+      "deepseek-v4.1-pro",
+      "deepseek-v4.10-flash",
+      "deepseek-v4.2-flash",
+    ]
+    const result = mergeDiscoveredModels([existing], ids.map((id) => ({ id, name: id })))
+    expect(result.models[0]).toBe(existing)
+    expect(result.models.every((model) => !model.reasoning)).toBe(true)
+    expect(
+      mergeDiscoveredModels([], [{ id: "deepseek-flash", name: "DeepSeek" }], "@ai-sdk/openai").models[0]?.reasoning,
+    ).toBe(false)
+  })
+
   it("creates one editable model row for every selected discovered model", () => {
     const current = [{ id: "", name: "", reasoning: false, supportsImages: false, modalities: {}, variants: [] }]
     const discovered = [
@@ -168,6 +206,36 @@ describe("validateCustomProvider – variant name validation", () => {
       autocomplete: models[2],
       candidates: [],
     })
+  })
+
+  it("首选模型缺失时仅从真实列表按 Flash 和版本顺序选择，保留完整部署 ID", () => {
+    const models = [
+      { id: "deepseek-v9-pro", name: "DeepSeek Pro" },
+      { id: "vendor/deepseek-v2.9-flash", name: "DeepSeek Flash" },
+      { id: "another/deepseek-v2.10-flash", name: "DeepSeek Flash" },
+      { id: "qwen-chat", name: "Qwen" },
+    ]
+    for (const list of [models, [...models].reverse()]) {
+      const result = resolveQuickModels(list, "missing", "missing-autocomplete")
+      expect(result.exact).toBeUndefined()
+      expect(result.candidates.map((model) => model.id)).toEqual([
+        "another/deepseek-v2.10-flash",
+        "vendor/deepseek-v2.9-flash",
+        "deepseek-v9-pro",
+      ])
+      expect(result.candidates.every((model) => models.includes(model))).toBe(true)
+    }
+    expect(models[0].id).toBe("deepseek-v9-pro")
+  })
+
+  it("服务端没有 DeepSeek 时不虚构候选，空列表不恢复打包默认模型", () => {
+    for (const models of [[], [{ id: "qwen-chat", name: "Qwen" }]]) {
+      expect(resolveQuickModels(models, "missing", "missing-autocomplete")).toEqual({
+        exact: undefined,
+        autocomplete: undefined,
+        candidates: [],
+      })
+    }
   })
 
   it("persists the selected provider package", () => {

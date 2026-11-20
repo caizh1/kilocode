@@ -66,7 +66,8 @@
     "@opencode-ai/http-recorder": "workspace:*",
     "@babel/core": "7.28.4",
     "@standard-schema/spec": "1.0.0",
-    "@types/babel__core": "7.20.5"
+    "@types/babel__core": "7.20.5",
+    "@types/luxon": "catalog:"
   },
   "dependencies": {
     "@actions/core": "1.11.1",
@@ -194,7 +195,8 @@
     "yargs": "18.0.0",
     "yauzl": "^3.4.0",
     "yazl": "^2.5.1",
-    "zod": "catalog:"
+    "zod": "catalog:",
+    "luxon": "catalog:"
   },
   "overrides": {
     "drizzle-orm": "catalog:"

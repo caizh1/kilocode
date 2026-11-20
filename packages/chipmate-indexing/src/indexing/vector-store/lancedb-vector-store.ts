@@ -1,5 +1,5 @@
 import * as path from "path"
-import type { Connection, Table, VectorQuery } from "@lancedb/lancedb"
+import type { Connection, Session, Table, VectorQuery } from "@lancedb/lancedb"
 import type { IVectorStore, VectorStoreCompatibilityDecision } from "../interfaces/vector-store"
 import type { Payload, VectorStoreSearchResult } from "../interfaces"
 import type { VectorStoreCleanupStats } from "../interfaces/cleanup"
@@ -14,6 +14,9 @@ const log = Log.create({ service: "lancedb-store" })
 const LANCEDB_QUERY_TIMEOUT_MS = 30_000
 const LANCEDB_WRITE_TIMEOUT_MS = 120_000
 let nativeQueue = Promise.resolve()
+// LanceDB 0.33 默认允许 6 GiB 索引缓存和 1 GiB 元数据缓存。
+// 同一 worker 的代码/文档库共享固定额度，避免每个连接重复占用。
+const sessions = new WeakMap<object, Session>()
 
 function native<T>(run: () => Promise<T>): Promise<T> {
   const task = nativeQueue.then(run)
@@ -80,6 +83,18 @@ export class LanceDBVectorStore implements IVectorStore {
   private lancedbModule: any = null
   private decision: VectorStoreCompatibilityDecision | undefined
   private legacyCleanupPaths: string[] = []
+  private writes = 0
+
+  private async ensureScalarIndexes(table: Table): Promise<void> {
+    await native(async () => {
+      const indices = await table.listIndices()
+      for (const column of ["id", "filePath"]) {
+        if (!indices.some((index) => index.columns.length === 1 && index.columns[0] === column)) {
+          await table.createIndex(column)
+        }
+      }
+    })
+  }
 
   constructor(
     workspacePath: string,
@@ -147,9 +162,15 @@ export class LanceDBVectorStore implements IVectorStore {
     return native(async () => {
       if (this.db) return this.db
       const lancedb = await this.loadLanceDBModule()
+      let session = sessions.get(lancedb)
+      if (!session) {
+        session = new lancedb.Session(32n * 1024n * 1024n, 16n * 1024n * 1024n) as Session
+        sessions.set(lancedb, session)
+      }
 
       if (!fs.existsSync(this.dbPath)) fs.mkdirSync(this.dbPath, { recursive: true })
-      this.db = await lancedb.connect(this.dbPath)
+      // 0.33 的 JS 适配层没有转发第三个位置参数，必须放入原生连接 options。
+      this.db = await lancedb.connect(this.dbPath, { session })
       return this.db as Connection
     })
   }
@@ -272,6 +293,7 @@ export class LanceDBVectorStore implements IVectorStore {
     this.table = await native(() => db.createTable(this.vectorTableName, this._createSampleData()))
     if (this.table) {
       await native(() => this.table!.delete("id = 'sample'"))
+      await this.ensureScalarIndexes(this.table)
     }
   }
 
@@ -330,8 +352,12 @@ export class LanceDBVectorStore implements IVectorStore {
       throw new Error(`Invalid metadata key: ${key}`)
     }
     const metadataTable = await native(() => db.openTable(this.metadataTableName))
-    const rows = await metadataTable.query().where(`key = '${key}'`).toArray({ timeoutMs: LANCEDB_QUERY_TIMEOUT_MS })
-    return rows.length > 0 ? rows[0].value : undefined
+    try {
+      const rows = await metadataTable.query().where(`key = '${key}'`).toArray({ timeoutMs: LANCEDB_QUERY_TIMEOUT_MS })
+      return rows.length > 0 ? rows[0].value : undefined
+    } finally {
+      metadataTable.close()
+    }
   }
 
   private async _getStoredEmbeddingProfile(db: Connection): Promise<EmbeddingProfile | undefined> {
@@ -416,7 +442,8 @@ export class LanceDBVectorStore implements IVectorStore {
       if (!vectorTableExists) {
         if (metadataTableExists) await native(() => db.dropTable(this.metadataTableName))
         await this._createVectorTable(db)
-        await this._createMetadataTable(db)
+        const metadata = await this._createMetadataTable(db)
+        metadata.close()
         this.setDecision({ action: "rebuild", reason: "missing vector table", created: true })
         log.info("LanceDB compatibility decision", {
           visible: true,
@@ -465,10 +492,13 @@ export class LanceDBVectorStore implements IVectorStore {
       }
 
       if (rebuildReason) {
+        this.table?.close()
+        this.table = null
         await this._dropTableIfExists(db, this.vectorTableName)
         await this._dropTableIfExists(db, this.metadataTableName)
         await this._createVectorTable(db)
-        await this._createMetadataTable(db)
+        const metadata = await this._createMetadataTable(db)
+        metadata.close()
         await this.optimizeTable()
 
         this.setDecision({ action: "rebuild", reason: rebuildReason, created: true })
@@ -484,6 +514,7 @@ export class LanceDBVectorStore implements IVectorStore {
 
         return true
       }
+      await this.ensureScalarIndexes(this.table)
       await this.optimizeTable()
       this.setDecision({ action: "reuse", reason: "compatible", created: false })
       log.info("LanceDB compatibility decision", {
@@ -575,6 +606,14 @@ export class LanceDBVectorStore implements IVectorStore {
       }
 
       await merge(lanceData)
+      // 小批持续写入会产生大量碎片，合并和按文件激活不能一直扫描未索引的尾部。
+      // 固定写入次数后沿用 LanceDB 维护；扫描中保留旧版本，避免删除并发读取仍引用的数据。
+      await native(async () => {
+        this.writes++
+        if (this.writes < 128) return
+        await table.optimize({ cleanupOlderThan: new Date(0), deleteUnverified: false })
+        this.writes = 0
+      })
     } catch (error) {
       log.error("Failed to upsert points", { error })
       throw error
@@ -803,9 +842,13 @@ export class LanceDBVectorStore implements IVectorStore {
       const metadataTable = tableNames.includes(this.metadataTableName)
         ? await native(() => db.openTable(this.metadataTableName))
         : await this._createMetadataTable(db)
-      await this._persistEmbeddingProfile(metadataTable)
-      await this._upsertMetadata(metadataTable, KEY.complete, "false")
-      await this._upsertMetadata(metadataTable, KEY.runIncomplete, "false")
+      try {
+        await this._persistEmbeddingProfile(metadataTable)
+        await this._upsertMetadata(metadataTable, KEY.complete, "false")
+        await this._upsertMetadata(metadataTable, KEY.runIncomplete, "false")
+      } finally {
+        metadataTable.close()
+      }
 
       // Run optimization to clean up disk space after clearing
       await this.optimizeTable()
@@ -830,7 +873,9 @@ export class LanceDBVectorStore implements IVectorStore {
   }
 
   private async closeConnect(): Promise<void> {
+    this.writes = 0
     if (this.table) {
+      this.table.close()
       this.table = null
     }
     if (this.db) {
@@ -875,12 +920,7 @@ export class LanceDBVectorStore implements IVectorStore {
         })
         return false
       }
-      const metadataTable = await native(() => db.openTable(this.metadataTableName))
-      const metadataResults = await metadataTable
-        .query()
-        .where(`key = '${KEY.complete}'`)
-        .toArray({ timeoutMs: LANCEDB_QUERY_TIMEOUT_MS })
-      const indexed = metadataResults.length > 0 ? String(metadataResults[0].value) === "true" : false
+      const indexed = String(await this._getMetadataValue(db, KEY.complete)) === "true"
       log.info("LanceDB indexing metadata evaluated", {
         workspacePath: this.workspacePath,
         pointCount,
@@ -931,9 +971,13 @@ export class LanceDBVectorStore implements IVectorStore {
     try {
       const db = await this.getDb()
       const metadataTable = await native(() => db.openTable(this.metadataTableName))
-      await this._persistEmbeddingProfile(metadataTable)
-      await this._upsertMetadata(metadataTable, KEY.complete, "true")
-      await this._upsertMetadata(metadataTable, KEY.runIncomplete, "false")
+      try {
+        await this._persistEmbeddingProfile(metadataTable)
+        await this._upsertMetadata(metadataTable, KEY.complete, "true")
+        await this._upsertMetadata(metadataTable, KEY.runIncomplete, "false")
+      } finally {
+        metadataTable.close()
+      }
       await this.cleanupLegacyIndex()
       log.info("Marked indexing as complete")
     } catch (error) {
@@ -970,8 +1014,12 @@ export class LanceDBVectorStore implements IVectorStore {
     try {
       const db = await this.getDb()
       const metadataTable = await native(() => db.openTable(this.metadataTableName))
-      await this._persistEmbeddingProfile(metadataTable)
-      await this._upsertMetadata(metadataTable, KEY.runIncomplete, "true")
+      try {
+        await this._persistEmbeddingProfile(metadataTable)
+        await this._upsertMetadata(metadataTable, KEY.runIncomplete, "true")
+      } finally {
+        metadataTable.close()
+      }
       log.info("Marked indexing as incomplete (in progress)")
     } catch (error) {
       log.error("Failed to mark indexing as incomplete", { error })

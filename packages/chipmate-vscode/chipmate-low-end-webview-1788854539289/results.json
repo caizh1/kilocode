@@ -1,0 +1,76 @@
+{
+  "generatedAt": "2026-09-08T08:07:03.262Z",
+  "lane": "webview",
+  "profile": {
+    "id": "2c-8gb-hdd-proxy",
+    "cpuRate": 6,
+    "network": {
+      "latencyMs": 300,
+      "downloadBytesPerSecond": 125000,
+      "uploadBytesPerSecond": 125000
+    },
+    "storageReadMs": 40,
+    "storageWriteMs": 80,
+    "saveDelayMs": 300
+  },
+  "fixtures": {
+    "providers": 20,
+    "models": 300,
+    "agents": 30,
+    "mcps": 40,
+    "skills": 100,
+    "sessions": 100,
+    "turns": 1000,
+    "managerSessions": 4
+  },
+  "budgets": {
+    "coldStartMs": 12000,
+    "activationMs": 5000,
+    "settingsOpenMs": 1500,
+    "tabFirstMs": 800,
+    "tabRevisitMs": 300,
+    "inputP95Ms": 100,
+    "inputMaxMs": 200,
+    "saveMs": 1500,
+    "historyReturnMs": 1500,
+    "indexingMs": 800,
+    "settingsScrollP95Ms": 20,
+    "settingsScrollMaxMs": 50,
+    "settingsScrollOver32Percent": 1,
+    "stallMaxMs": 500,
+    "agentManagerOpenMs": 1500,
+    "heapGrowthPercent": 20,
+    "heapGrowthBytes": 52428800
+  },
+  "environment": {
+    "hostname": "caizhuohangdeMacBook-Pro.local",
+    "platform": "darwin",
+    "release": "27.0.0",
+    "cpuModel": "Apple M5 Pro",
+    "logicalCpus": 18,
+    "totalMemoryBytes": 51539607552,
+    "freeMemoryBytes": 10429661184,
+    "node": "v26.0.0",
+    "headless": true,
+    "appearanceSkin": "default"
+  },
+  "artifact": null,
+  "attempts": [
+    {
+      "number": 1,
+      "status": "BLOCKED",
+      "metrics": [],
+      "evidence": {
+        "trace": "/Users/archer/Work/kilocode/packages/chipmate-vscode/chipmate-low-end-webview-1788854539289/evidence/attempt-1-trace.zip"
+      },
+      "error": "tracing.stop: Target page, context or browser has been closed\n    at attempt (/Users/archer/Work/kilocode/packages/chipmate-vscode/qa/low-end/run-webview.mjs:154:27)\n    at async file:///Users/archer/Work/kilocode/packages/chipmate-vscode/qa/low-end/run-webview.mjs:46:17"
+    }
+  ],
+  "status": "BLOCKED",
+  "summary": "基准环境或测量前置条件不可用，不能判定通过。",
+  "limitations": [
+    "CPU 降速只精确作用于 Webview renderer，不等同于限制整机为两个物理核心。",
+    "8GB 与 HDD 通过大数据 fixture、延迟和内存增长门禁代理，不制造真实系统换页或物理磁盘吞吐。",
+    "该结果不代表真实低配 Windows，也不测试模型回答质量。"
+  ]
+}

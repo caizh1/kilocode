@@ -1,5 +1,6 @@
 import z from "zod"
 import path from "path"
+import { resolveStoredPath } from "./storage/resource"
 import {
   CodeIndexAnalysisService,
   CodeIndexConfigManager,
@@ -25,6 +26,7 @@ import {
 import { Telemetry } from "@chipmate/chipmate-telemetry"
 import { fetchChipMateEmbeddingModelCatalog } from "@chipmate/chipmate-gateway"
 import { Instance } from "@/chipmate/instance"
+import * as Project from "@/project/project"
 import { Bus } from "@/bus"
 import { GlobalBus, type GlobalEvent } from "@/bus/global"
 import { Config } from "@/config/config"
@@ -46,6 +48,10 @@ import { applyInternalIndexingDefaults } from "./internal-offline" // chipmate_c
 import { MemoryDebug } from "./memory-debug"
 import { memoryExit } from "./indexing-memory"
 import { worktreeRoots } from "./primary-worktree"
+import { ProjectIndexStorage, projectIndexStorageEnabled, type StorageAction } from "./index-storage"
+import { canonical, stat } from "./index-storage-files"
+import { resolveStorageLocation } from "@opencode-ai/core/chipmate/storage-migration/location"
+import { readState as readStorageMigrationState } from "@opencode-ai/core/chipmate/storage-migration/transaction"
 
 const log = Log.create({ service: "chipmate-indexing" })
 const auth = makeRuntime(Auth.Service, Auth.defaultLayer)
@@ -103,6 +109,9 @@ function resolveConfig(config?: IndexingConfig, global?: IndexingConfig) {
       ...merged.documents,
       approvedExternalRoots: global?.documents?.approvedExternalRoots,
     }
+  }
+  if (merged.lancedb?.directory) {
+    merged.lancedb = { ...merged.lancedb, directory: resolveStoredPath(merged.lancedb.directory) }
   }
   return applyInternalIndexingDefaults(merged)
 }
@@ -481,6 +490,7 @@ export namespace ChipMateIndexing {
     publish(): Promise<void>
     dispose(): Promise<void>
     refreshConfig?(): Promise<void>
+    closeStorage?(): Promise<void>
   }
 
   type Cache = {
@@ -550,6 +560,7 @@ export namespace ChipMateIndexing {
     let rolloverTask: Promise<void> | undefined
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined
     let recoveryAttempt = 0
+    let memoryRecoveries = 0
     let forcedLow = false
     let base: Entry
 
@@ -608,6 +619,12 @@ export namespace ChipMateIndexing {
     })
     const scheduleRecovery = bind(() => {
       if (disposed || recoveryTimer) return
+      if (memoryRecoveries >= 2) {
+        box.status = failed(new Error("索引连续触及内存预算，已暂停自动重启。请减少索引范围后重新构建；聊天仍可继续。"), "worker", "worker:memory-budget")
+        void report()
+        return
+      }
+      memoryRecoveries++
       const delays = [1_000, 2_000, 5_000, 10_000, 30_000]
       const delay = delays[Math.min(recoveryAttempt, delays.length - 1)]!
       recoveryAttempt += 1
@@ -740,6 +757,7 @@ export namespace ChipMateIndexing {
     const refresh = bind(async (supersede = false) => {
       if (disposed) return
       revision += 1
+      if (supersede) memoryRecoveries = 0
       if (supersede && refreshTask) void rollover()
       while (!disposed && applied < revision) {
         if (!refreshTask) {
@@ -784,6 +802,7 @@ export namespace ChipMateIndexing {
     base = {
       current,
       refreshConfig: refresh,
+      closeStorage: rollover,
       warnings: () => [...warnings.values()],
       scope: (workspaceID) => workspaces.add(workspaceID),
       publish: () => report(),
@@ -884,6 +903,73 @@ export namespace ChipMateIndexing {
     return entry.current()
   }
 
+  let discovery: Promise<void> | undefined
+
+  function discoverStorage(root: string) {
+    discovery ??= (async () => {
+      const projects = await AppRuntime.runPromise(Project.Service.use((svc) => svc.list()))
+      for (const project of projects) {
+        for (const directory of [project.worktree, ...project.sandboxes]) {
+          if (directory === "/" || emptyWorkspace(directory)) continue
+          try {
+            await new ProjectIndexStorage(root, await canonical(directory)).discover()
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+              log.warn("failed to identify legacy project index", { directory, error })
+          }
+        }
+      }
+    })().catch((error) => {
+      log.warn("failed to discover legacy project indexes", { error })
+      discovery = undefined
+    })
+  }
+
+  export async function storageCatalog() {
+    if (!projectIndexStorageEnabled()) return { projects: [] }
+    const root = path.join(Global.Path.state, "indexing")
+    discoverStorage(root)
+    const projects = await new ProjectIndexStorage(root, Instance.directory).list()
+    const source = process.env.CHIPMATE_STORAGE_SOURCE
+    const backup = await (async () => {
+      if (!source || path.basename(source) !== "v2") return
+      const location = await resolveStorageLocation(path.dirname(source))
+      const state = await readStorageMigrationState(location)
+      if (state?.phase !== "complete") return
+      const directory = path.join(path.dirname(location.control), "backups", state.transaction)
+      if (await stat(directory)) return { directory, bytes: state.bytes }
+    })().catch((error) => {
+      log.warn("failed to read original storage backup summary", { error })
+      return undefined
+    })
+    return { projects, backup }
+  }
+
+  export async function storageAction(input: { action: StorageAction; revision: number; location?: string }) {
+    if (!projectIndexStorageEnabled() || emptyWorkspace(Instance.directory)) throw new Error("未打开项目工作区")
+    const dir = await canonical(Instance.directory)
+    const storage = new ProjectIndexStorage(path.join(Global.Path.state, "indexing"), dir)
+    if (!await storage.current()) throw new Error("未找到此项目的索引记录")
+    if (input.action === "cancel") {
+      await storage.action(input.action, input.revision)
+      return { ok: true as const }
+    }
+    const existing = cache.get(Instance.directory)
+    const entry = existing ? await existing.ready : undefined
+    const current = await storage.current()
+    if (current?.revision !== input.revision || current.phase === "copying" || current.phase === "verifying")
+      throw new Error("索引状态已变化，请刷新后重试")
+    await entry?.closeStorage?.()
+    try {
+      await storage.action(input.action, input.revision, input.location)
+    } finally {
+      // 索引管理不等待重载或增量扫描。被暂停的项目以 Disabled 状态恢复。
+      if (entry) void entry.refreshConfig?.().catch((err) => log.warn("failed to refresh project index storage", { err }))
+      else if (input.action !== "delete") void init().catch((err) => log.warn("failed to open project index storage", { err }))
+    }
+    return { ok: true as const }
+  }
+
   export async function models() {
     try {
       const cfg = await AppRuntime.runPromise(Config.Service.use((svc) => svc.getGlobal()))
@@ -941,20 +1027,21 @@ export namespace ChipMateIndexing {
     return rag(entry.current())
   }
 
-  export async function search(query: string, directoryPrefix?: string): Promise<VectorStoreSearchResult[]> {
+  export async function search(query: string, directoryPrefix?: string, signal?: AbortSignal): Promise<VectorStoreSearchResult[]> {
     const entry = await hit().ready
     entry.scope(WorkspaceContext.workspaceID)
     if (!entry.initialized || !rag(entry.current()) || !entry.engine) return []
-    return entry.engine.search(query, directoryPrefix)
+    return entry.engine.search(query, directoryPrefix, signal)
   }
 
   export async function searchDocuments(
     query: string,
     options: DocumentSearchOptions = {},
+    signal?: AbortSignal,
   ): Promise<DocumentSearchResult[]> {
     const entry = await hit().ready
     if (!entry.initialized || !documents(entry.current()) || !entry.engine) return []
-    return entry.engine.documentSearch(query, options)
+    return entry.engine.documentSearch(query, options, signal)
   }
 
   export async function rebuildDocuments(): Promise<Status> {
@@ -974,12 +1061,13 @@ export namespace ChipMateIndexing {
   export async function queryEvidence(
     query: string,
     options: CodeGraphEvidenceQueryOptions = {},
+    signal?: AbortSignal,
   ): Promise<QueryEvidenceResult> {
     const entry = await hit().ready
     if (!entry.initialized || !graph(entry.current()) || !entry.engine) {
       return CodeIndexAnalysisService.createStub(query, options, "indexing-not-ready")
     }
-    return entry.engine.queryEvidence(query, options)
+    return entry.engine.queryEvidence(query, options, signal)
   }
 
   export async function codeGraphStatus(): Promise<CodeGraphSidecarStatus> {

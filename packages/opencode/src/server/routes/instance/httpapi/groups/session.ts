@@ -31,6 +31,7 @@ import { described } from "./metadata"
 import { QueryBoolean } from "./query"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
+import { CommandConflictError } from "@/chipmate/server/httpapi/command-error" // chipmate_change
 
 const root = "/session"
 export const ListQuery = Schema.Struct({
@@ -47,7 +48,16 @@ export const DiffQuery = Schema.Struct({
   ...Struct.omit(SessionSummary.DiffInput.fields, ["sessionID", "full"]), // chipmate_change - full is a query boolean
   full: Schema.optional(QueryBoolean), // chipmate_change - request full-content detail
 })
+// chipmate_change start
+export const BodyQuery = Schema.Struct({
+  ...WorkspaceRoutingQueryFields,
+  format: Schema.optional(Schema.Literals(["json", "text", "parts"])),
+  offset: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  limit: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(65536)),
+})
+// chipmate_change end
 export const MessagesQuery = Schema.Struct({
+  bodyLimit: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1024), Schema.isLessThanOrEqualTo(65536))), // chipmate_change
   ...WorkspaceRoutingQueryFields,
   limit: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
   before: Schema.optional(Schema.String),
@@ -209,6 +219,14 @@ export const SessionApi = HttpApi.make("session")
             description: "Retrieve all messages in a session, including user prompts and AI responses.",
           }),
         ),
+        // chipmate_change start
+        HttpApiEndpoint.get("bodyChunk", "/session/:sessionID/message/:messageID/part/:partID/body", {
+          params: { sessionID: SessionID, messageID: MessageID, partID: PartID },
+          query: BodyQuery,
+          success: Schema.Struct({ text: Schema.String, total: Schema.Number, offset: Schema.Number, next: Schema.NullOr(Schema.Number) }),
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(OpenApi.annotations({ identifier: "session.bodyChunk", summary: "按页读取完整聊天正文" })),
+        // chipmate_change end
         HttpApiEndpoint.get("message", SessionPaths.message, {
           params: { sessionID: SessionID, messageID: MessageID },
           query: WorkspaceRoutingQuery,
@@ -366,7 +384,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: CommandPayload,
           success: described(SessionV1.WithParts, "Created message"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, CommandConflictError], // chipmate_change
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.command",

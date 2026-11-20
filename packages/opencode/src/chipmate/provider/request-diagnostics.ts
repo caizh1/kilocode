@@ -1,3 +1,5 @@
+import { conversationDiagnostic } from "../session/conversation-diagnostics"
+import { auditSession, editorModelFetch } from "@opencode-ai/core/chipmate/ai-relay"
 import { AsyncLocalStorage } from "node:async_hooks"
 import { randomUUID } from "node:crypto"
 import type { LanguageModelV3Middleware } from "@ai-sdk/provider"
@@ -7,7 +9,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import type { LLMEvent } from "@opencode-ai/llm"
 
 type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
-export type RequestIdentity = { operationId: string; attempt: number; limit: number; messageID?: string }
+export type RequestIdentity = { operationId: string; attempt: number; limit: number; messageID?: string; parentID?: string }
 type Context = Partial<RequestIdentity> & {
   sessionID: string
   parentSessionID?: string
@@ -48,11 +50,14 @@ export class RequestTrace {
   private changed = this.started
   private stage = "准备请求"
   private status?: number
+  private authCode?: string
   private gatewayRequestId?: string
   private secrets: string[] = []
   private bytes = 0
   private partial = false
   private streaming = false
+  private shown = false
+  retryHeaders?: Record<string, string>
   private finished = false
   private failed = false
   private closed = false
@@ -105,6 +110,8 @@ export class RequestTrace {
       if (!/authorization|api.?key|cookie|token|secret/i.test(key)) continue
       this.secrets.push(value, value.replace(/^(?:Bearer|Basic)\s+/i, ""))
     }
+    if (this.context.parentID) this.trace("assistant-linked")
+    this.trace("provider-start")
     this.phase("连接与响应头", "模型请求开始", {
       hostname: target?.hostname,
       port: target ? Number(target.port || (target.protocol === "https:" ? 443 : 80)) : undefined,
@@ -124,12 +131,25 @@ export class RequestTrace {
       extraCaConfigured: Boolean(process.env.NODE_EXTRA_CA_CERTS),
     })
     try {
-      const response = await fetcher(input, init)
+      if (process.env.CHIPMATE_PLATFORM === "vscode") {
+        headers.set("x-chipmate-operation", encodeURIComponent(this.context.operationId ?? this.requestId))
+        headers.set("x-chipmate-session", encodeURIComponent(auditSession(this.context.sessionID)))
+        headers.set("x-chipmate-attempt", String(this.context.attempt ?? 1))
+        if (this.context.rootSessionID) headers.set("x-chipmate-root-session", encodeURIComponent(auditSession(this.context.rootSessionID)))
+        if (this.context.parentSessionID) headers.set("x-chipmate-parent-session", encodeURIComponent(auditSession(this.context.parentSessionID)))
+      }
+      const response = await fetcher(input, { ...init, headers })
       if (this.closed) {
         await response.body?.cancel()
         throw new DOMException("请求已结束，忽略迟到响应", "AbortError")
       }
       this.status = response.status
+      this.retryHeaders = Object.fromEntries(["retry-after", "retry-after-ms"].flatMap((name) => {
+        const value = response.headers.get(name)
+        return value === null ? [] : [[name, value]]
+      }))
+      const auth = response.headers.get("x-chipmate-auth-error")
+      if (auth && ["LDAP_REQUIRED", "LDAP_WAIT_TIMEOUT"].includes(auth)) this.authCode = auth
       this.gatewayRequestId =
         ["x-request-id", "x-oneapi-request-id", "x-new-api-request-id", "request-id", "x-correlation-id"]
           .map((name) => response.headers.get(name))
@@ -139,6 +159,7 @@ export class RequestTrace {
               /^[\w.:/-]{1,200}$/.test(value) &&
               !this.secrets.some((secret) => secret && value.includes(secret)),
           ) ?? undefined
+      this.trace("provider-headers")
       this.phase("等待首字节", "模型请求收到响应头")
       if (!response.body) return response
       const reader = response.body.getReader()
@@ -160,7 +181,10 @@ export class RequestTrace {
                 controller.close()
                 return
               }
-              if (result.value.byteLength && trace.bytes === 0) trace.phase("响应流", "模型请求收到首个响应字节")
+              if (result.value.byteLength && trace.bytes === 0) {
+                trace.trace("provider-first-byte")
+                trace.phase("响应流", "模型请求收到首个响应字节")
+              }
               trace.bytes += result.value.byteLength
               controller.enqueue(result.value)
             } catch (error) {
@@ -194,10 +218,20 @@ export class RequestTrace {
     }
   }
 
+  private trace(stage: string, result?: string, hasText?: boolean) {
+    conversationDiagnostic(stage, {
+      ...this.context, requestId: this.requestId, elapsed: performance.now() - this.changed, result, hasText,
+    })
+  }
+
   observe(event: LLMEvent) {
     if (this.closed) return
     // step-start 是客户端事件，在发起网络请求之前就可能出现。
     if (event.type === "step-start") return
+    if (!this.shown && event.type === "text-delta" && event.text.trim()) {
+      this.shown = true
+      this.trace("provider-first-content")
+    }
     if (!this.streaming) {
       this.streaming = true
       this.record("模型事件流开始")
@@ -209,6 +243,7 @@ export class RequestTrace {
     }
     if (event.type === "finish") {
       this.finished = true
+      this.trace("provider-finished", event.reason, this.shown)
       this.record("模型请求流结束", {
         finishReason: event.reason,
         result: event.reason === "error" ? "异常结束" : this.partial || event.reason !== "unknown" ? "完成" : "空响应",
@@ -228,7 +263,7 @@ export class RequestTrace {
       operationId: this.context.operationId ?? this.requestId,
       stage: this.stage,
       category,
-      ...(code ? { code: String(code) } : {}),
+      ...(this.authCode ? { code: this.authCode, source: "local-ldap" } : code ? { code: String(code) } : {}),
       ...(this.gatewayRequestId ? { gatewayRequestId: this.gatewayRequestId } : {}),
       attempt: String(this.context.attempt ?? 1),
       limit: String(this.context.limit ?? 3),
@@ -236,10 +271,12 @@ export class RequestTrace {
     })
     if (!this.failed) {
       this.failed = true
+      this.trace("provider-failed", category === "用户取消" ? "已取消，发起方待核对" : category, this.shown)
       this.record(
         category === "用户取消" ? "模型请求已取消" : "模型请求失败",
         {
           category,
+          ...(this.authCode ? { code: this.authCode, source: "local-ldap" } : {}),
           details: diagnosticErrors(error, this.secrets, process.env.CHIPMATE_DIAGNOSTICS_SALT),
         },
         category === "用户取消" ? "info" : "error",
@@ -257,11 +294,12 @@ export class RequestTrace {
 }
 
 export function observeFetch(fetcher: Fetch, budgets: Budget[] | ((init?: RequestInit) => Budget[]) = []): Fetch {
+  const transport = editorModelFetch(fetcher)
   return (input, init) => {
     const trace = current.getStore()
     return trace
-      ? trace.transport(fetcher, input, init, typeof budgets === "function" ? budgets(init) : budgets)
-      : fetcher(input, init)
+      ? trace.transport(transport, input, init, typeof budgets === "function" ? budgets(init) : budgets)
+      : transport(input, init)
   }
 }
 

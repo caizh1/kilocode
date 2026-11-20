@@ -12,7 +12,9 @@ export type TaskDefinition = {
   agent: string
   model: { providerID: string; modelID: string }
   variant?: string
+  sessionMode?: "bound" | "new"
   sessionID?: string
+  resources?: { files?: string[]; skills?: string[] }
   timeoutMinutes: number
 }
 
@@ -23,6 +25,8 @@ export type ScheduledTask = TaskDefinition & {
   status: "enabled" | "paused" | "finished" | "deleted"
   nextAt: number | null
   createdAt: number
+  source?: { sessionID: string; messageID: string }
+  pauseReason?: string
 }
 
 export type RunStatus =
@@ -49,6 +53,7 @@ export type ScheduledRun = {
   messageID: string
   owner: string
   snapshot: TaskDefinition
+  source?: { sessionID: string; messageID: string }
   missedCount?: number
   missedThrough?: number
 }

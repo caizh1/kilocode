@@ -21,9 +21,11 @@ const detach = Log.onDiagnostic((_level, event, data) => {
 })
 afterAll(detach)
 const servers: Bun.Server<unknown>[] = []
-afterEach(() => {
+afterEach(async () => {
   records.length = 0
-  for (const server of servers.splice(0)) server.stop(true)
+})
+afterAll(async () => {
+  await Promise.all(servers.splice(0).map((server) => server.stop(true)))
 })
 const context = {
   sessionID: "会话甲",
@@ -38,6 +40,7 @@ const context = {
 }
 
 function serve(handler: (request: Request) => Response | Promise<Response>) {
+  // 整组测试结束后再关闭服务，避免复用临时端口及陈旧连接池。
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: handler })
   servers.push(server)
   return `${server.url.origin}/v1`
@@ -287,15 +290,38 @@ test("证书、超时、流内错误和原因未明保持不同类别", () => {
 })
 
 test("HTTP 200 内的 EngineCore 错误保留为流内故障，不能报告为网络断开或请求成功", async () => {
-  const baseURL = serve(() => new Response(`data: ${JSON.stringify({ error: { message: "EngineCore encountered an issue. See stack trace (above) for the root cause.", type: "server_error", code: "engine_failure" } })}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } }))
+  const baseURL = serve(
+    () =>
+      new Response(
+        `data: ${JSON.stringify({ error: { message: "EngineCore encountered an issue. See stack trace (above) for the root cause.", type: "server_error", code: "engine_failure" } })}\n\ndata: [DONE]\n\n`,
+        { headers: { "content-type": "text/event-stream" } },
+      ),
+  )
   const trace = new RequestTrace(context)
-  const model = createOpenAICompatible({ name: "测试", baseURL, fetch: Object.assign(observeFetch(fetch), { preconnect: fetch.preconnect }) }).chatModel("测试模型")
+  const model = createOpenAICompatible({
+    name: "测试",
+    baseURL,
+    fetch: Object.assign(observeFetch(fetch), { preconnect: fetch.preconnect }),
+  }).chatModel("测试模型")
   let failure: unknown
-  const result = streamText({ model: wrapLanguageModel({ model, middleware: trace.middleware() }), prompt: "问题", maxRetries: 0, onError: ({ error }) => { failure = trace.failure(error) } })
+  const result = streamText({
+    model: wrapLanguageModel({ model, middleware: trace.middleware() }),
+    prompt: "问题",
+    maxRetries: 0,
+    onError: ({ error }) => {
+      failure = trace.failure(error)
+    },
+  })
   await result.consumeStream()
-  const parsed = ChipMateSessionProcessor.parseError(failure, { providerID: ProviderV2.ID.make("test"), aborted: false })
+  const parsed = ChipMateSessionProcessor.parseError(failure, {
+    providerID: ProviderV2.ID.make("test"),
+    aborted: false,
+  })
   expect(parsed).toMatchObject({ data: { metadata: { category: "推理服务错误", stage: "响应流" } } })
-  expect(records.find((record) => record.event === "模型请求失败")?.data).toMatchObject({ httpStatus: 200, category: "推理服务错误" })
+  expect(records.find((record) => record.event === "模型请求失败")?.data).toMatchObject({
+    httpStatus: 200,
+    category: "推理服务错误",
+  })
   expect(records.some((record) => record.data.result === "完成")).toBe(false)
 })
 
@@ -338,4 +364,20 @@ test("真实本地端口拒绝和自签名证书失败保留底层证据，证�
   expect(results.证书.诊断).toMatchObject({ category: "证书错误", stage: "连接与响应头" })
   expect(results.证书.可重试).toBe(false)
   expect(results.证书.错误).toMatchObject({ data: { metadata: { category: "证书错误", retryBlocked: "证书错误" } } })
+})
+
+test("本地 LDAP 拒绝保留来源和错误码，且不会触发模型重试", async () => {
+  const baseURL = serve(() => Response.json({ message: "等待 LDAP 登录恢复超时", code: "LDAP_WAIT_TIMEOUT" }, {
+    status: 401, headers: { "x-chipmate-auth-error": "LDAP_WAIT_TIMEOUT" },
+  }))
+  const trace = new RequestTrace(context)
+  const model = createOpenAICompatible({ name: "测试", baseURL, fetch: Object.assign(observeFetch(fetch), { preconnect: fetch.preconnect }) }).chatModel("测试模型")
+  let failure: unknown
+  await streamText({ model: wrapLanguageModel({ model, middleware: trace.middleware() }), prompt: "测试", maxRetries: 0,
+    onError: ({ error }) => { failure = trace.failure(error) },
+  }).consumeStream()
+  const parsed = ChipMateSessionProcessor.parseError(failure, { providerID: ProviderV2.ID.make("test"), aborted: false })
+  expect(parsed).toMatchObject({ name: "APIError", data: { statusCode: 401, metadata: { source: "local-ldap", code: "LDAP_WAIT_TIMEOUT" } } })
+  expect(SessionRetry.retryable(parsed)).toBeUndefined()
+  expect(records.find(record => record.event === "模型请求失败")?.data).toMatchObject({ source: "local-ldap", code: "LDAP_WAIT_TIMEOUT" })
 })

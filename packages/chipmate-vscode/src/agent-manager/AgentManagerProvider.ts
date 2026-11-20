@@ -400,6 +400,7 @@ export class AgentManagerProvider implements Disposable {
   // Message interceptor
 
   private async onMessage(msg: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+    if (msg.type === "openMyPullRequests") return this.host.openMyPullRequests?.() ?? null
     if (msg.type === "chatSurfaceFocused") {
       focusChatSurface(this)
       return null

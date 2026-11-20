@@ -6,6 +6,8 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import { DiagnosticsService } from "../../src/services/diagnostics/service"
 import { initializeDiagnostics } from "../../src/services/diagnostics/record"
+import { conversationDiagnostic, readConversation } from "../../src/services/diagnostics/conversation"
+import { buildBundle } from "../../src/services/diagnostics/bundle"
 import type { DiagnosticResponse, DiagnosticRequest } from "../../src/shared/diagnostics"
 import type { ChipMateConnectionService } from "../../src/services/cli-backend"
 const configuration = vscode.workspace.getConfiguration
@@ -201,5 +203,123 @@ test("正常凭据通知不取消任务，真实账号变化终止旧任务", as
       f.resume()
       await f.close()
     }
+  }
+})
+
+test("批次重放只确认一次记录，命令可复制中文证据摘要", async () => {
+  const f = await fixture()
+  const picker = vscode.window.showQuickPick
+  const originalClipboard = vscode.env.clipboard
+  const replies: unknown[] = []
+  let copied = ""
+  try {
+    Object.assign(vscode.window, { showQuickPick: async (items: PromiseLike<unknown[]> | unknown[]) => (await items)[0] })
+    Object.assign(vscode.env, { clipboard: { writeText: async (text: string) => { copied = text } } })
+    const time = new Date().toISOString()
+    const surface = { directory: "", post: (event: unknown) => replies.push(event) }
+    const batch: DiagnosticRequest = {
+      type: "diagnostics.conversation", runId: "run-copy",
+      records: [
+        { stage: "send-click", operationId: "operation-copy", sessionID: "session-test", time, sequence: 1 },
+        { stage: "draft-request", operationId: "operation-copy", time, sequence: 2, clientSeq: 7 },
+        { stage: "draft-timeout", operationId: "operation-copy", time, sequence: 3, clientSeq: 7, elapsed: 5000 },
+      ],
+    }
+    await f.service.handle(batch, surface)
+    await f.service.handle(batch, surface)
+    expect(replies).toEqual([
+      { type: "diagnostics.conversationAck", runId: "run-copy", sequence: 3 },
+      { type: "diagnostics.conversationAck", runId: "run-copy", sequence: 3 },
+    ])
+    await f.service.copyConversation()
+    expect(copied).toContain("草稿等待超时 5000 ms")
+    expect(copied.match(/界面.*触发发送|触发发送/g)).toHaveLength(1)
+    expect(copied).not.toContain("session-test")
+  } finally {
+    Object.assign(vscode.window, { showQuickPick: picker })
+    Object.assign(vscode.env, { clipboard: originalClipboard })
+    await f.close()
+  }
+})
+
+test("写入和保存屏障共用序号时，复制摘要和 ZIP 均报告缺失的落盘和回显", async () => {
+  const f = await fixture()
+  const output = await mkdtemp(join(tmpdir(), "chipmate-diagnostics-copy-"))
+  const picker = vscode.window.showQuickPick
+  const clipboard = vscode.env.clipboard
+  let copied = ""
+  try {
+    Object.assign(vscode.window, { showQuickPick: async (items: unknown[]) => items[0] })
+    Object.assign(vscode.env, { clipboard: { writeText: async (text: string) => { copied = text } } })
+    const operation = { operationId: "fixture-copy", sessionID: "fixture-session", surfaceId: "fixture-surface" }
+    const directory = "/repo"
+    const time = new Date().toISOString()
+    await f.service.handle({
+      type: "diagnostics.conversation", runId: "fixture-run", timeZone: "Asia/Shanghai",
+      records: [
+        { ...operation, stage: "send-click", time, sequence: 1 },
+        { ...operation, stage: "draft-request", time, sequence: 2, clientSeq: 2, draftKind: "write" },
+        { ...operation, stage: "draft-request", time, sequence: 3, clientSeq: 2, draftKind: "barrier" },
+        { ...operation, stage: "send-posted", time, sequence: 4, messageID: "fixture-user" },
+      ],
+    }, { ...operation, directory, post: () => undefined })
+    conversationDiagnostic({ ...operation, stage: "send-received", messageID: "fixture-user" }, directory)
+    conversationDiagnostic({
+      ...operation, stage: "draft-ack", clientSeq: 2, draftKind: "write",
+    }, directory)
+    conversationDiagnostic({
+      ...operation, stage: "draft-delivery", clientSeq: 2, draftKind: "barrier", result: "已交给 Webview 通道",
+    }, directory)
+    const request = { sessionID: "fixture-session", messageID: "fixture-assistant", parentID: "fixture-user", requestId: "fixture-model" }
+    conversationDiagnostic({ ...request, stage: "provider-first-content" }, directory, "conversation.cli")
+    conversationDiagnostic({ ...request, stage: "provider-finished" }, directory, "conversation.cli")
+    for (let index = 0; index < 500; index++) await f.service.handle({
+      type: "diagnostics.event", event: "error", message: "ResizeObserver loop completed with undelivered notifications.",
+    }, { directory, post: () => undefined })
+    await f.service.copyConversation()
+    expect(copied).toContain("界面时区 Asia/Shanghai")
+    const missing = copied.split("\n").find((line) => line.startsWith("缺少证据"))!
+    expect(missing).toMatch(/写入 草稿落盘/)
+    expect(missing).not.toMatch(/保存屏障 草稿落盘/)
+    expect(missing).toMatch(/扩展收到首段流式回复.*界面显示首段回复/)
+    expect(missing).toContain("回执已发出，未观察到界面接收")
+    expect(copied).not.toContain("fixture-user")
+    expect(copied).toMatch(/布局通知告警汇总[^\n]*×500/)
+    const end = Date.now()
+    const signal = AbortSignal.timeout(5000)
+    const traces = await readConversation(directory, 0, end, signal)
+    const bundle = await buildBundle({
+      root: output, salt: "测试盐", version: "测试", platform: process.platform, from: new Date(0).toISOString(),
+      to: new Date(end).toISOString(), description: "", environment: {}, records: traces.records, sources: [],
+    }, signal)
+    const zipped = await Bun.$`unzip -p ${bundle.path} conversation-summary.md`.text()
+    const jsonl = await Bun.$`unzip -p ${bundle.path} "*conversation.webview.jsonl"`.text()
+    expect(zipped).toContain(missing)
+    expect(jsonl).toContain('"draftKind":"write"')
+    expect(jsonl).toContain('"draftKind":"barrier"')
+    expect(jsonl).toContain('"timeZone":"Asia/Shanghai"')
+    expect(jsonl).not.toContain("fixture-user")
+  } finally {
+    Object.assign(vscode.window, { showQuickPick: picker })
+    Object.assign(vscode.env, { clipboard })
+    await f.close()
+    await rm(output, { recursive: true, force: true })
+  }
+})
+
+test("宿主在收到请求前被阻塞也会保留同期停顿证据", async () => {
+  const f = await fixture()
+  try {
+    const directory = "/repo"
+    const since = Date.now()
+    Bun.sleepSync(420)
+    await Bun.sleep(25)
+    const { records } = await readConversation(directory, since, Date.now(), AbortSignal.timeout(2500))
+    expect(records.some((record) => {
+      const data = record.data as { stage?: string; elapsed?: number } | undefined
+      return data?.stage === "host-event-loop" && (data.elapsed ?? 0) >= 100
+    })).toBe(true)
+  } finally {
+    await f.close()
   }
 })

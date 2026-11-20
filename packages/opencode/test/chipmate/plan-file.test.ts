@@ -1,5 +1,6 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import { describe, expect, test } from "bun:test"
+import { Database } from "@opencode-ai/core/database/database"
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { Effect, ManagedRuntime } from "effect"
 import path from "path"
 import { Agent } from "../../src/agent/agent"
@@ -17,8 +18,9 @@ import { Truncate } from "../../src/tool/truncate"
 import { tmpdir } from "../fixture/fixture"
 
 const rt = ManagedRuntime.make(
-  LayerNode.compile(LayerNode.group([Agent.node, Session.node, SessionProjector.node, Truncate.node])),
+  LayerNode.compile(LayerNode.group([Agent.node, Session.node, SessionProjector.node, Truncate.node, Database.node])),
 )
+afterEach(() => mock.restore())
 
 async function init() {
   return rt.runPromise(
@@ -39,6 +41,9 @@ describe("PlanFile", () => {
         const file = path.join(Instance.worktree, ".plans", "fix.md")
         await Bun.write(file, "Do implementation step 1")
 
+        const backend = await rt.runPromise(Session.Service)
+        const reads = spyOn(backend, "messages").mockImplementation(() => Effect.die(new Error("有效计划文件无需读取聊天历史")))
+
         const tool = await init()
         const result = await rt.runPromise(
           tool.execute(
@@ -57,6 +62,7 @@ describe("PlanFile", () => {
 
         expect(result.metadata.plan.replaceAll(path.sep, "/")).toBe(".plans/fix.md")
         expect(result.output.replaceAll(path.sep, "/")).toContain(".plans/fix.md")
+        expect(reads).not.toHaveBeenCalled()
       },
     })
   })

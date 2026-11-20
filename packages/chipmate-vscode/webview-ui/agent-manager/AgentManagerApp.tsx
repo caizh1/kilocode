@@ -2593,6 +2593,10 @@ export const AgentManagerContent: Component = () => {
             <div class="am-tab-bar am-tab-bar-empty">
               <div class="am-tab-leading">
                 <SidebarToggleButton collapsed={sidebarCollapsed()} onClick={toggleSidebar} />
+                <button type="button" class="am-pr-entry" aria-label="我的 PR" title="我的 PR"
+                  onClick={() => vscode.postMessage({ type: "openMyPullRequests" })}>
+                  <i aria-hidden="true" class="codicon codicon-git-pull-request" />
+                </button>
               </div>
             </div>
           }
@@ -2608,6 +2612,10 @@ export const AgentManagerContent: Component = () => {
             <div class="am-tab-bar" onPointerLeave={releaseTabs}>
               <div class="am-tab-leading">
                 <SidebarToggleButton collapsed={sidebarCollapsed()} onClick={toggleSidebar} />
+                <button type="button" class="am-pr-entry" aria-label="我的 PR" title="我的 PR"
+                  onClick={() => vscode.postMessage({ type: "openMyPullRequests" })}>
+                  <i aria-hidden="true" class="codicon codicon-git-pull-request" />
+                </button>
               </div>
               <div class="am-tab-scroll-area">
                 <div class={`am-tab-fade am-tab-fade-left ${tabScroll.showLeft() ? "am-tab-fade-visible" : ""}`} />

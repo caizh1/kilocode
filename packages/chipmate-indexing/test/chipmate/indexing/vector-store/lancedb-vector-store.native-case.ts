@@ -8,6 +8,9 @@ import { LanceDBVectorStore } from "../../../../src/indexing/vector-store/lanced
 import { SafeLanceDBVectorStore } from "../../../../src/indexing/vector-store/safe-lancedb-vector-store"
 import { compactSafeGenerationRoot } from "../../../../src/indexing/vector-store/lancedb-paths"
 
+import { loadLanceDB } from "../../../../src/indexing/vector-store/lancedb-loader"
+import type { Session } from "@lancedb/lancedb"
+
 const roots: string[] = []
 
 afterEach(async () => {
@@ -15,6 +18,68 @@ afterEach(async () => {
 })
 
 describe("LanceDB 原生批量 generation finalize 隔离用例", () => {
+  test("小批写入维护标量索引，重复提交仍只保留一个ID且不丢失代状态", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "chipmate-lancedb-small-batches-"))
+    roots.push(root)
+    const store = new LanceDBVectorStore(path.join(root, "workspace"), 8, path.join(root, "vectors"))
+    const point = (index: number, active = false) => ({
+      id: `00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
+      vector: [1, 0, 0, 0, 0, 0, 0, 0],
+      payload: { workspaceId: "workspace", normalizedRoot: root, filePath: `file-${index}.c`, fileHash: "hash", chunkHash: "chunk", chunkRange: "1:1", runId: "run", generation: "generation", checkpointMetaHash: "meta", active, codeChunk: "int value = 1;", startLine: 1, endLine: 1, segmentHash: "segment" },
+    })
+    try {
+      await store.initialize()
+      for (let index = 0; index < 128; index++) await store.upsertPoints([point(index)])
+      await store.upsertPoints([point(0, true)])
+      const table = store["table"]!
+      const indices = await table.listIndices()
+      expect(indices.some((index) => index.columns.includes("id"))).toBe(true)
+      expect(indices.some((index) => index.columns.includes("filePath"))).toBe(true)
+      const stats = await table.indexStats("id_idx")
+      expect(stats!.numUnindexedRows).toBeLessThanOrEqual(1)
+      expect(await table.countRows()).toBe(128)
+      const rows = await table.query().where(`id = '${point(0).id}'`).select(["id", "active"]).toArray()
+      expect(rows).toHaveLength(1)
+      expect(rows[0].active).toBe(true)
+    } finally {
+      await store.close()
+    }
+  }, 30_000)
+
+  test("缓存额度必须传入真实原生连接，不能只构造一个未使用的Session", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "chipmate-lancedb-session-"))
+    roots.push(root)
+    const lancedb = await loadLanceDB()
+    const observed: Session[] = []
+    let initial = 0n
+    const module = {
+      ...lancedb,
+      connect: async (uri: string, options?: { session?: Session }, session?: Session) => {
+        const selected = (options?.session ?? session)!
+        if (observed.length === 0) initial = selected.sizeBytes()
+        observed.push(selected)
+        // 受控反例重放旧的位置参数传法，必须被下面的真实缓存占用断言拒绝。
+        if (process.env.CHIPMATE_TEST_LEGACY_LANCEDB_SESSION === "1") {
+          return lancedb.connect(uri, undefined, options?.session ?? session)
+        }
+        return lancedb.connect(uri, options, session)
+      },
+    }
+    const store = new LanceDBVectorStore(path.join(root, "workspace"), 8, path.join(root, "vectors"))
+    store["lancedbModule"] = module
+    try {
+      await store.initialize()
+      await store.markIndexingComplete()
+      await store.initialize()
+      expect(observed.length).toBe(2)
+      expect(observed[0]).toBe(observed[1])
+      expect(observed[0]!.sizeBytes()).toBeGreaterThan(initial)
+      expect(observed[0]!.sizeBytes()).toBeLessThanOrEqual(96n * 1024n * 1024n)
+    } finally {
+      await store.close()
+    }
+  }, 30_000)
+
   test("1.0.19 的 bge-m3 直存储索引在 1.1.0 中原位复用", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "chipmate-lancedb-1-0-19-upgrade-"))
     roots.push(root)

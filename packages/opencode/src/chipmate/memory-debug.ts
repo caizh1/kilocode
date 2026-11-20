@@ -8,7 +8,6 @@ const SAMPLE_MS = 10_000
 const LOG_LIMIT = 16 * 1024 * 1024
 const LOGS = 10
 const SNAPSHOTS = 12
-const LIMITS = [2, 4, 8, 16].map((item) => item * 1024 * 1024 * 1024)
 const SECRET = /api.?key|authorization|token|secret|password|prompt|content|endpoint|url|header/i
 
 export namespace MemoryDebug {
@@ -22,7 +21,6 @@ export namespace MemoryDebug {
   let queue = Promise.resolve()
   let started = false
   let sampling = false
-  const hits = new Set<number>()
 
   export function enabled() {
     return process.env.CHIPMATE_MEMORY_DEBUG === "1"
@@ -42,10 +40,6 @@ export namespace MemoryDebug {
       headers instanceof Headers ? headers.get("x-chipmate-memory-operation") : headers["x-chipmate-memory-operation"]
     if (!value || value.length > 128) return undefined
     return value.replace(/[^a-zA-Z0-9._:-]/g, "") || undefined
-  }
-
-  export function nextThreshold(rss: number, seen: ReadonlySet<number>) {
-    return LIMITS.find((item) => rss >= item && !seen.has(item))
   }
 
   export function start() {
@@ -117,10 +111,6 @@ export namespace MemoryDebug {
         ...detail,
       }
       await event({ name: "memory.sample", data })
-      const limit = nextThreshold(stat.rss, hits)
-      if (!limit) return
-      hits.add(limit)
-      await snapshot(`rss-${Math.round(limit / 1024 / 1024 / 1024)}g`)
     } finally {
       sampling = false
     }

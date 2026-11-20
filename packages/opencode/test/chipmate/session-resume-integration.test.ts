@@ -2,7 +2,7 @@ import path from "node:path"
 import os from "node:os"
 import fs from "node:fs"
 import { expect } from "bun:test"
-import { Effect, Exit, Layer, Schema } from "effect"
+import { Effect, Exit, Layer, Schema, Scope } from "effect"
 import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import { Database } from "@opencode-ai/core/database/database"
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
@@ -44,6 +44,7 @@ import { ToolRegistry } from "../../src/tool/registry"
 import { Truncate } from "../../src/tool/truncate"
 import { ChipMateSessions } from "../../src/chipmate-sessions/chipmate-sessions"
 import { SessionResume } from "../../src/chipmate/session-resume"
+import { acceptCommand } from "../../src/chipmate/session/command-receipt"
 import { SessionID, MessageID, PartID } from "../../src/session/schema"
 import { MemoryService } from "@chipmate/chipmate-memory/effect/service"
 import { provideTmpdirServer, TestInstance, disposeAllInstances } from "../fixture/fixture"
@@ -310,6 +311,28 @@ const sessionMessages = (sessionID: SessionID) =>
   })
 
 // ── Tests ──────────────────────────────────────────────────────────────
+
+it.instance("导入命令重试返回原助手消息，且不会再次导入已有记录", () =>
+  Effect.gen(function* () {
+    const { dir } = yield* useServerConfig(providerCfg)
+    const { prompt, chat } = yield* boot()
+    const root = path.join(dir, "harness-fixture")
+    const file = path.join(root, claudeSlug(dir), `${fixtureUUID}.jsonl`)
+    yield* writeText(file, yield* Effect.promise(claudeFixture))
+    const input = {
+      sessionID: chat.id, messageID: MessageID.ascending(), command: "resume-claude",
+      arguments: fixtureUUID, agent: "build",
+    }
+    const { db } = yield* Database.Service
+    const scope = yield* Scope.Scope
+    const work = prompt.command(input).pipe(Effect.provideService(SessionResume.ResumeRoots, { claude: root }))
+    const first = yield* acceptCommand(db, scope, input, work)
+    const count = (yield* sessionMessages(chat.id)).length
+    expect(count).toBeGreaterThan(2)
+    const replay = yield* acceptCommand(db, scope, input, work)
+    expect(replay).toEqual(first)
+    expect((yield* sessionMessages(chat.id)).length).toBe(count)
+  }), { config: cfg }, 30_000)
 
 it.instance(
   "explicit ID import produces normal session history",

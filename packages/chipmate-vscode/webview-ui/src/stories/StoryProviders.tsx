@@ -31,6 +31,7 @@ import { Diff } from "@chipmate/chipmate-ui/diff"
 import { Code } from "@chipmate/chipmate-ui/code"
 import { File } from "@chipmate/chipmate-ui/file"
 import { SessionContext } from "../context/session"
+import { createCompactionDisplay } from "../context/compaction-activity"
 import { AgentRequirementsContext, type AgentRequirementsContextValue } from "../context/agent-requirements"
 import { NotificationsContext } from "../context/notifications"
 import { LanguageContext, type Locale } from "../context/language"
@@ -39,7 +40,6 @@ import { ChipMateEmbeddingModelsProvider } from "../context/chipmate-embedding-m
 import { ImageModelsProvider } from "../context/image-models"
 import { MemoryProvider } from "../context/memory"
 import { TranscriptSearchProvider } from "../context/transcript-search"
-import { DeepSeekHarnessContext, type DeepSeekHarnessContextValue } from "../context/deepseek-harness"
 import { dict as uiEn } from "@chipmate/chipmate-ui/i18n/en"
 import { dict as uiZh } from "@chipmate/chipmate-ui/i18n/zh"
 import { dict as uiZht } from "@chipmate/chipmate-ui/i18n/zht"
@@ -155,33 +155,6 @@ export const defaultMockData = {
 
 function noop() {}
 
-const inactiveDeepSeekHarness: DeepSeekHarnessContextValue = {
-  active: () => false,
-  snapshot: () => ({
-    state: "stopped",
-    active: false,
-    sessions: [],
-    models: [],
-    providerOptions: [],
-    selectionState: "checking",
-    connectionGeneration: 0,
-    running: false,
-  }),
-  conversation: () => undefined,
-  operationError: () => undefined,
-  pending: () => [],
-  readyForInput: () => false,
-  eligible: () => [],
-  selectedModel: () => undefined,
-  activate: noop,
-  deactivate: noop,
-  send: async () => undefined,
-  cancel: async () => undefined,
-  selectModel: async () => undefined,
-  selectReasoningEffort: async () => undefined,
-  post: noop,
-}
-
 function mockNotificationsValue(items: ChipMateNotification[] = []) {
   return {
     notifications: () => items,
@@ -224,6 +197,7 @@ export function mockSessionValue(overrides?: {
   const qs = overrides?.questions ?? []
   const suggestions = overrides?.suggestions ?? []
   const status = (overrides?.status ?? "idle") as "idle" | "busy"
+  const compactions = createCompactionDisplay()
 
   return {
     currentSessionID: () => id,
@@ -237,7 +211,11 @@ export function mockSessionValue(overrides?: {
     sessions: () => [],
     status: () => status,
     statusInfo: () => ({ type: status }),
+    compactionDisplay: (messageID: string, value: Parameters<typeof compactions.resolve>[1], now: number) =>
+      compactions.resolve(messageID, value, { type: status }, now),
+    queue: () => undefined,
     closeReason: () => overrides?.closeReason,
+    completedSource: () => undefined,
     statusText: () => (status === "idle" ? undefined : "Thinking…"),
     busySince: () => (status === "busy" ? Date.now() - 2000 : undefined),
     loading: () => false,
@@ -317,6 +295,9 @@ export function mockSessionValue(overrides?: {
     clearCurrentSession: noop,
     loadSessions: noop,
     loadOlderMessages: noop,
+    historyWindowed: () => false,
+    loadRecentMessages: () => {},
+    releaseSessionCache: () => {},
     selectSession: noop,
     deleteSession: noop,
     renameSession: noop,
@@ -548,38 +529,36 @@ export const StoryProviders: ParentComponent<StoryProvidersProps> = (props) => {
                           <NotificationsContext.Provider value={notifications}>
                             <SessionContext.Provider value={session as any}>
                               <AgentRequirementsContext.Provider value={requirements}>
-                                <DeepSeekHarnessContext.Provider value={inactiveDeepSeekHarness}>
-                                  <MemoryProvider>
-                                    <IndexingProvider>
-                                      <ImageModelsProvider>
-                                        <ChipMateEmbeddingModelsProvider>
-                                          <DataProvider
-                                            data={data()}
-                                            directory="/project/"
-                                            onOpenDiff={props.onOpenDiff}
-                                            onOpenFile={props.onOpenFile}
-                                          >
-                                            <DiffComponentProvider component={Diff}>
-                                              <CodeComponentProvider component={Code}>
-                                                <FileComponentProvider component={File}>
-                                                  <MarkedProvider>
-                                                    <TranscriptSearchProvider>
-                                                      {props.noPadding ? (
-                                                        props.children
-                                                      ) : (
-                                                        <div style={{ padding: "12px" }}>{props.children}</div>
-                                                      )}
-                                                    </TranscriptSearchProvider>
-                                                  </MarkedProvider>
-                                                </FileComponentProvider>
-                                              </CodeComponentProvider>
-                                            </DiffComponentProvider>
-                                          </DataProvider>
-                                        </ChipMateEmbeddingModelsProvider>
-                                      </ImageModelsProvider>
-                                    </IndexingProvider>
-                                  </MemoryProvider>
-                                </DeepSeekHarnessContext.Provider>
+                                <MemoryProvider>
+                                  <IndexingProvider>
+                                    <ImageModelsProvider>
+                                      <ChipMateEmbeddingModelsProvider>
+                                        <DataProvider
+                                          data={data()}
+                                          directory="/project/"
+                                          onOpenDiff={props.onOpenDiff}
+                                          onOpenFile={props.onOpenFile}
+                                        >
+                                          <DiffComponentProvider component={Diff}>
+                                            <CodeComponentProvider component={Code}>
+                                              <FileComponentProvider component={File}>
+                                                <MarkedProvider>
+                                                  <TranscriptSearchProvider>
+                                                    {props.noPadding ? (
+                                                      props.children
+                                                    ) : (
+                                                      <div style={{ padding: "12px" }}>{props.children}</div>
+                                                    )}
+                                                  </TranscriptSearchProvider>
+                                                </MarkedProvider>
+                                              </FileComponentProvider>
+                                            </CodeComponentProvider>
+                                          </DiffComponentProvider>
+                                        </DataProvider>
+                                      </ChipMateEmbeddingModelsProvider>
+                                    </ImageModelsProvider>
+                                  </IndexingProvider>
+                                </MemoryProvider>
                               </AgentRequirementsContext.Provider>
                             </SessionContext.Provider>
                           </NotificationsContext.Provider>

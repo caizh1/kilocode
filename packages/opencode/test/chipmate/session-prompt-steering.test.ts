@@ -12,6 +12,9 @@ import { MessageV2 } from "../../src/session/message-v2"
 import { Session } from "../../src/session/session"
 import { SessionPrompt } from "../../src/session/prompt"
 import { SessionID } from "../../src/session/schema"
+import { Question } from "../../src/question"
+import { ChipMateSessionPromptQueue } from "../../src/chipmate/session/prompt-queue"
+import { pollWithTimeout } from "../lib/effect"
 import {
   provideTestInstance,
   disposeTestRuntime,
@@ -24,7 +27,7 @@ import { remove as cleanup } from "./cleanup"
 const previous = Flag.CHIPMATE_DB
 const dbfile = path.join(os.tmpdir(), `chipmate-prompt-steering-${process.pid}-${crypto.randomUUID()}.db`)
 const layer = LayerNode.compile(LayerNode.group([Session.node, SessionProjector.node]))
-const prompt = LayerNode.compile(LayerNode.group([SessionPrompt.node, SessionProjector.node]))
+const prompt = LayerNode.compile(LayerNode.group([SessionPrompt.node, SessionProjector.node, Question.node]))
 const runtime = makeRuntime(Session.Service, layer)
 
 beforeAll(async () => {
@@ -132,9 +135,9 @@ async function wait(sessionID: SessionID) {
   throw new Error("question tool did not become pending")
 }
 
-function scoped<T>(dir: string, fn: (prompt: SessionPrompt.Interface) => Promise<T>) {
+function scoped<T>(dir: string, fn: (prompt: SessionPrompt.Interface, question: Question.Interface) => Promise<T>) {
   return Effect.runPromise(
-    SessionPrompt.Service.use((prompt) => Effect.promise(() => fn(prompt))).pipe(
+    SessionPrompt.Service.use((prompt) => Question.Service.use((question) => Effect.promise(() => fn(prompt, question)))).pipe(
       Effect.provide(prompt),
       provideInstance(dir),
       Effect.provide(testInstanceStoreLayer),
@@ -150,14 +153,14 @@ function tail(body: Record<string, unknown>): { role: string; content: unknown }
   return { role: item.role, content: item.content }
 }
 
-test("runs queued steering before resuming a dismissed question turn", async () => {
+test("排队消息不取消待回答提问，回答后先完成原任务", async () => {
   const calls: Array<Record<string, unknown>> = []
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
       if (!new URL(req.url).pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 })
       calls.push((await req.json()) as Record<string, unknown>)
-      return new Response(calls.length === 1 ? question() : response("steering acknowledged"), {
+      return new Response(calls.length === 1 ? question() : response(calls.length === 2 ? "原任务完成" : "排队任务完成"), {
         status: 200,
         headers: { "Content-Type": "text/event-stream" },
       })
@@ -180,7 +183,7 @@ test("runs queued steering before resuming a dismissed question turn", async () 
     await provideTestInstance({
       directory: tmp.path,
       fn: () =>
-        scoped(tmp.path, async (prompt) => {
+        scoped(tmp.path, async (prompt, questions) => {
           const session = await sessions.create({ title: "Queued steering regression" })
           const first = Effect.runPromise(
             prompt.prompt({
@@ -190,22 +193,35 @@ test("runs queued steering before resuming a dismissed question turn", async () 
             }),
           )
           await wait(session.id)
+          const pending = await Effect.runPromise(pollWithTimeout(
+            questions.list().pipe(Effect.map((items) => items.find((item) => item.sessionID === session.id))),
+            "提问没有进入待回答状态",
+          ))
           const second = Effect.runPromise(
             prompt.prompt({
               sessionID: session.id,
               agent: "code",
-              parts: [{ type: "text", text: "stop the old task and inspect the failing test" }],
+              parts: [{ type: "text", text: "完成原任务后再检查测试" }],
             }),
           )
-          await first
+          await Effect.runPromise(pollWithTimeout(
+            Effect.sync(() => ChipMateSessionPromptQueue.snapshot(session.id).length === 1 ? true : undefined),
+            "消息没有进入队列",
+          ))
+          expect((await Effect.runPromise(questions.list())).map((item) => item.id)).toContain(pending.id)
+          expect(calls).toHaveLength(1)
+          await Effect.runPromise(questions.reply({ requestID: pending.id, answers: [["Yes"]] }))
+          const original = await first
+          expect(original.parts.some((part) => part.type === "text" && part.text === "原任务完成")).toBe(true)
           const result = await second
-          expect(result.parts.some((part) => part.type === "text" && part.text.includes("steering acknowledged"))).toBe(
+          expect(result.parts.some((part) => part.type === "text" && part.text === "排队任务完成")).toBe(
             true,
           )
-          expect(calls).toHaveLength(2)
-          expect(tail(calls[1]!)?.role).toBe("user")
-          expect(JSON.stringify(tail(calls[1]!)?.content)).toContain("stop the old task and inspect the failing test")
-          expect(JSON.stringify(tail(calls[1]!)?.content)).not.toContain("<system-reminder>")
+          expect(calls).toHaveLength(3)
+          expect(JSON.stringify(calls[1])).not.toContain("完成原任务后再检查测试")
+          expect(tail(calls[2]!)?.role).toBe("user")
+          expect(JSON.stringify(tail(calls[2]!)?.content)).toContain("完成原任务后再检查测试")
+          expect(JSON.stringify(tail(calls[2]!)?.content)).not.toContain("<system-reminder>")
         }),
     })
   } finally {

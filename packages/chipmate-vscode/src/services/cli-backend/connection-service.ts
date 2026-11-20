@@ -1,3 +1,4 @@
+import { requireEnterpriseLogin } from "../enterprise-login"
 import { diagnosticConnectionEvent } from "../diagnostics/record"
 import * as vscode from "vscode"
 import path from "node:path"
@@ -5,6 +6,7 @@ import { randomUUID } from "node:crypto"
 import { ServerManager, type ServerExitInfo } from "./server-manager"
 import { createChipMateClient, type ChipMateClient } from "@chipmate/sdk/v2/client"
 import { SdkSSEAdapter, type SSEPayload } from "./sdk-sse-adapter"
+import { SessionQueueCache } from "./session-queue-cache"
 import type { ServerConfig } from "./types"
 import { resolveEventSessionId as resolveEventSessionIdPure } from "./connection-utils"
 import * as MemoryDebug from "../memory-debug"
@@ -104,13 +106,17 @@ export class ChipMateConnectionService {
   private sseClient: SdkSSEAdapter | null = null
   private info: { port: number } | null = null
   private config: ServerConfig | null = null
+  private shared = false
   private state: ConnectionState = "disconnected"
   private error: Error | null = null
   private connectPromise: Promise<void> | null = null
+  private loginSuspension: Promise<void> | undefined
+  private loginGeneration = 0
   private healthPollTimer: ReturnType<typeof setInterval> | null = null
   private remoteService: import("../RemoteStatusService").RemoteStatusService | null = null
 
   private readonly eventListeners: Set<SSEEventListener> = new Set()
+  private readonly queues = new SessionQueueCache()
   private readonly stateListeners: Set<StateListener> = new Set()
   private readonly notificationDismissListeners: Set<NotificationDismissListener> = new Set()
   private readonly languageChangeListeners: Set<LanguageChangeListener> = new Set()
@@ -162,13 +168,21 @@ export class ChipMateConnectionService {
         update: async () => undefined,
       } satisfies Pick<vscode.Memento, "get" | "update">)
     this.documentDisposable = vscode.workspace.onDidChangeTextDocument?.((event) => {
-      if (!event.document.isDirty || !event.contentChanges.length || event.document.uri.scheme !== "file" || !this.client) return
+      if (
+        !event.document.isDirty ||
+        !event.contentChanges.length ||
+        event.document.uri.scheme !== "file" ||
+        !this.client
+      )
+        return
       const file = event.document.uri.fsPath
       const directories = [...this.directoryProviders].flatMap((provider) => provider())
-      const directory = directories.sort((a, b) => b.length - a.length).find((dir) => {
-        const relative = path.relative(dir, file)
-        return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-      })
+      const directory = directories
+        .sort((a, b) => b.length - a.length)
+        .find((dir) => {
+          const relative = path.relative(dir, file)
+          return relative && relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+        })
       if (!directory) return
       void this.client.turnChanges.external({ directory, file }, { throwOnError: true }).catch((error) => {
         console.warn("[ChipMate New] 无法记录编辑器人工修改：", error)
@@ -187,6 +201,9 @@ export class ChipMateConnectionService {
    * Lazily start server + SSE. Multiple callers share the same promise.
    */
   async connect(workspaceDir: string): Promise<void> {
+    await this.loginSuspension
+    await requireEnterpriseLogin()
+    if (this.maintaining) throw new Error("本地数据正在维护，请等待完成后重试")
     this.workspaceDir = workspaceDir
     if (this.recovery.exhausted && !this.recovering) {
       this.recovery.manual()
@@ -333,6 +350,28 @@ export class ChipMateConnectionService {
     return this.info
   }
 
+  storageProcessIdentity() {
+    return this.serverManager.storageProcessIdentity()
+  }
+
+  async resumeAfterStorageMigration() {
+    this.maintaining = false
+    const directory = this.getKnownDirectories()[0]
+    if (directory) await this.connect(directory)
+  }
+
+  async pauseForStorageMigration(prepared: boolean) {
+    if (this.config && !prepared) {
+      const directory = this.getKnownDirectories()[0] ?? process.cwd()
+      const result = await this.getClient().chipmate.historyMigration.prepare({ directory })
+      if (!result.data?.ready) return false
+    }
+    this.maintaining = true
+    this.resetConnection()
+    await this.serverManager.stopForMaintenance("storage")
+    return true
+  }
+
   /**
    * Get server config (baseUrl + password). Returns null if not connected.
    * Used by TelemetryProxy to POST events to the CLI server.
@@ -381,6 +420,7 @@ export class ChipMateConnectionService {
    */
   onEvent(listener: SSEEventListener): () => void {
     this.eventListeners.add(listener)
+    this.queues.replay(listener)
     return () => {
       this.eventListeners.delete(listener)
     }
@@ -419,6 +459,7 @@ export class ChipMateConnectionService {
    * id after external (CLI/TUI/cascade) deletes arrive via SSE.
    */
   pruneSession(sessionId: string): void {
+    this.queues.remove(sessionId)
     for (const [mid, sid] of this.messageSessionIdsByMessageId) {
       if (sid === sessionId) this.messageSessionIdsByMessageId.delete(mid)
     }
@@ -652,14 +693,18 @@ export class ChipMateConnectionService {
    * Reject all pending permission requests and questions across every
    * directory known to any currently-mounted ChipMateProvider.
    *
-   * Must be called before operations that trigger Instance.disposeAll()
-   * (e.g. config save) to prevent orphaned Promises from freezing
-   * sessions.
+   * 独立模式在实例销毁前完成交互清理；共享模式由后端维护门禁
+   * 拒绝忙时保存，不能提前撤销任何窗口的交互。
    *
    * Throws if any list/reject call fails so callers can abort the
    * destructive operation.
    */
   async drainPendingPrompts(signal?: AbortSignal): Promise<void> {
+    // 共享后端统一拒绝忙时维护；保存前不能先拒绝本窗口或其他窗口的交互。
+    if (this.shared) {
+      signal?.throwIfAborted()
+      return
+    }
     const client = this.client
     if (!client) return
     signal?.throwIfAborted()
@@ -799,12 +844,13 @@ export class ChipMateConnectionService {
   /**
    * Clean up everything: kill server, close SSE, clear listeners.
    */
-  dispose(): void {
+  dispose(): Promise<void> {
+    if (this.disposed) return this.serverManager.dispose()
     this.disposed = true
     this.stopHealthPoll()
     this.stopRecovery()
     this.sseClient?.dispose()
-    this.serverManager.dispose()
+    const closing = this.serverManager.dispose()
     this.eventListeners.clear()
     this.stateListeners.clear()
     this.notificationDismissListeners.clear()
@@ -843,9 +889,11 @@ export class ChipMateConnectionService {
     this.client = null
     this.sseClient = null
     this.config = null
+    this.shared = false
     this.info = null
     this.state = "disconnected"
     this.error = null
+    return closing
   }
 
   private setState(state: ConnectionState, error?: Error): void {
@@ -902,6 +950,29 @@ export class ChipMateConnectionService {
     }
   }
 
+  async suspendForLogin(): Promise<void> {
+    if (this.loginSuspension) return this.loginSuspension
+    this.loginGeneration++
+    const task = this.stopForLogin().finally(() => {
+      if (this.loginSuspension === task) this.loginSuspension = undefined
+    })
+    this.loginSuspension = task
+    return task
+  }
+
+  private async stopForLogin(): Promise<void> {
+    this.stopRecovery()
+    this.maintaining = true
+    this.resetConnection()
+    try {
+      await this.serverManager.stopForMaintenance("logout")
+    } finally {
+      this.resetConnection()
+      this.maintaining = false
+      this.setState("disconnected")
+    }
+  }
+
   private resetConnection(): void {
     this.stopHealthPoll()
     this.stopCheckin()
@@ -910,6 +981,7 @@ export class ChipMateConnectionService {
     sse?.disconnect()
     this.client = null
     this.config = null
+    this.shared = false
     this.info = null
     this.permissionDirectories.clear()
     this.questionDirectories.clear()
@@ -935,19 +1007,22 @@ export class ChipMateConnectionService {
   }
 
   private async doConnect(workspaceDir: string): Promise<void> {
+    const generation = this.loginGeneration
     // Never expose a stale SDK client while its replacement server is starting.
     this.resetConnection()
 
     const server = await this.serverManager.getServer()
+    if (generation !== this.loginGeneration) throw new Error("登录已变化，已取消旧连接")
     this.info = { port: server.port }
 
     const config: ServerConfig = {
-      clientID: this.schedulerClientID,
       baseUrl: `http://127.0.0.1:${server.port}`,
+      clientID: (server as { clientId?: string }).clientId ?? this.schedulerClientID,
       password: server.password,
     }
 
     this.config = config
+    this.shared = Boolean(server.clientId)
 
     // Create SDK client with Basic Auth header
     const authHeader = `Basic ${Buffer.from(`chipmate:${server.password}`).toString("base64")}`
@@ -977,6 +1052,10 @@ export class ChipMateConnectionService {
     sse.onEvent((event, directory) => {
       diagnosticConnectionEvent(event, directory)
       if (this.sseClient !== sse) return
+      const current = this.queues.accept(event, directory, (state, root) => {
+        for (const listener of this.eventListeners) listener(state, root)
+      })
+      if (!current) return
       this.handlePermissionEvent(event, directory)
       this.handleQuestionEvent(event, directory)
       for (const listener of this.eventListeners) {

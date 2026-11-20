@@ -1,6 +1,7 @@
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js"
+import { on, onCleanup, For, Show, createEffect, createMemo, createSignal } from "solid-js"
 import { Icon } from "@chipmate/chipmate-ui/icon"
 import { Spinner } from "@chipmate/chipmate-ui/dynamic-spinner"
+import { Button } from "@chipmate/chipmate-ui/button"
 import { Virtualizer, type VirtualizerHandle } from "virtua/solid"
 import { useLanguage } from "../../context/language"
 import { useSession } from "../../context/session"
@@ -27,6 +28,7 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
   const session = useSession()
   const language = useLanguage()
   const [query, setQuery] = createSignal("")
+  const [loadedEarlier, setLoadedEarlier] = createSignal(false)
   const [scrollRef, setScrollRef] = createSignal<HTMLElement>()
   const [virtualizer, setVirtualizer] = createSignal<VirtualizerHandle>()
 
@@ -89,6 +91,20 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
     handle.scrollToIndex(index, { align: "center" })
   })
 
+  // 筛选结果缩短后重置虚拟列表，避免保留远端滚动位置而出现空白。
+  createEffect(
+    on(
+      query,
+      () => {
+        const frame = requestAnimationFrame(() => {
+          if (rows().length) virtualizer()?.scrollToIndex(0, { align: "start" })
+        })
+        onCleanup(() => cancelAnimationFrame(frame))
+      },
+      { defer: true },
+    ),
+  )
+
   const jump = (entry: UserInputEntry) => {
     props.onSelect(entry.messageID)
     props.onClose(false)
@@ -108,7 +124,7 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
     >
       <div data-slot="conversation-navigator-heading">
         <span data-slot="conversation-navigator-title">
-          <Icon name="checklist" size="small" />
+          <Icon name="bullet-list" size="small" />
           <span>{language.t("chat.navigation.title")}</span>
         </span>
         <button
@@ -117,14 +133,34 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
           onClick={() => props.onClose()}
           aria-label={language.t("chat.navigation.close")}
         >
-          <Icon name="chevron-down" size="small" style={{ transform: "rotate(180deg)" }} />
+          <Icon name="close" size="small" />
         </button>
       </div>
 
-      <div data-slot="conversation-navigator-tabs" role="tablist" aria-label={language.t("chat.navigation.title")}>
+      <div
+        data-slot="conversation-navigator-tabs"
+        role="tablist"
+        aria-label={language.t("chat.navigation.title")}
+        onKeyDown={(event) => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
+          event.preventDefault()
+          const next =
+            event.key === "Home"
+              ? "inputs"
+              : event.key === "End"
+                ? "search"
+                : props.mode === "inputs"
+                  ? "search"
+                  : "inputs"
+          props.onModeChange(next)
+          event.currentTarget.querySelector<HTMLButtonElement>(`[data-mode="${next}"]`)?.focus()
+        }}
+      >
         <button
           type="button"
           role="tab"
+          data-mode="inputs"
+          tabIndex={props.mode === "inputs" ? 0 : -1}
           aria-selected={props.mode === "inputs"}
           data-selected={props.mode === "inputs" ? "" : undefined}
           onClick={() => props.onModeChange("inputs")}
@@ -134,6 +170,8 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
         <button
           type="button"
           role="tab"
+          data-mode="search"
+          tabIndex={props.mode === "search" ? 0 : -1}
           aria-selected={props.mode === "search"}
           data-selected={props.mode === "search" ? "" : undefined}
           onClick={() => props.onModeChange("search")}
@@ -197,17 +235,30 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
           </div>
         </Show>
 
-        <Show when={session.loadingOlderMessages() || session.hasOlderMessages()}>
+        <Show when={session.loadingOlderMessages()}>
           <div data-slot="conversation-navigator-loading" role="status">
             <Spinner />
             <span>{language.t("chat.navigation.loadingEarlier")}</span>
           </div>
         </Show>
+        <Show when={session.hasOlderMessages() || session.loadingOlderMessages() || loadedEarlier()}>
+          <Button
+            variant="secondary"
+            size="small"
+            disabled={session.loadingOlderMessages() || !session.hasOlderMessages()}
+            onClick={() => {
+              setLoadedEarlier(true)
+              session.loadOlderMessages()
+            }}
+          >
+            {language.t(session.hasOlderMessages() ? "chat.navigation.loadEarlier" : "task.header.allInputsLoaded")}
+          </Button>
+        </Show>
       </Show>
 
       <Show when={props.mode === "search"}>
         <div data-slot="conversation-navigator-search">
-          <TranscriptSearch onClose={props.onClose} />
+          <TranscriptSearch embedded onClose={props.onClose} />
         </div>
       </Show>
     </section>

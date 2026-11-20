@@ -18,6 +18,7 @@ import { PartID } from "./schema"
 import type { SessionID } from "./schema"
 import { SessionRetry } from "./retry"
 import { recoveryBudget } from "@/chipmate/session/recovery" // chipmate_change
+import { rateLimitDelay } from "@/chipmate/session/rate-limit" // chipmate_change
 import { diagnosticErrors } from "@opencode-ai/core/chipmate/diagnostics/redact" // chipmate_change
 import { requestDiagnostic, requestErrorMetadata } from "@/chipmate/provider/request-diagnostics" // chipmate_change
 import { InstanceState } from "@/effect/instance-state" // chipmate_change
@@ -76,6 +77,7 @@ type Input = {
   // chipmate_change start
   telemetry?: ReviewTelemetry
   snapshotInitialization?: "wait"
+  retryModelRateLimit?: boolean
   billing?: { baseURL: unknown; apiKey: unknown }
   // chipmate_change end
 }
@@ -172,6 +174,7 @@ export const layer = Layer.effect(
         ChipMateSessionProcessor.parseError(e, {
           providerID: input.model.providerID,
           aborted,
+          retryModelRateLimit: input.retryModelRateLimit && !input.assistantMessage.summary,
         })
       const retryParse = (e: unknown) => {
         const error = parse(e)
@@ -742,6 +745,7 @@ export const layer = Layer.effect(
             if (providerError) {
               yield* events.publish(Session.Event.Error, {
                 sessionID: ctx.assistantMessage.sessionID,
+                messageID: ctx.assistantMessage.parentID, // chipmate_change
                 error: providerError,
               })
               yield* status.set(ctx.sessionID, { type: "idle" })
@@ -921,6 +925,20 @@ export const layer = Layer.effect(
       const halt = Effect.fn("SessionProcessor.halt")(function* (e: unknown) {
         // chipmate_change start - internal preflight signal, not a provider error
         if (e instanceof ChipMateSessionOverflow.PreflightError) {
+          if ((yield* config.get()).compaction?.auto === false) {
+            const error = new MessageV2.ContextOverflowError({
+              message: "上下文空间不足，请精简会话或减少输出预算后重试。",
+            }).toObject()
+            ctx.assistantMessage.error = error
+            ctx.assistantMessage.finish = "error"
+            yield* events.publish(Session.Event.Error, {
+              sessionID: ctx.sessionID,
+              messageID: ctx.assistantMessage.parentID,
+              error,
+            })
+            yield* status.set(ctx.sessionID, { type: "idle" })
+            return
+          }
           ctx.needsCompaction = true
           return
         }
@@ -951,17 +969,30 @@ export const layer = Layer.effect(
           if ((yield* config.get()).compaction?.auto === false && !ctx.assistantMessage.summary) {
             ctx.assistantMessage.error = error
             ctx.assistantMessage.finish = "error"
-            yield* events.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
+            // chipmate_change start - 保留产生错误的请求关联。
+            yield* events.publish(Session.Event.Error, {
+              sessionID: ctx.sessionID,
+              messageID: ctx.assistantMessage.parentID,
+              error,
+            })
+            // chipmate_change end
             yield* status.set(ctx.sessionID, { type: "idle" })
             return
           }
           ctx.needsCompaction = true
-          yield* events.publish(Session.Event.Error, { sessionID: ctx.sessionID, error })
+          // chipmate_change start - 精简恢复中的错误仍属于原请求。
+          yield* events.publish(Session.Event.Error, {
+            sessionID: ctx.sessionID,
+            messageID: ctx.assistantMessage.parentID,
+            error,
+          })
+          // chipmate_change end
           return
         }
         ctx.assistantMessage.error = error
         yield* events.publish(Session.Event.Error, {
           sessionID: ctx.assistantMessage.sessionID,
+          messageID: ctx.assistantMessage.parentID, // chipmate_change
           error: ctx.assistantMessage.error,
         })
         yield* status.set(ctx.sessionID, { type: "idle" })
@@ -992,7 +1023,8 @@ export const layer = Layer.effect(
 
         return yield* Effect.gen(function* () {
           // chipmate_change start - publish retry state consistently for provider and empty-response retries
-          const retries = { provider: 0 }
+          const continuous = input.retryModelRateLimit && !ctx.assistantMessage.summary && !streamInput.runtimeToolCall
+          let requests = 0
           const bytes = Buffer.byteLength(JSON.stringify(streamInput.messages))
           const budget = recoveryBudget({ bytes, summary: ctx.assistantMessage.summary })
           const operationId = crypto.randomUUID()
@@ -1005,17 +1037,20 @@ export const layer = Layer.effect(
             directory: (yield* InstanceState.context).directory,
           }
           let failure: unknown
+          const baseline = new Set<string>()
           const setRetry = (info: {
             attempt: number
             message: string
             action?: SessionRetry.Retryable["action"]
             next: number
+            rateLimited?: boolean
           }) => {
+            const number = continuous ? requests : info.attempt
             const diagnostic = Effect.sync(() =>
               requestDiagnostic("模型请求准备重试", {
                 ...diagnosticContext,
-                attempt: info.attempt,
-                limit: budget.limit,
+                attempt: number,
+                ...(info.rateLimited ? { category: "请求限流" } : { limit: budget.limit }),
                 duration: Math.max(0, info.next - Date.now()),
                 result: "等待重试",
               }),
@@ -1024,7 +1059,7 @@ export const layer = Layer.effect(
               Effect.andThen(
                 status.set(ctx.sessionID, {
                   type: "retry",
-                  attempt: info.attempt,
+                  attempt: number,
                   message: info.message,
                   action: info.action,
                   next: info.next,
@@ -1040,15 +1075,18 @@ export const layer = Layer.effect(
               ctx.stepTimer = {}
               yield* status.set(ctx.sessionID, { type: "busy" })
               ctx.step = { reasoning: false, text: false, tool: false }
+              requests++
               // chipmate_change start - recover DeepSeek V4 think tags emitted as ordinary content
               const stream = ChipMateSessionThinking.stream(
                 llm.stream({
                   ...streamInput,
+                  retryModelRateLimit: continuous,
                   diagnostic: {
                     operationId,
-                    attempt: budget.used + 1,
+                    attempt: continuous ? requests : budget.used + 1,
                     limit: budget.limit,
                     messageID: ctx.assistantMessage.id,
+                    parentID: ctx.assistantMessage.parentID, // chipmate_change
                   },
                   preflight: !ctx.assistantMessage.summary,
                 }),
@@ -1080,18 +1118,25 @@ export const layer = Layer.effect(
                   provider: input.model.providerID,
                   parse: retryParse,
                   budget, // chipmate_change - one budget shared with incomplete-response recovery
+                  rateLimitDelay: continuous ? rateLimitDelay : undefined, // chipmate_change
                   ...ChipMateSessionProcessor.retryOpts({
                     sessionID: ctx.sessionID,
                     abort: ac.signal,
                     set: status.set,
-                    used: retries.provider,
                     bytes,
                     summary: ctx.assistantMessage.summary,
                   }),
+                  // chipmate_change start - clear unfinished parts before replaying a limited request
                   set: (info) => {
-                    if (info.attempt > 0) retries.provider += 1
-                    return setRetry(info)
+                    if (!info.rateLimited) return setRetry(info)
+                    return discard(baseline).pipe(
+                      Effect.andThen(Effect.sync(() => {
+                        attempt = ChipMateSessionProcessor.attempt()
+                      })),
+                      Effect.andThen(setRetry(info)),
+                    )
                   },
+                  // chipmate_change end
                 }),
               ),
               Effect.catch((error) =>
@@ -1128,7 +1173,6 @@ export const layer = Layer.effect(
           })
 
           const recover = () => {
-            const baseline = new Set<string>()
             return ChipMateSessionProcessor.recover({
               budget, // chipmate_change - 空响应与传输恢复共用预算
               run: Effect.fn("SessionProcessor.incompleteAttempt")(function* () {
@@ -1162,9 +1206,13 @@ export const layer = Layer.effect(
             ),
             Effect.catch(halt),
             Effect.onInterrupt(() =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 aborted = true
                 ac.abort()
+                // 等待重试时当前请求已结束，由这里记录取消终态。
+                if (continuous && !ctx.assistantMessage.error) {
+                  yield* halt(new DOMException("Aborted", "AbortError"))
+                }
               }),
             ),
             Effect.ensuring(cleanup()),

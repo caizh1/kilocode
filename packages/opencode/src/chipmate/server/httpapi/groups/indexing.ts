@@ -27,12 +27,41 @@ export const ChipMateEmbeddingModelCatalog = Schema.Struct({
 
 const root = "/indexing"
 
+export const IndexStorageAction = Schema.Struct({
+  action: Schema.Literals(["retry", "cancel", "delete", "enable", "location", "project"]),
+  revision: Schema.Int,
+  location: Schema.optional(Schema.String),
+})
+
+const IndexStorageRow = Schema.Struct({
+  workspace: Schema.String,
+  home: Schema.String,
+  root: Schema.String,
+  custom: Schema.optional(Schema.String),
+  phase: Schema.Literals(["ready", "legacy", "copying", "verifying", "waiting", "blocked", "cancelled", "release", "paused"]),
+  message: Schema.optional(Schema.String),
+  copied: Schema.Number,
+  total: Schema.Number,
+  code: Schema.Number,
+  documents: Schema.Number,
+  released: Schema.Number,
+  releasedFrom: Schema.optional(Schema.String),
+  crossVolume: Schema.optional(Schema.Boolean),
+  availableChange: Schema.optional(Schema.Number),
+  pendingDeletion: Schema.optional(Schema.Boolean),
+  used: Schema.Number,
+  revision: Schema.Int,
+  vectorDirectory: Schema.optional(Schema.String),
+  remoteVectors: Schema.optional(Schema.Boolean),
+})
+
 export const IndexingPaths = {
   status: `${root}/status`,
   documentsRebuild: `${root}/documents/rebuild`,
   documentDiagnostics: `${root}/documents/diagnostics/:runId`,
   models: `${root}/models`,
   warnings: `${root}/warnings`,
+  storage: `${root}/storage`,
 } as const
 
 export const IndexingApi = HttpApi.make("indexing")
@@ -97,6 +126,20 @@ export const IndexingApi = HttpApi.make("indexing")
             description: "Trigger a rebuild of the configured workspace document RAG index.",
           }),
         ),
+      )
+      .add(
+        HttpApiEndpoint.get("storage", IndexingPaths.storage, {
+          query: WorkspaceRoutingQuery,
+          success: Schema.Struct({
+            projects: Schema.Array(IndexStorageRow),
+            backup: Schema.optional(Schema.Struct({ directory: Schema.String, bytes: Schema.Number })),
+          }),
+        }).annotateMerge(OpenApi.annotations({ identifier: "indexing.storage.list", summary: "List local project indexes" })),
+        HttpApiEndpoint.post("storageAction", IndexingPaths.storage, {
+          query: WorkspaceRoutingQuery,
+          payload: IndexStorageAction,
+          success: Schema.Union([Schema.Struct({ ok: Schema.Literal(true) }), Schema.Struct({ error: Schema.String })]),
+        }).annotateMerge(OpenApi.annotations({ identifier: "indexing.storage.action", summary: "Manage a local project index" })),
       )
       .annotateMerge(
         OpenApi.annotations({

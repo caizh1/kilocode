@@ -13,6 +13,7 @@ import type { LLMEvent, ProviderMetadata, Usage } from "@opencode-ai/llm"
 import type { ProviderV2 } from "@opencode-ai/core/provider"
 import { SessionRetry } from "@/session/retry"
 import { recoveryBudget, type RecoveryBudget } from "./recovery"
+import { classifyRateLimit, nativeRateLimitError } from "./rate-limit"
 import { errorCategory } from "@opencode-ai/core/chipmate/diagnostics/errors"
 import { requestErrorMetadata } from "@/chipmate/provider/request-diagnostics"
 import {
@@ -319,20 +320,25 @@ export namespace ChipMateSessionProcessor {
     })
   }
 
-  export function parseError(error: unknown, input: { providerID: ProviderV2.ID; aborted: boolean }) {
+  export function parseError(error: unknown, input: { providerID: ProviderV2.ID; aborted: boolean; retryModelRateLimit?: boolean }) {
     if (!(error instanceof IncompleteResponseError)) {
       const metadata = requestErrorMetadata(error)
-      const original = MessageV2.fromError(error, input)
+      const native = input.retryModelRateLimit ? nativeRateLimitError(error) : undefined
+      const original = native ?? MessageV2.fromError(error, input)
       const parsed =
         original.name === "UnknownError" && metadata
           ? new MessageV2.APIError({ message: "模型请求失败：原因未明", isRetryable: false }).toObject()
           : original
       if (!MessageV2.APIError.isInstance(parsed)) return parsed
       const category = metadata?.category ?? errorCategory(error)
-      const permanent = ["证书错误", "鉴权失败", "请求错误", "用户取消"].includes(category)
+      const rateLimit = input.retryModelRateLimit ? classifyRateLimit(parsed) : undefined
+      const requiresAction = rateLimit === "permanent" || Boolean(native?.data.metadata?.retryBlocked)
+      const permanent = requiresAction || ["证书错误", "鉴权失败", "请求错误", "用户取消"].includes(category)
       const wait = SessionRetry.delay(1, parsed)
-      const long = wait > 60_000
-      const summary = metadata
+      const long = wait > 60_000 && rateLimit !== "temporary" && !requiresAction
+      const summary = requiresAction && metadata
+        ? "模型服务拒绝请求，请检查余额、配额或登录状态"
+        : metadata
         ? `模型请求失败：${category}${metadata.code ? `（${metadata.code}）` : ""}`
         : parsed.data.message
       return new MessageV2.APIError({
@@ -343,7 +349,7 @@ export namespace ChipMateSessionProcessor {
           ...parsed.data.metadata,
           ...metadata,
           category,
-          ...(permanent || long ? { retryBlocked: long ? "服务要求等待超过 60 秒" : category } : {}),
+          ...(permanent || long ? { retryBlocked: long ? "服务要求等待超过 60 秒" : requiresAction ? summary : category } : {}),
         },
       }).toObject()
     }

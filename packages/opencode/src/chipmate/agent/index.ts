@@ -152,6 +152,8 @@ export const readOnlyBash: Record<string, "allow" | "ask" | "deny"> = {
 function askGuard(mcp: Record<string, "allow" | "ask" | "deny"> = {}) {
   return Permission.fromConfig({
     "*": "deny",
+    chipmate_local_recall: "allow",
+    recall: "ask",
     scheduled_task: "allow",
     bash: readOnlyBash,
     read: {
@@ -234,6 +236,8 @@ export function hardenPlan(
 function planGuard(worktree: string, mcp: Record<string, "allow" | "ask" | "deny"> = {}) {
   return Permission.fromConfig({
     "*": "deny",
+    chipmate_local_recall: "allow",
+    recall: "ask",
     question: "allow",
     suggest: "allow",
     skill: "allow",

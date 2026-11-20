@@ -7,6 +7,7 @@ import { Flock } from "./util/flock"
 import { markNoIndex } from "./chipmate/spotlight" // chipmate_change
 import { ensureRealDir } from "./chipmate/global" // chipmate_change
 import { Product } from "./chipmate/product" // chipmate_change
+import { admitStorageRuntime } from "./chipmate/storage-migration/admission" // chipmate_change
 import { Flag } from "./flag/flag"
 import { makeGlobalNode } from "./effect/app-node"
 
@@ -21,6 +22,7 @@ const app = "chipmate" // chipmate_change
 // regen that runs during `bun run extension`).
 const clean = (p: string | undefined) => p?.replace(/[\r\n]+/g, "")
 const root = Product.root() // chipmate_change
+await admitStorageRuntime() // chipmate_change - 业务目录首次写入前取得目录级准入
 const data = root ? path.join(root, "data") : path.join(clean(xdgData)!, app) // chipmate_change
 const cache = root ? path.join(root, "cache") : path.join(clean(xdgCache)!, app) // chipmate_change
 const config = root ? path.join(root, "config") : path.join(clean(xdgConfig)!, app) // chipmate_change

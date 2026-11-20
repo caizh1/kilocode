@@ -5,13 +5,16 @@ import type { Scope } from "./store"
 
 type Client = { id: string; scope: Scope; expires: number }
 const clients = new Map<string, Client>()
-export function registerClient(id: string, profile: string, directory: string): Client {
-  const scope = {
+export function schedulerScope(profile: string, directory: string): Scope {
+  return {
     key: createHash("sha256")
       .update(JSON.stringify([process.env.CHIPMATE_SHARED_EDITOR_ACCOUNT ?? "local", profile]))
       .digest("hex"),
     directory: realpathSync(directory),
   }
+}
+export function registerClient(id: string, profile: string, directory: string): Client {
+  const scope = schedulerScope(profile, directory)
   const client = { id: `${id}:${scope.directory}`, scope, expires: Date.now() + 30_000 }
   clients.set(client.id, client)
   return client

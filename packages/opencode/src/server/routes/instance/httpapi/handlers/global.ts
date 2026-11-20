@@ -1,3 +1,4 @@
+import { editorEventVisible } from "@/chipmate/editor-ownership" // chipmate_change
 import { Config } from "@/config/config"
 import { GlobalBus, type GlobalEvent as GlobalBusEvent } from "@/bus/global"
 import { EffectBridge } from "@/effect/bridge"
@@ -7,6 +8,7 @@ import * as ProviderSave from "@/chipmate/server/provider-save-lifecycle" // chi
 import { disconnect } from "@/chipmate/server/sse" // chipmate_change
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { MemoryDebug } from "@/chipmate/memory-debug" // chipmate_change
+import { ChipMateSession } from "@/chipmate/session" // chipmate_change
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Effect, Queue, Schema } from "effect"
 import * as Stream from "effect/Stream"
@@ -47,9 +49,23 @@ function eventResponse(request: HttpServerRequest.HttpServerRequest) {
     // chipmate_change end
     yield* Effect.logInfo("global event connected")
     const events = Stream.callback<GlobalBusEvent>((queue) => {
-      const handler = (event: GlobalBusEvent) => Queue.offerUnsafe(queue, event)
+      const handler = (event: GlobalBusEvent) => editorEventVisible(event, request.headers["x-chipmate-client-id"]) && Queue.offerUnsafe(queue, event) // chipmate_change
       return Effect.acquireRelease(
-        Effect.sync(() => GlobalBus.on("event", handler)),
+        // chipmate_change start - 先订阅再同步重放，避免重连时丢失队列变更。
+        Effect.sync(() => {
+          GlobalBus.on("event", handler)
+          for (const state of ChipMateSession.queueSnapshots()) {
+            Queue.offerUnsafe(queue, {
+              directory: state.directory,
+              payload: {
+                id: EventV2.ID.create(),
+                type: "session.queue.changed",
+                properties: state.properties,
+              },
+            })
+          }
+        }),
+        // chipmate_change end
         () => Effect.sync(() => GlobalBus.off("event", handler)),
       )
     })
