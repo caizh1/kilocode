@@ -996,11 +996,12 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
    */
   public setSessionDirectory(sessionId: string, directory: string): void {
     const dir = this.getIndexingDirectory()
-    this.aborts.preserve(sessionId, this.sessionStatusMap.get(sessionId), this.getWorkspaceDirectory(sessionId))
+    const previous = this.getWorkspaceDirectory(sessionId)
+    this.aborts.preserve(sessionId, this.sessionStatusMap.get(sessionId), previous)
     this.indexing.authoritative.add(sessionId)
     this.indexing.local.delete(sessionId)
     this.sessionDirectories.set(sessionId, directory)
-    this.requirements.clear()
+    if (previous !== directory) this.requirements.clear()
     this.updateIndexingTarget(dir)
     if (this.connectionState === "connected") void this.fetchAndSendSandboxStatus(sessionId)
   }
@@ -2614,7 +2615,8 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       })
       .catch((e: unknown) => console.warn("[ChipMate New] ChipMateProvider: getSession failed (non-critical):", e))
     this.postMessage({ type: "workspaceDirectoryChanged", directory: this.getWorkspaceDirectory(sessionID) })
-    this.requirements.clear()
+    // 侧聊从临时面板绑定到正式会话仍在同一目录，已有要求检查继续有效。
+    if (this.opts.pendingSideChat?.directory !== dir) this.requirements.clear()
     const statusRevision = this.sessionStatusRevision
     const connectionGeneration = this.connectionGeneration
     const client = this.client
