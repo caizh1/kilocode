@@ -1,3 +1,4 @@
+import * as SideChatHistory from "../chipmate/session/side-chat-history" // chipmate_change
 export * as Database from "./database"
 
 import { EffectDrizzleSqlite } from "@opencode-ai/effect-drizzle-sqlite"
@@ -35,6 +36,7 @@ const layer = (filename: string) => Layer.effect( // chipmate_change
     yield* db.run("PRAGMA foreign_keys = ON")
     yield* db.run("PRAGMA wal_checkpoint(PASSIVE)")
     yield* DatabaseMigration.apply(db)
+    yield* SideChatHistory.install(db) // chipmate_change - setup history versioning for new and upgraded databases
     yield* compat(db) // chipmate_change - keep the shared database usable by released CLIs
     yield* Effect.promise(() => recordStorageDatabase(filename)) // chipmate_change
 

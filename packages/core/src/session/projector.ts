@@ -288,7 +288,7 @@ const layer = Layer.effectDiscard(
         yield* db
           .insert(MessageTable)
           .values({ id, session_id: sessionID, time_created, data })
-          .onConflictDoUpdate({ target: MessageTable.id, set: { data } })
+          .onConflictDoUpdate({ target: MessageTable.id, set: { data }, setWhere: eq(MessageTable.session_id, sessionID) }) // chipmate_change - inherited history cannot rewrite its source
           .run()
           .pipe(Effect.orDie)
       }),
@@ -336,6 +336,7 @@ const layer = Layer.effectDiscard(
         const sessionID = event.data.part.sessionID
         const data = partData(event.data.part)
         const row = yield* db.select().from(PartTable).where(eq(PartTable.id, id)).get().pipe(Effect.orDie)
+        if (row && row.session_id !== sessionID) return // chipmate_change - protect the owner of a referenced part
         yield* db
           .insert(PartTable)
           .values({ id, message_id: messageID, session_id: sessionID, time_created: event.data.time, data })

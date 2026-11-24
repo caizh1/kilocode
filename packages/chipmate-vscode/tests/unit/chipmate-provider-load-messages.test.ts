@@ -297,19 +297,24 @@ describe("侧边对话", () => {
     const coordinator = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: "/repo" } } as never)
     const { provider, internal, sent } = makeProvider(client, coordinator)
     provider.registerSession(parent as never, true)
-    const open = spyOn(vscode.commands, "executeCommand").mockResolvedValue(true)
+    const open = spyOn(vscode.commands, "executeCommand").mockImplementation(async (command, arg) => {
+      expect(command).toBe("chipmate.v2.openPendingSideChat")
+      const request = arg as { parent: string; operationID: string; prepare: () => Promise<unknown> }
+      expect(request.parent).toBe(parent.id)
+      expect(request.operationID).toBe(operations[0] ?? request.operationID)
+      if (!operations.length) expect(sent.some(({ type }) => type === "sideChat.opened")).toBe(false)
+      return request.prepare() as never
+    })
     try {
       await internal.openSideChat({ sessionID: parent.id })
       if (failures === 3) {
         expect(sent.at(-1)).toMatchObject({ type: "sideChat.failed", sessionID: parent.id })
-        expect(open).not.toHaveBeenCalled()
         await internal.openSideChat({ sessionID: parent.id })
       }
       expect(operations).toHaveLength(failures + 1)
       expect(operations[0]).toBeTruthy()
       expect(new Set(operations).size).toBe(1)
-      expect(open).toHaveBeenCalledTimes(1)
-      expect(open).toHaveBeenCalledWith("chipmate.v2.openSideChatPanel", side.id, parent.directory, undefined)
+      expect(open).toHaveBeenCalledTimes(failures === 3 ? 2 : 1)
       expect(sent.at(-1)).toMatchObject({ type: "sideChat.opened", sessionID: parent.id })
     } finally {
       open.mockRestore()

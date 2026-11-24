@@ -228,3 +228,72 @@ test("运行中的主会话可分出侧聊，且一次人工确认让结论到�
     provider.stop(true)
   }
 }, 30_000)
+
+test("同一个父会话的两个历史版本在编辑与删除后仍分别可读", async () => {
+  const model = Bun.serve({
+    port: 0, hostname: "127.0.0.1", fetch: () => response("本次固定历史已写入。"),
+  })
+  await using dir = await tmpdir({
+    git: true,
+    init: async (folder) => {
+      await Bun.write(`${folder}/opencode.json`, JSON.stringify({
+        enabled_providers: ["alibaba"], model: "alibaba/qwen-plus", permission: "allow",
+        provider: { alibaba: { options: { apiKey: "test-key", baseURL: `${model.url.origin}/v1` } } },
+      }))
+    },
+  })
+  const directory = dir.path
+  const server = HttpRouter.toWebHandler(HttpApiApp.routes, { disableLogger: true })
+  const client = createChipMateClient({
+    baseUrl: "http://localhost", directory,
+    fetch: ((request: Request) => server.handler(request, HttpApiApp.context)) as unknown as typeof fetch,
+  })
+  try {
+    const parent = (await client.session.create({ directory, title: "冻结历史测试" }, directoryOptions)).data
+    await client.session.promptAsync({
+      directory, sessionID: parent.id, agent: "code", parts: [{ type: "text", text: "第一个版本" }],
+    }, directoryOptions)
+    const first = await eventually(async () => {
+      const items = (await client.session.messages({ directory, sessionID: parent.id }, directoryOptions)).data
+      if (!items.some(({ info }) => info.role === "assistant" && info.time.completed)) return
+      return items.find(({ info }) => info.role === "user")
+    }, "主会话完成回复")
+    const msg = first.info.id
+    const part = first.parts.find((part) => part.type === "text")!
+    const open = async () => (await client.session.sideChat({
+      directory, sessionID: parent.id, operationID: crypto.randomUUID(),
+    }, directoryOptions)).data
+    const a = await open()
+    await client.part.update({
+      directory, sessionID: parent.id, messageID: msg, partID: part.id,
+      part: { id: part.id, sessionID: parent.id, messageID: msg, type: "text", text: "第二个版本" },
+    }, directoryOptions)
+    const b = await open()
+    for (const [side, value] of [[a, "第一个版本"], [b, "第二个版本"]] as const) {
+      const page = await client.session.messages({ sessionID: side.id, directory, limit: 1 }, directoryOptions)
+      expect(page.data[0]?.parts).toMatchObject([{ metadata: { sideChatBoundary: true } }])
+      const next = await client.session.messages({
+        sessionID: side.id, directory, limit: 2, before: page.response.headers.get("X-Next-Cursor")!,
+      }, directoryOptions)
+      expect(next.data[0]?.parts).toMatchObject([{ text: value }])
+      const own = await client.session.messages({ sessionID: side.id, directory, ownOnly: "true" }, directoryOptions)
+      expect(own.data).toHaveLength(1)
+    }
+    const edit = await client.part.update({
+      directory, sessionID: a.id, messageID: msg, partID: part.id,
+      part: { id: part.id, sessionID: a.id, messageID: msg, type: "text", text: "越界修改" },
+    })
+    expect(edit.response.status).toBe(400)
+    await client.session.delete({ sessionID: parent.id, directory }, directoryOptions)
+    const left = await client.session.message({ sessionID: a.id, directory, messageID: msg }, directoryOptions)
+    const right = await client.session.message({ sessionID: b.id, directory, messageID: msg }, directoryOptions)
+    expect(left.data.parts).toMatchObject([{ text: "第一个版本" }])
+    expect(right.data.parts).toMatchObject([{ text: "第二个版本" }])
+    await client.session.delete({ sessionID: a.id, directory }, directoryOptions)
+    const retained = await client.session.message({ sessionID: b.id, directory, messageID: msg }, directoryOptions)
+    expect(retained.data.parts).toMatchObject([{ text: "第二个版本" }])
+  } finally {
+    await server.dispose()
+    model.stop(true)
+  }
+}, 30_000)

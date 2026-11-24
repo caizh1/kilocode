@@ -2390,6 +2390,7 @@ export const dict = {
   "chat.search.searchingHistory": "Searching earlier messages…",
   "chat.side.open": "Open side chat",
   "chat.side.title": "Side chats",
+  "chat.side.retry": "Retry",
   "chat.side.opening": "Opening side chat…",
   "chat.side.failed": "Could not open side chat.",
   "chat.side.ask": "Ask in side chat",

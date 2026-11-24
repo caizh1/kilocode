@@ -2291,6 +2291,7 @@ export const dict = {
   "chat.search.searchingHistory": "正在搜索更早的消息…",
   "chat.side.open": "打开侧边对话",
   "chat.side.title": "侧边对话",
+  "chat.side.retry": "重试",
   "chat.side.opening": "正在打开侧边对话…",
   "chat.side.failed": "打开侧边对话失败。",
   "chat.side.ask": "在侧聊中提问",

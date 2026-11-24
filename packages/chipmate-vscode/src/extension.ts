@@ -1,3 +1,4 @@
+import type { PendingSideChat } from "./chipmate-provider/options"
 import { sideChatMetadata } from "./shared/side-chat"
 import { initializeEnterpriseLogin, registerEnterpriseCommand } from "./services/enterprise-login"
 import { initializeDiagnostics, diagnostic } from "./services/diagnostics/record"
@@ -402,7 +403,7 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
     }),
   )
 
-  const openMainEditor = (key: SessionSurfaceKey, options?: Pick<MainEditorDependencies, "beside" | "selection">) =>
+  const openMainEditor = (key: SessionSurfaceKey, options?: Pick<MainEditorDependencies, "beside" | "selection" | "pendingSideChat" | "bindSide" | "directory">) =>
     openChipMateInMainEditor({
       ...options,
       key,
@@ -422,6 +423,19 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
     async (sessionID: string, directory: string, selection?: string) => {
       provider.setSessionDirectory(sessionID, directory)
       return openMainEditor({ kind: "session", id: sessionID }, { beside: true, selection })
+    },
+  ))
+  context.subscriptions.push(vscode.commands.registerCommand(
+    "chipmate.v2.openPendingSideChat",
+    async (pendingSideChat: PendingSideChat) => {
+      const { directory, operationID } = pendingSideChat
+      const key = { kind: "draft", id: `side-pending:${operationID}` } as const
+      const result: { side?: Awaited<ReturnType<PendingSideChat["prepare"]>> } = {}
+      const opened = await openMainEditor(key, {
+        beside: true, pendingSideChat, bindSide: (side) => { result.side = side },
+        directory,
+      })
+      return opened ? result.side : undefined
     },
   ))
   const returnToSidebar = (key: SessionSurfaceKey) =>
@@ -872,6 +886,9 @@ export async function deactivate() {
 type MainEditorDependencies = {
   beside?: boolean
   selection?: string
+  directory?: string
+  pendingSideChat?: PendingSideChat
+  bindSide?: (side: Awaited<ReturnType<PendingSideChat["prepare"]>>) => void
   key: SessionSurfaceKey
   context: vscode.ExtensionContext
   connectionService: ChipMateConnectionService
@@ -933,11 +950,12 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
     dark: vscode.Uri.joinPath(input.context.extensionUri, "assets", "icons", "chipmate-dark.svg"),
   }
   const surfaceId = `main:${randomUUID()}`
-  let side = false
+  let side = Boolean(input.pendingSideChat)
   const title = panelTitleHandler(panel, "ChipMate · ")
   const tabProvider = new ChipMateProvider(input.context.extensionUri, input.connectionService, input.context, {
     tabTitle: (value) => title(side ? "侧边对话" : value),
-    projectDirectory: input.saved.directory,
+    projectDirectory: input.directory ?? input.saved.directory,
+    pendingSideChat: input.pendingSideChat,
     surface: {
       id: surfaceId,
       kind: "main-editor",
@@ -989,10 +1007,14 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
   panel.onDidDispose(() => {
     input.sessionSurfaces.releasePanelFor(panel)
     input.tabPanels.delete(panel)
+    tabProvider.finishSidePreparation()
+    tabProvider.setSidePreparationRetry(undefined)
     tabProvider.dispose()
   })
+  const preparing = input.pendingSideChat && prepareSideChat(input.pendingSideChat, tabProvider)
   let key = input.sessionSurfaces.resolveKey(input.key)
   try {
+    if (preparing) return await activatePendingSideChat(input, tabProvider, surfaceId, key, preparing)
     const draftRevision = await input.sessionSurfaces.loadDraftRevision(key)
     await tabProvider.waitForReady()
     key = input.sessionSurfaces.resolveKey(key)
@@ -1024,6 +1046,69 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
     void vscode.window.showErrorMessage(`无法在主编辑区打开该会话：${detail}`)
     return false
   }
+}
+
+type PreparedSideChat = { session: Awaited<ReturnType<PendingSideChat["prepare"]>> } | { error: unknown }
+
+function prepareSideChat(pending: PendingSideChat, provider: ChipMateProvider): Promise<PreparedSideChat> {
+  const preparing = pending.prepare().then(
+    (session) => ({ session }),
+    (error: unknown) => ({ error }),
+  )
+  provider.setPreparedSideBackend(preparing.then((result) => "session" in result ? result.session : undefined))
+  return preparing
+}
+
+async function activatePendingSideChat(
+  input: AttachMainEditorDependencies,
+  provider: ChipMateProvider,
+  surfaceId: string,
+  key: SessionSurfaceKey,
+  preparing: Promise<PreparedSideChat>,
+) {
+  // 新侧聊草稿没有其他面板持有，可在加载 Webview 前授予输入权限。
+  input.sessionSurfaces.prepareMain(key)
+  input.sessionSurfaces.claimMain(key, surfaceId)
+  const closed = new Promise<false>((resolve) => input.panel.onDidDispose(() => resolve(false)))
+  const bind = async () => {
+    await provider.waitForReady()
+    if (input.sessionSurfaces.panel(key) !== input.panel) return false
+    return bindPreparedSideChat(input, provider, key, preparing)
+  }
+  return Promise.race([closed, bind()])
+}
+
+async function bindPreparedSideChat(
+  input: AttachMainEditorDependencies,
+  provider: ChipMateProvider,
+  key: SessionSurfaceKey,
+  preparing: Promise<PreparedSideChat>,
+): Promise<boolean> {
+  const result = await preparing
+  if (input.sessionSurfaces.panel(key) !== input.panel) return false
+  if ("error" in result) {
+    provider.finishSidePreparation()
+    provider.setSidePreparationRetry(async () => {
+      provider.postMessage({ type: "sideChat.preparing", parent: input.pendingSideChat?.parent })
+      const next = prepareSideChat(input.pendingSideChat!, provider)
+      await bindPreparedSideChat(input, provider, key, next)
+    })
+    provider.postMessage({ type: "sideChat.preparing", parent: input.pendingSideChat?.parent,
+      error: result.error instanceof Error ? result.error.message : String(result.error),
+    })
+    provider.postMessage({ type: "sideChat.composerReady" })
+    return false
+  }
+  const session = result.session
+  const bound = { kind: "session", id: session.id } as const
+  provider.setSessionDirectory(session.id, session.directory)
+  provider.registerSession(session, true, key.id)
+  input.sessionSurfaces.promote(key, bound, { directory: session.directory })
+  provider.postMessage({ type: "sideChat.preparing" })
+  provider.finishSidePreparation(session)
+  provider.postMessage({ type: "sideChat.composerReady" })
+  input.bindSide?.(session)
+  return true
 }
 
 async function returnChipMateToSidebar(input: {

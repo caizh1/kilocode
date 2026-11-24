@@ -74,12 +74,14 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const [selectionTarget, setSelectionTarget] = createSignal<TextSelection>()
   const navigateSelection = (selection: TextSelection) => setSelectionTarget({ ...selection })
   const id = () => session.currentSessionID()
-  const sideParent = () => session.sessions().find((item) => item.id === id())?.sideChatParent
+  const [preparingSide, setPreparingSide] = createSignal<{ parent?: string; error?: string }>()
+  const sideParent = () => session.sessions().find((item) => item.id === id())?.sideChatParent ?? preparingSide()?.parent
   const sideAvailable = () => id() && !readonly() && !sideParent() && !worktreeMode && !props.pendingSessionID
   const [selection, setSelection] = createSignal("")
   const [opening, setOpening] = createSignal(false)
   const [sideError, setSideError] = createSignal("")
   onCleanup(vscode.onMessage((message) => {
+    if (message.type === "sideChat.preparing") setPreparingSide(message.parent ? message : undefined)
     if ((message.type === "sideChat.opened" || message.type === "sideChat.failed") && message.sessionID === id()) {
       setOpening(false)
       setSideError(message.type === "sideChat.failed" ? message.message : "")
@@ -436,7 +438,19 @@ export const ChatView: Component<ChatViewProps> = (props) => {
           </Show>
           <TaskHeader readonly={readonly()} navigation={!readonly()} />
           <SessionSurfaceBanner readonly={props.readonly === true} side={!!sideParent()} />
-          <Show when={sideParent()}>
+          <Show when={preparingSide()}>
+          {(status) => (
+            <div role={status().error ? "alert" : "status"}>
+              {status().error ?? language.t("chat.side.opening")}
+              <Show when={status().error}>
+                <button type="button" onClick={() => vscode.postMessage({ type: "sideChat.retry" })}>
+                  {language.t("chat.side.retry")}
+                </button>
+              </Show>
+            </div>
+          )}
+        </Show>
+        <Show when={sideParent()}>
             {(parent) => (
               <div class="side-chat-parent">
                 {language.t("chat.side.parent")} · {session.sessions().find((item) => item.id === parent())?.title ?? language.t("chat.side.parentFallback")}

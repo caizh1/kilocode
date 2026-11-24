@@ -1,3 +1,5 @@
+import { readInheritedBody } from "@/chipmate/session/side-chat-body" // chipmate_change
+import { getSnapshot } from "@/chipmate/session/side-chat-history" // chipmate_change
 import { readHistoryBody } from "@/chipmate/session/history-body" // chipmate_change
 import { lastUserAgent } from "@/chipmate/session/history-metadata" // chipmate_change
 import { runInEditor, canAnswerInEditor, requireEditorClient } from "@/chipmate/editor-ownership" // chipmate_change
@@ -142,7 +144,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       }
       yield* requireSession(ctx.params.sessionID)
       if (ctx.query.limit === undefined || ctx.query.limit === 0) {
-        return yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
+        return yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID, ownOnly: ctx.query.ownOnly === "true" }))
       }
 
       const page = yield* SessionError.mapStorageNotFound(
@@ -151,6 +153,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           limit: ctx.query.limit,
           before: ctx.query.before,
           bodyLimit: ctx.query.bodyLimit, // chipmate_change
+          ownOnly: ctx.query.ownOnly === "true", // chipmate_change
         }),
       )
       if (!page.cursor) return page.items
@@ -262,9 +265,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const input = { sessionID: ctx.params.sessionID, operationID: ctx.payload.operationID ?? crypto.randomUUID(), sideConversation: true } as const
       const completed = yield* SessionError.mapFork(Session.findCompletedFork(input))
       if (completed) return completed
-      return yield* SessionError.mapFork(session.fork(input)).pipe(
+      const side = yield* SessionError.mapFork(session.fork(input)).pipe(
         Effect.catchTag("NotFoundError", (error) => SessionError.mapStorageNotFound(Effect.fail(error))),
       )
+      yield* MessageV2.preloadSideContext(side.id).pipe(Effect.forkIn(scope))
+      return side
     })
     // chipmate_change end
 
@@ -528,6 +533,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       ) {
         return yield* new HttpApiError.BadRequest({})
       }
+      // chipmate_change start - inherited history is read-only and shares source IDs
+      if ((yield* getSnapshot(ctx.params.sessionID)) && !(yield* session.getPart(ctx.params))) {
+        return yield* new HttpApiError.BadRequest({})
+      }
+      // chipmate_change end
       return yield* session.updatePart(payload)
     })
 
@@ -546,7 +556,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("todo", todo)
       .handle("diff", diff)
       .handle("messages", messages)
-      .handle("bodyChunk", (ctx) => SessionError.mapStorageNotFound(readHistoryBody({ ...ctx.params, ...ctx.query }))) // chipmate_change
+      .handle("bodyChunk", (ctx) => SessionError.mapStorageNotFound(
+        readHistoryBody({ ...ctx.params, ...ctx.query }).pipe(
+          Effect.catchTag("NotFoundError", (error) => readInheritedBody({ ...ctx.params, ...ctx.query }, error)),
+        ),
+      )) // chipmate_change
       .handle("message", message)
       .handleRaw("create", createRaw)
       .handle("remove", remove)

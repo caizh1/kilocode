@@ -1460,6 +1460,8 @@ export type WebviewMessage =
         | "enterpriseAuthCopyLink"
         | "enterpriseAuthCancel"
     }
+  | { type: "sideChat.composerSend"; text: string; messageID: string }
+  | { type: "sideChat.retry" }
   | { type: "sideChat.open"; sessionID: string; sideID?: string; question?: string; selection?: string; commandText?: string }
   | DiagnosticRequest
   | AppearanceRequest

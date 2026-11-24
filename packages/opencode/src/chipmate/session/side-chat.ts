@@ -1,7 +1,7 @@
 import type { Session } from "@/session/session"
 import type { MessageV2 } from "@/session/message-v2"
 import { MessageID, SessionID } from "@/session/schema"
-import { prepareForkedPart } from "./fork"
+import { ChipMatePartLifecycle } from "./part-lifecycle"
 
 export const sideChatKey = "chipmate.sideChat"
 export const sideChatBoundary =
@@ -37,5 +37,5 @@ export function sideChatPart(part: MessageV2.Part): MessageV2.Part | undefined {
       }
     }
   }
-  return prepareForkedPart(part)
+  return ChipMatePartLifecycle.transient(part) ? undefined : part
 }

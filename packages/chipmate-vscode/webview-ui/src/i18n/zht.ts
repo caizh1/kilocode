@@ -2177,6 +2177,7 @@ export const dict = {
   "chat.search.searchingHistory": "正在搜尋較早的訊息…",
   "chat.side.open": "開啟側邊對話",
   "chat.side.title": "側邊對話",
+  "chat.side.retry": "重試",
   "chat.side.opening": "正在開啟側邊對話…",
   "chat.side.failed": "開啟側邊對話失敗。",
   "chat.side.ask": "在側邊對話中提問",

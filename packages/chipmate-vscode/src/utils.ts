@@ -1,3 +1,4 @@
+import { sideChatComposer } from "./chipmate-provider/side-chat-composer"
 import * as crypto from "crypto"
 import * as vscode from "vscode"
 import { readAppearance } from "./appearance"
@@ -46,12 +47,14 @@ export function buildWebviewHtml(
     extraStyles?: string
     nativeNavigation?: boolean
     audio?: boolean
+    earlySideChat?: { quote?: string }
   },
 ): string {
   const appearance = readAppearance()
   const frame = (name: string) => vscode.Uri.joinPath(opts.iconsBaseUri, "..", "appearance", name)
   const nonce = getNonce()
   const csp = buildCspString(webview.cspSource, nonce, opts.port, opts.audio)
+  const stylesheet = `<link rel="stylesheet" href="${opts.styleUri}">`
   const markdownWorkerUri = opts.workerUri.toString().replace(/shiki-worker\.js$/, "markdown-shiki-worker.js")
 
   return `<!DOCTYPE html>
@@ -60,7 +63,7 @@ export function buildWebviewHtml(
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="${csp}">
-  <link rel="stylesheet" href="${opts.styleUri}">
+  ${opts.earlySideChat ? "" : stylesheet}
   <title>${opts.title}</title>
   <style>
     ${fontStyle()}
@@ -97,7 +100,9 @@ export function buildWebviewHtml(
   </style>
 </head>
 <body>
+  ${opts.earlySideChat ? sideChatComposer(nonce, vscode.env.language.toLowerCase().startsWith("zh"), opts.earlySideChat.quote) : ""}
   <div id="root"></div>
+  ${opts.earlySideChat ? stylesheet : ""}
   <script nonce="${nonce}">window.ICONS_BASE_URI = "${opts.iconsBaseUri}"; window.CHIPMATE_LOADING_MOTION_URI = "${opts.motionBaseUri}"; window.CHIPMATE_SHIKI_WORKER_URI = "${opts.workerUri}"; window.CHIPMATE_MARKDOWN_SHIKI_WORKER_URI = "${markdownWorkerUri}"; window.CHIPMATE_EXTENSION_VERSION = ${JSON.stringify(opts.extensionVersion ?? "")}; window.CHIPMATE_CSP_NONCE = "${nonce}";</script>
   <script${opts.scriptUri.toString().endsWith("/webview.js") ? ' type="module"' : ""} nonce="${nonce}" src="${opts.scriptUri}"></script>
 </body>

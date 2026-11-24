@@ -358,6 +358,9 @@ export interface ActionMessage {
 
 export interface SetChatBoxMessage {
   type: "setChatBoxMessage"
+  selectionStart?: number
+  selectionEnd?: number
+  focused?: boolean
   selections?: TextSelection[]
   text: string
   /**
@@ -1386,6 +1389,9 @@ export type ExtensionMessage =
         statistics?: { pending: number; lost: number; lastSuccess?: number; error?: string }
       }
     }
+  | { type: "sideChat.composerReady" }
+  | { type: "sideChat.composerResult"; ok?: boolean; error?: string }
+  | { type: "sideChat.preparing"; parent?: string; error?: string }
   | { type: "sideChat.failed"; sessionID: string; message: string }
   | { type: "sideChat.opened"; sessionID: string; commandText?: string }
   | DiagnosticResponse

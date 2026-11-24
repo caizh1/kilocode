@@ -162,6 +162,10 @@ export namespace ChipMateSessionPromptQueue {
     if (ids?.size === 0) reservations.delete(sessionID)
   }
 
+  export function hasSnapshotScope(sessionID: SessionID) {
+    return targets.has(sessionID) || Boolean(reservations.get(sessionID)?.size)
+  }
+
   export function scope(sessionID: SessionID, messages: MessageV2.WithParts[]) {
     const reserved = reservations.get(sessionID)
     const saved = reserved?.size ? messages.filter((item) => !reserved.has(item.info.id)) : messages
