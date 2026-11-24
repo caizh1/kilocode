@@ -137,6 +137,18 @@ describe("AgentRequirementsController", () => {
     expect(backend.calls).toEqual([{ agent: "demo", directory: root }])
   })
 
+  it("面板绑定期间检查失效时用最新要求确认侧聊能否发送", async () => {
+    let checked = 0
+    const backend = client(() => checked++ === 0 ? result() : result({ state: "blocked" }))
+    const requirements = controller({ api: backend.api })
+
+    const sending = requirements.assertAgentRequirements("demo", root)
+    requirements.clear()
+
+    await expect(sending).rejects.toThrow("Agent requirements are not met")
+    expect(backend.calls).toHaveLength(2)
+  })
+
   it("caches fetched results until invalidated", async () => {
     const posts: unknown[] = []
     const backend = client(result())

@@ -27,6 +27,8 @@ type Disposable = {
   dispose(): void
 }
 
+class AgentRequirementsSuperseded extends Error {}
+
 export type AgentRequirementsRequest = {
   agent: string
   directory: string
@@ -58,6 +60,7 @@ export class AgentRequirementsController {
     result: Promise<HostAgentRequirementResult>
   }>()
   private readonly subscription: Disposable | undefined
+  private disposed = false
 
   constructor(private readonly opts: AgentRequirementsControllerOptions) {
     this.subscription = opts.subscribe?.(() => this.clear())
@@ -72,6 +75,7 @@ export class AgentRequirementsController {
   }
 
   dispose(): void {
+    this.disposed = true
     this.subscription?.dispose()
     this.cache.clear()
     this.requests.clear()
@@ -136,7 +140,11 @@ export class AgentRequirementsController {
     const dir = this.scope(directory)
     if (!dir) throw new Error("The agent requirement scope is no longer active")
 
-    const result = await this.load(agent, dir)
+    const result = await this.load(agent, dir).catch((error: unknown) => {
+      // 面板完成绑定或配置发生变化时，使用当前检查结果，不能放行过期结果。
+      if (!(error instanceof AgentRequirementsSuperseded) || this.disposed || this.scope(directory) !== dir) throw error
+      return this.load(agent, dir)
+    })
     if (!this.blocked(result)) return
 
     this.opts.post({ type: "agentRequirementsLoaded", result })
@@ -163,7 +171,7 @@ export class AgentRequirementsController {
       if (this.opts.generation() !== connection || this.opts.client() !== client) {
         throw new Error("Connection changed while checking agent requirements")
       }
-      if (this.requests.get(key)?.token !== token) throw new Error("Agent requirement check was superseded")
+      if (this.requests.get(key)?.token !== token) throw new AgentRequirementsSuperseded("Agent requirement check was superseded")
       const checked = this.apply(response.data, directory)
       this.cache.set(key, checked)
       return checked
