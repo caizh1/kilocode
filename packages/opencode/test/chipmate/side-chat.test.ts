@@ -269,6 +269,15 @@ test("同一个父会话的两个历史版本在编辑与删除后仍分别可�
       part: { id: part.id, sessionID: parent.id, messageID: msg, type: "text", text: "第二个版本" },
     }, directoryOptions)
     const b = await open()
+    const late = "父会话在侧聊打开后追加的消息"
+    await client.session.promptAsync({
+      directory, sessionID: parent.id, agent: "code", noReply: true,
+      parts: [{ type: "text", text: late }],
+    }, directoryOptions)
+    await eventually(async () => {
+      const items = (await client.session.messages({ directory, sessionID: parent.id }, directoryOptions)).data
+      return items.find((message) => message.parts.some((part) => part.type === "text" && part.text === late))
+    }, "父会话追加的消息")
     for (const [side, value] of [[a, "第一个版本"], [b, "第二个版本"]] as const) {
       const page = await client.session.messages({ sessionID: side.id, directory, limit: 1 }, directoryOptions)
       expect(page.data[0]?.parts).toMatchObject([{ metadata: { sideChatBoundary: true } }])
@@ -278,6 +287,8 @@ test("同一个父会话的两个历史版本在编辑与删除后仍分别可�
       expect(next.data[0]?.parts).toMatchObject([{ text: value }])
       const own = await client.session.messages({ sessionID: side.id, directory, ownOnly: "true" }, directoryOptions)
       expect(own.data).toHaveLength(1)
+      const snapshot = (await client.session.messages({ sessionID: side.id, directory }, directoryOptions)).data
+      expect(JSON.stringify(snapshot)).not.toContain(late)
     }
     const edit = await client.part.update({
       directory, sessionID: a.id, messageID: msg, partID: part.id,
