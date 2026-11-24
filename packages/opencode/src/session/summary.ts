@@ -107,9 +107,9 @@ const layer = Layer.effect(
       sessionID: SessionID
       messageID: MessageID
     }) {
-      const all = yield* sessions.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)
+      if ((yield* config.get()).snapshot === false) return // chipmate_change - avoid reading history when snapshots are disabled
+      const all = yield* sessions.messages({ sessionID: input.sessionID, ownOnly: true }).pipe(Effect.orDie) // chipmate_change - summarize changes from the current session only
       if (!all.length) return
-      if ((yield* config.get()).snapshot === false) return // chipmate_change - respect snapshot config toggle
 
       // chipmate_change start - preserve imported cumulative diffs when summarizing cloud-forked sessions
       const base = yield* readSessionDiffBase(storage, input.sessionID)
