@@ -294,7 +294,7 @@ const run = Effect.fn("Cli.export.body")(function* (args: { sessionID?: string; 
     // chipmate_change start - carry a standalone transcript in portable exports
     const marker = sideChatCutoff(sessionInfo.metadata)
     const referenced = marker && (yield* getSnapshot(sessionInfo.id))
-    const exportData = { info: sessionInfo, messages: referenced ? portableMessages(messages, marker.id) : messages }
+    const exportData = { info: sessionInfo, messages: referenced ? portableMessages(messages, marker.id, sessionInfo.id) : messages }
     // chipmate_change end
 
     process.stdout.write(JSON.stringify(args.sanitize ? sanitize(exportData) : exportData, null, 2))

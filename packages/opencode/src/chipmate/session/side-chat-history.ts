@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { Database } from "@opencode-ai/core/database/database"
 import { and, desc, eq, sql } from "drizzle-orm"
 import { MessageTable, PartTable } from "@opencode-ai/core/session/sql"
@@ -169,10 +170,11 @@ export function moveActiveToEnd(items: MessageV2.WithParts[], snapshot: Snapshot
 }
 
 /** 导出的文件可在父会话仍存在的数据库导入，继承项使用独立主键。 */
-export function portableMessages(items: MessageV2.WithParts[], marker: MessageID) {
+export function portableMessages(items: MessageV2.WithParts[], marker: MessageID, session: SessionID) {
+  const suffix = createHash("sha256").update(session).digest("hex").slice(0, 16)
   const boundary = items.findIndex(({ info }) => info.id === marker)
   if (boundary < 0) return items
-  const ids = new Map(items.slice(0, boundary).map(({ info }) => [info.id, MessageID.ascending()]))
+  const ids = new Map(items.slice(0, boundary).map(({ info }) => [info.id, MessageID.make(`${info.id}_${suffix}`)]))
   if (!ids.size) return items
   return items.map(({ info, parts }) => {
     const id = ids.get(info.id)
@@ -182,7 +184,7 @@ export function portableMessages(items: MessageV2.WithParts[], marker: MessageID
     return {
       info: mapped,
       parts: parts.map((part) => ({
-        ...part, id: PartID.ascending(), messageID: id,
+        ...part, id: PartID.make(`${part.id}_${suffix}`), messageID: id,
         ...(part.type === "compaction" && part.tail_start_id && { tail_start_id: ids.get(part.tail_start_id) }),
       })),
     }
