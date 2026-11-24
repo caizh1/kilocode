@@ -51,7 +51,12 @@ export type AgentRequirementsControllerOptions = {
 
 export class AgentRequirementsController {
   private readonly cache = new Map<string, HostAgentRequirementResult>()
-  private readonly generations = new Map<string, object>()
+  private readonly requests = new Map<string, {
+    client: ChipMateClient
+    connection: number
+    token: object
+    result: Promise<HostAgentRequirementResult>
+  }>()
   private readonly subscription: Disposable | undefined
 
   constructor(private readonly opts: AgentRequirementsControllerOptions) {
@@ -59,9 +64,9 @@ export class AgentRequirementsController {
   }
 
   clear(): void {
-    const active = this.cache.size > 0 || this.generations.size > 0
+    const active = this.cache.size > 0 || this.requests.size > 0
     this.cache.clear()
-    this.generations.clear()
+    this.requests.clear()
     if (!active) return
     this.opts.post({ type: "agentRequirementsInvalidated" })
   }
@@ -69,7 +74,7 @@ export class AgentRequirementsController {
   dispose(): void {
     this.subscription?.dispose()
     this.cache.clear()
-    this.generations.clear()
+    this.requests.clear()
   }
 
   fetch(request: AgentRequirementsRequest): Promise<void> {
@@ -149,24 +154,23 @@ export class AgentRequirementsController {
     if (!client || !this.opts.connected()) throw new Error("Not connected to CLI backend")
 
     const connection = this.opts.generation()
+    const existing = this.requests.get(key)
+    if (existing?.client === client && existing.connection === connection) return existing.result
+
     const token = {}
-    this.generations.set(key, token)
-
     const endpoint = client.chipmate as typeof client.chipmate & AgentRequirementsClient
-    const response = await endpoint.agentRequirements({ agent, directory }, { throwOnError: true }).catch((error) => {
-      if (this.generations.get(key) === token) this.generations.delete(key)
-      throw error
+    const result = endpoint.agentRequirements({ agent, directory }, { throwOnError: true }).then((response) => {
+      if (this.opts.generation() !== connection || this.opts.client() !== client) {
+        throw new Error("Connection changed while checking agent requirements")
+      }
+      if (this.requests.get(key)?.token !== token) throw new Error("Agent requirement check was superseded")
+      const checked = this.apply(response.data, directory)
+      this.cache.set(key, checked)
+      return checked
+    }).finally(() => {
+      if (this.requests.get(key)?.token === token) this.requests.delete(key)
     })
-
-    if (this.opts.generation() !== connection || this.opts.client() !== client) {
-      if (this.generations.get(key) === token) this.generations.delete(key)
-      throw new Error("Connection changed while checking agent requirements")
-    }
-    if (this.generations.get(key) !== token) throw new Error("Agent requirement check was superseded")
-
-    const result = this.apply(response.data, directory)
-    this.cache.set(key, result)
-    this.generations.delete(key)
+    this.requests.set(key, { client, connection, token, result })
     return result
   }
 

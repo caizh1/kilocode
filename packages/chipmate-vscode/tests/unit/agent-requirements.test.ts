@@ -125,6 +125,18 @@ describe("agent requirement webview state", () => {
 })
 
 describe("AgentRequirementsController", () => {
+  it("在侧聊发送与面板载入同时检查时复用同一个请求", async () => {
+    const backend = client(result())
+    const requirements = controller({ api: backend.api })
+
+    await Promise.all([
+      requirements.assertAgentRequirements("demo", root),
+      requirements.fetch({ agent: "demo", directory: root, force: true }),
+    ])
+
+    expect(backend.calls).toEqual([{ agent: "demo", directory: root }])
+  })
+
   it("caches fetched results until invalidated", async () => {
     const posts: unknown[] = []
     const backend = client(result())
