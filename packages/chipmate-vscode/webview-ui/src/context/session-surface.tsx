@@ -388,6 +388,8 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     }
     if (message.type === "sessionSurface.select") {
       if (kind() === "main-editor") setPinnedKey(message.key)
+      // 草稿提升后，宿主可能用正式编号回应旧草稿的就绪消息。重复选择不能中断提交。
+      if (sameSessionSurfaceKey(activeKey(), message.key) && canMutate()) return
       setActive(message.key)
     }
   })
