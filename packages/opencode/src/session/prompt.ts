@@ -15,6 +15,9 @@ import { SKILL_SHELL_DISABLED, SKILL_SHELL_UNTRUSTED } from "@/chipmate/skills/d
 import { ChipMateSessionMessageOrder } from "@/chipmate/session/message-order" // chipmate_change
 import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue" // chipmate_change
 import * as TurnRecovery from "@/chipmate/session/turn-recovery" // chipmate_change
+import { sideChatBoundary, sideChatSource } from "@/chipmate/session/side-chat" // chipmate_change
+import { sideChatDelivery, delivered } from "@/chipmate/session/side-chat-delivery" // chipmate_change
+import * as Deferred from "effect/Deferred" // chipmate_change
 import { ChipMateSession } from "@/chipmate/session" // chipmate_change
 import { WorktreeFamily } from "@/chipmate/worktree-family" // chipmate_change
 import { Git } from "@/git" // chipmate_change
@@ -1456,10 +1459,18 @@ export const layer = Layer.effect(
         // chipmate_change end
         // chipmate_change start - keep the policy on the submitted turn, outside persisted/model metadata
         const rateLimit = takeRateLimitOptIn(input.parts)
-        const message = yield* ChipMateSessionPrompt.intake(
-          input.sessionID,
-          createUserMessage({ ...input, parts: rateLimit.parts }),
-        )
+        const message = yield* ChipMateSessionPrompt.intake(input.sessionID, Effect.gen(function* () {
+          const delivery = input.sideDelivery
+          if (delivery) {
+            const existing = yield* sessions.findMessage(input.sessionID, (item) => item.info.id === input.messageID)
+            if (Option.isSome(existing) && delivered(existing.value.parts, delivery.source)) {
+              yield* Deferred.succeed(delivery.accepted, true)
+              return undefined
+            }
+          }
+          return yield* createUserMessage({ ...input, parts: rateLimit.parts })
+        }))
+        if (!message) return yield* lastAssistant(input.sessionID)
         conversationDiagnostic("user-created", { sessionID: input.sessionID, messageID: message.info.id, role: "user" }) // chipmate_change
         const rateLimitRetryFor = rateLimit.enabled && !session.parentID ? message.info.id : undefined
         // chipmate_change end
@@ -1505,6 +1516,10 @@ export const layer = Layer.effect(
             ),
           ), // chipmate_change
           bridge.run(lastAssistant(input.sessionID)),
+          input.sideDelivery ? Deferred.succeed(input.sideDelivery.accepted, true).pipe(Effect.asVoid) : Effect.void,
+          input.sideDelivery?.expected && !isScheduledTurn(input.sessionID, input.sideDelivery.expected)
+            ? input.sideDelivery.expected
+            : undefined,
         )
         // chipmate_change end
       },
@@ -1838,6 +1853,7 @@ export const layer = Layer.effect(
             messages: msgs,
             promptOps,
             memoryCache, // chipmate_change
+            side: sideChatSource(session.metadata) ? { status, deliver: sideChatDelivery({ sessions, prompt, scope }) } : undefined, // chipmate_change
           }).pipe(
             Effect.provideService(Plugin.Service, plugin),
             Effect.provideService(Permission.Service, permission),
@@ -1907,6 +1923,7 @@ export const layer = Layer.effect(
           }
           // chipmate_change end
           const system = ChipMateSessionPrompt.system({ agent, env, mem, instructions, mcpInstructions, skills }) // chipmate_change
+          if (sideChatSource(session.metadata)) system.push(sideChatBoundary) // chipmate_change - restore side boundary after compaction
           const format = lastUser.format ?? { type: "text" as const }
           if (format.type === "json_schema" && (!council || !UltraVerify.required(council))) {
             system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
@@ -2796,6 +2813,7 @@ export type PromptInput = Omit<Schema.Schema.Type<typeof PromptInput>, "parts" |
   parts: PartInputUnion[]
   editorContext?: MessageV2.EditorContext
   ephemeralTools?: Record<string, boolean>
+  sideDelivery?: { source: SessionID; expected?: MessageID; accepted: Deferred.Deferred<boolean> }
 }
 // chipmate_change end
 

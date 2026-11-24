@@ -80,6 +80,7 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
       ref={element}
       class="vscode-session-turn"
       data-message={props.row.message.id}
+      data-message-role={props.row.message.role}
       data-row={props.row.type}
       data-row-key={props.row.key}
       data-row-index={props.index}

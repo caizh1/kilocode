@@ -1,5 +1,6 @@
 import { describe, it, expect, spyOn } from "bun:test"
 import * as vscode from "vscode"
+import { createChipMateClient } from "@chipmate/sdk/v2/client"
 import { SessionSurfaceCoordinator } from "../../src/services/session-surface/coordinator"
 import type { PartUpdate } from "../../src/shared/stream-messages"
 
@@ -217,6 +218,7 @@ function createConnection(client: ReturnType<typeof createClient>) {
 }
 
 type ProviderInternals = {
+  openSideChat: (message: { sessionID: string }) => Promise<void>
   connectionState: State
   webview: { postMessage: (message: unknown) => Promise<unknown> } | null
   currentSession: { id: string; directory?: string; cost?: number; revert?: { messageID: string } } | null
@@ -270,6 +272,52 @@ function makeProvider(client: ReturnType<typeof createClient>, coordinator?: Ses
 function mockMaxCost(internal: ProviderInternals, value: number) {
   internal.setMaxCost(value)
 }
+
+describe("侧边对话", () => {
+  it.each([
+    { title: "首次响应丢失后自动重试", failures: 1 },
+    { title: "持续中断后由用户再次点击", failures: 3 },
+  ])("$title，仍然只打开一个侧聊", async ({ failures }) => {
+    const parent = { ...mkSession(), id: "ses_parent", directory: "/remote/project" }
+    const side = { ...parent, id: "ses_side", metadata: {
+      "chipmate.sideChat": { sourceSessionID: parent.id, boundaryID: "msg_boundary", boundaryTime: 1 },
+    } }
+    const operations: string[] = []
+    const sdk = createChipMateClient({
+      baseUrl: "http://localhost",
+      fetch: async (request) => {
+        expect(new URL(request.url).searchParams.get("directory")).toBe(parent.directory)
+        operations.push((await request.json()).operationID)
+        if (operations.length <= failures) throw new TypeError("fetch failed")
+        return Response.json(side)
+      },
+    })
+    const client = createClient()
+    Object.assign(client.session, { sideChat: sdk.session.sideChat.bind(sdk.session) })
+    const coordinator = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: "/repo" } } as never)
+    const { provider, internal, sent } = makeProvider(client, coordinator)
+    provider.registerSession(parent as never, true)
+    const open = spyOn(vscode.commands, "executeCommand").mockResolvedValue(true)
+    try {
+      await internal.openSideChat({ sessionID: parent.id })
+      if (failures === 3) {
+        expect(sent.at(-1)).toMatchObject({ type: "sideChat.failed", sessionID: parent.id })
+        expect(open).not.toHaveBeenCalled()
+        await internal.openSideChat({ sessionID: parent.id })
+      }
+      expect(operations).toHaveLength(failures + 1)
+      expect(operations[0]).toBeTruthy()
+      expect(new Set(operations).size).toBe(1)
+      expect(open).toHaveBeenCalledTimes(1)
+      expect(open).toHaveBeenCalledWith("chipmate.v2.openSideChatPanel", side.id, parent.directory, undefined)
+      expect(sent.at(-1)).toMatchObject({ type: "sideChat.opened", sessionID: parent.id })
+    } finally {
+      open.mockRestore()
+      provider.dispose()
+      coordinator.dispose()
+    }
+  })
+})
 
 describe("ChipMateProvider.handleAbort", () => {
   it("aborts the original owner after a running session moves to a worktree", async () => {

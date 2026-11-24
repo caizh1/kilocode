@@ -1,3 +1,4 @@
+import { createSideChatPrompt } from "./side-chat-prompt"
 import { measureWebviewStall } from "../../context/conversation-trace"
 import { sameSubmissionDraft } from "../../../../src/shared/session-surface"
 import { useCommandIntroduction } from "../../hooks/useCommandIntroduction"
@@ -1270,6 +1271,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   window.addEventListener("chipmate:prepare-plantuml-repair", preparePlantUml)
   onCleanup(() => window.removeEventListener("chipmate:prepare-plantuml-repair", preparePlantUml))
 
+  const handleSideChat = createSideChatPrompt(sid, text, () => {
+    setText("")
+    drafts.delete(draftKey())
+    slash.close()
+    adjustHeight()
+  })
+
   const unsubscribe = vscode.onMessage((message) => {
     if (handleSandboxMessage(message)) return
 
@@ -1802,6 +1810,17 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return true
   }
 
+  const handleSpecialPrompt = (draft: string) => {
+    if (handleSideChat(draft)) return true
+    const memory = parseMemoryCommand(draft)
+    if (!memory) return false
+    if (runMemory(memory)) {
+      history.append(draft)
+      resetPrompt()
+    }
+    return true
+  }
+
   const resetPrompt = () => {
     setText("")
     clearReviewComments()
@@ -1869,13 +1888,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (!stillCurrent()) return
     const draft = text().trim()
 
-    const memory = parseMemoryCommand(draft)
-    if (memory) {
-      if (!runMemory(memory)) return
-      history.append(draft)
-      resetPrompt()
-      return
-    }
+    if (handleSpecialPrompt(draft)) return
 
     // Detect slash command (hoisted for both client and server command checks).
     // Prioritize exact name matches over hint/alias matches so that a server

@@ -1,3 +1,4 @@
+import { sideChatMetadata } from "./shared/side-chat"
 import { initializeEnterpriseLogin, registerEnterpriseCommand } from "./services/enterprise-login"
 import { initializeDiagnostics, diagnostic } from "./services/diagnostics/record"
 import { initializeDiagnosticService } from "./services/diagnostics/service"
@@ -396,13 +397,14 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
           sessionForks,
           sourceProvider: provider,
           restored: true,
-        })
+        }).then(() => undefined)
       },
     }),
   )
 
-  const openMainEditor = (key: SessionSurfaceKey) =>
+  const openMainEditor = (key: SessionSurfaceKey, options?: Pick<MainEditorDependencies, "beside" | "selection">) =>
     openChipMateInMainEditor({
+      ...options,
       key,
       context,
       connectionService,
@@ -415,10 +417,17 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       sessionForks,
       sourceProvider: provider,
     })
+  context.subscriptions.push(vscode.commands.registerCommand(
+    "chipmate.v2.openSideChatPanel",
+    async (sessionID: string, directory: string, selection?: string) => {
+      provider.setSessionDirectory(sessionID, directory)
+      return openMainEditor({ kind: "session", id: sessionID }, { beside: true, selection })
+    },
+  ))
   const returnToSidebar = (key: SessionSurfaceKey) =>
     returnChipMateToSidebar({ key, provider, sessionSurfaces, tabPanels })
   sessionSurfaces.setHandlers({
-    openMain: openMainEditor,
+    openMain: async (key) => { await openMainEditor(key) },
     returnToSidebar,
     focusOwner: async (key, ownerSurfaceId) => {
       const panel = sessionSurfaces.panel(key)
@@ -861,6 +870,8 @@ export async function deactivate() {
 }
 
 type MainEditorDependencies = {
+  beside?: boolean
+  selection?: string
   key: SessionSurfaceKey
   context: vscode.ExtensionContext
   connectionService: ChipMateConnectionService
@@ -880,24 +891,27 @@ type AttachMainEditorDependencies = MainEditorDependencies & {
   restored: boolean
 }
 
-async function openChipMateInMainEditor(input: MainEditorDependencies): Promise<void> {
+async function openChipMateInMainEditor(input: MainEditorDependencies): Promise<boolean> {
   const existing = input.sessionSurfaces.panel(input.key)
   if (existing) {
     existing.reveal(existing.viewColumn, false)
-    return
+    return true
   }
-  if (!(await flushSessionSurfaceOwner(input.sessionSurfaces, input.key, "无法在主编辑区打开该会话"))) return
+  if (!(await flushSessionSurfaceOwner(input.sessionSurfaces, input.key, "无法在主编辑区打开该会话"))) return false
+  const sideColumn = input.beside
+    ? [...input.tabPanels].find(([panel, provider]) => panel.viewColumn !== undefined && provider.isSideChat())?.[0].viewColumn
+    : undefined
   const panel = vscode.window.createWebviewPanel(
     "chipmate.v2.TabPanel",
-    EXTENSION_DISPLAY_NAME,
-    vscode.ViewColumn.Active,
+    input.beside ? "ChipMate · 侧边对话" : EXTENSION_DISPLAY_NAME,
+    input.beside ? sideColumn ?? vscode.ViewColumn.Beside : vscode.ViewColumn.Active,
     {
       enableScripts: true,
       retainContextWhenHidden: true,
       localResourceRoots: [input.context.extensionUri],
     },
   )
-  await attachMainEditorPanel({
+  return attachMainEditorPanel({
     ...input,
     panel,
     saved: input.sessionSurfaces.panelState(input.key),
@@ -905,12 +919,12 @@ async function openChipMateInMainEditor(input: MainEditorDependencies): Promise<
   })
 }
 
-async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promise<void> {
+async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promise<boolean> {
   const prior = input.sessionSurfaces.panel(input.key)
   if (prior && prior !== input.panel) {
     prior.reveal(prior.viewColumn, false)
     input.panel.dispose()
-    return
+    return true
   }
   if (input.restored) input.sessionSurfaces.prepareRestore(input.key)
   const panel = input.panel
@@ -919,8 +933,10 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
     dark: vscode.Uri.joinPath(input.context.extensionUri, "assets", "icons", "chipmate-dark.svg"),
   }
   const surfaceId = `main:${randomUUID()}`
+  let side = false
+  const title = panelTitleHandler(panel, "ChipMate · ")
   const tabProvider = new ChipMateProvider(input.context.extensionUri, input.connectionService, input.context, {
-    tabTitle: panelTitleHandler(panel, "ChipMate · "),
+    tabTitle: (value) => title(side ? "侧边对话" : value),
     projectDirectory: input.saved.directory,
     surface: {
       id: surfaceId,
@@ -947,7 +963,7 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
   if (!registered) {
     tabProvider.dispose()
     panel.dispose()
-    return
+    return false
   }
   let session: Awaited<ReturnType<ChipMateProvider["getSessionInfo"]>>
   if (input.key.kind === "session") {
@@ -960,10 +976,11 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
       tabProvider.dispose()
       panel.dispose()
       void vscode.window.showErrorMessage("无法在主编辑区打开该会话：会话不存在或当前不可访问。")
-      return
+      return false
     }
+    side = !!sideChatMetadata(session.metadata)
     tabProvider.registerSession(session, true)
-    panel.title = `ChipMate · ${session.title || "新会话"}`
+    title(side ? "侧边对话" : session.title || "新会话")
   }
   tabProvider.resolveWebviewPanel(panel)
   input.tabPanels.set(panel, tabProvider)
@@ -992,7 +1009,12 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
     await input.sessionSurfaces.waitForSurfaceReady(surfaceId, key, latestDraftRevision)
     const claimed = input.sessionSurfaces.claimMain(key, surfaceId)
     await input.sessionSurfaces.waitForSurfaceReady(surfaceId, key, latestDraftRevision, claimed.token?.epoch)
+    if (input.selection) {
+      const quote = input.selection.split("\n").map((line) => `> ${line}`).join("\n")
+      tabProvider.postMessage({ type: "setChatBoxMessage", text: `${quote}\n\n` })
+    }
     panel.reveal(panel.viewColumn, false)
+    return true
   } catch (error) {
     console.error("[ChipMate New] 会话打开主编辑区失败", error)
     input.sessionSurfaces.claimSidebar(key)
@@ -1000,6 +1022,7 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
     panel.dispose()
     const detail = error instanceof Error ? error.message : String(error)
     void vscode.window.showErrorMessage(`无法在主编辑区打开该会话：${detail}`)
+    return false
   }
 }
 

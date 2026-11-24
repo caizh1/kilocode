@@ -5,6 +5,7 @@ import { Button } from "@chipmate/chipmate-ui/button"
 import { Virtualizer, type VirtualizerHandle } from "virtua/solid"
 import { useLanguage } from "../../context/language"
 import { useSession } from "../../context/session"
+import { useVSCode } from "../../context/vscode"
 import { TranscriptSearch } from "./TranscriptSearch"
 import {
   collectUserInputEntries,
@@ -27,6 +28,8 @@ type NavigationRow = { type: "day"; key: string; label: string } | { type: "entr
 export const ConversationNavigator = (props: ConversationNavigatorProps) => {
   const session = useSession()
   const language = useLanguage()
+  const vscode = useVSCode()
+  const sideChats = createMemo(() => session.sessions().filter((item) => item.sideChatParent === session.currentSessionID() && item.sideChatParent))
   const [query, setQuery] = createSignal("")
   const [loadedEarlier, setLoadedEarlier] = createSignal(false)
   const [scrollRef, setScrollRef] = createSignal<HTMLElement>()
@@ -136,6 +139,28 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
           <Icon name="close" size="small" />
         </button>
       </div>
+
+      <Show when={sideChats().length}>
+        <details class="side-chat-navigation">
+          <summary>{language.t("chat.side.title")} ({sideChats().length})</summary>
+          <ul>
+            <For each={sideChats()}>
+              {(side) => (
+                <li>
+                  <button type="button" onClick={() => {
+                    const sessionID = session.currentSessionID()
+                    if (!sessionID) return
+                    vscode.postMessage({ type: "sideChat.open", sessionID, sideID: side.id })
+                    props.onClose(false)
+                  }}>
+                    {side.title ?? language.t("chat.side.title")} · {new Date(side.createdAt).toLocaleString(language.locale())}
+                  </button>
+                </li>
+              )}
+            </For>
+          </ul>
+        </details>
+      </Show>
 
       <div
         data-slot="conversation-navigator-tabs"

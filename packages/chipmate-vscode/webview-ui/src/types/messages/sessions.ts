@@ -46,6 +46,8 @@ export interface SessionInfo {
   createdAt: string
   updatedAt: string
   documentAgentScope?: "documents" | "documents_and_code"
+  sideChatParent?: string
+  sideChatBoundary?: { id: string; time: number }
   revert?: {
     messageID: string
     partID?: string

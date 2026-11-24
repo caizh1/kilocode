@@ -11,6 +11,7 @@ import { TurnChangesDock } from "./TurnChangesDock"
 import { type Component, type JSX, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { Button } from "@chipmate/chipmate-ui/button"
 import { Icon } from "@chipmate/chipmate-ui/icon"
+import { IconButton } from "@chipmate/chipmate-ui/icon-button"
 import { Spinner } from "@chipmate/chipmate-ui/dynamic-spinner"
 import { Tooltip } from "@chipmate/chipmate-ui/tooltip"
 import { showToast } from "@chipmate/chipmate-ui/toast"
@@ -73,7 +74,42 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const [selectionTarget, setSelectionTarget] = createSignal<TextSelection>()
   const navigateSelection = (selection: TextSelection) => setSelectionTarget({ ...selection })
   const id = () => session.currentSessionID()
-  const hasMessages = () => session.messages().length > 0
+  const sideParent = () => session.sessions().find((item) => item.id === id())?.sideChatParent
+  const sideAvailable = () => id() && !readonly() && !sideParent() && !worktreeMode && !props.pendingSessionID
+  const [selection, setSelection] = createSignal("")
+  const [opening, setOpening] = createSignal(false)
+  const [sideError, setSideError] = createSignal("")
+  onCleanup(vscode.onMessage((message) => {
+    if ((message.type === "sideChat.opened" || message.type === "sideChat.failed") && message.sessionID === id()) {
+      setOpening(false)
+      setSideError(message.type === "sideChat.failed" ? message.message : "")
+    }
+    if (message.type === "connectionState" && message.state !== "connected") setOpening(false)
+  }))
+  createEffect(() => {
+    id()
+    setSideError("")
+    setSelection("")
+    setOpening(false)
+  })
+  const openSide = (quote?: string) => {
+    const sessionID = id()
+    if (!sessionID || opening()) return
+    setOpening(true)
+    setSideError("")
+    vscode.postMessage({ type: "sideChat.open", sessionID, selection: quote })
+    setSelection("")
+  }
+  const selectForSide = (event: MouseEvent | KeyboardEvent) => {
+    if (!sideAvailable()) return
+    const current = window.getSelection()
+    const element = current?.anchorNode?.parentElement
+    const detail = current?.toString().trim()
+    const message = element?.closest('[data-message-role="assistant"]')
+    setSelection(detail && message && event.currentTarget instanceof HTMLElement && event.currentTarget.contains(message)
+      && message.contains(current!.focusNode) ? detail.slice(0, 4_000) : "")
+  }
+  const hasMessages = () => (sideParent() ? session.visibleMessages() : session.messages()).length > 0
   const idle = () => session.status() !== "busy"
 
   // "Continue in Worktree" state
@@ -399,15 +435,22 @@ export const ChatView: Component<ChatViewProps> = (props) => {
             <SessionTabStrip />
           </Show>
           <TaskHeader readonly={readonly()} navigation={!readonly()} />
-          <SessionSurfaceBanner readonly={props.readonly === true} />
+          <SessionSurfaceBanner readonly={props.readonly === true} side={!!sideParent()} />
+          <Show when={sideParent()}>
+            {(parent) => (
+              <div class="side-chat-parent">
+                {language.t("chat.side.parent")} · {session.sessions().find((item) => item.id === parent())?.title ?? language.t("chat.side.parentFallback")}
+              </div>
+            )}
+          </Show>
           <Show when={surface.restoring() || tabs?.waitingForSelection()}>
             <div role="status">正在恢复输入框</div>
           </Show>
           <Show when={surface.bindingFailed()}>
             <div role="status">输入框暂未恢复 <Button variant="ghost" size="small" onClick={surface.retryBinding}>重试</Button></div>
           </Show>
-          <div class="chat-messages-wrapper" data-ui="qa-conversation">
-            <div class="chat-messages">
+          <div class="chat-messages-wrapper" classList={{ "has-side-chat-rail": !!sideAvailable() }} data-ui="qa-conversation">
+            <div class="chat-messages" onMouseUp={selectForSide} onKeyUp={selectForSide}>
               <Show
                 when={!readonly() && requirements.visible()}
                 fallback={
@@ -430,7 +473,36 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                 <AgentRequirements />
               </Show>
             </div>
+            <Show when={sideAvailable()}>
+              <div class="side-chat-rail">
+                <IconButton
+                  icon="side-chat"
+                  iconSize="small"
+                  size="small"
+                  variant="ghost"
+                  aria-label={language.t("chat.side.open")}
+                  aria-busy={opening()}
+                  disabled={opening()}
+                  onClick={() => openSide()}
+                />
+              </div>
+            </Show>
           </div>
+
+          <Show when={opening()}>
+            <div role="status">{language.t("chat.side.opening")}</div>
+          </Show>
+          <Show when={sideError()}>
+            <div role="alert">{language.t("chat.side.failed")} {sideError()}</div>
+          </Show>
+
+          <Show when={selection() && sideAvailable()}>
+            <div class="side-chat-selection">
+              <Button size="small" variant="ghost" disabled={opening()} onClick={() => openSide(selection())}>
+                {language.t("chat.side.ask")}
+              </Button>
+            </div>
+          </Show>
 
           <Show when={dock()}>
             <div class="chat-input" data-ui="qa-dock">
@@ -495,13 +567,13 @@ type SurfaceStatusKey =
   | "session.surface.owner.main"
   | "session.surface.mirror"
 
-const SessionSurfaceBanner: Component<{ readonly: boolean }> = (props) => {
+const SessionSurfaceBanner: Component<{ readonly: boolean; side?: boolean }> = (props) => {
   const surface = useSessionSurface()
   const server = useServer()
   const language = useLanguage()
   const mirrored = () =>
     !props.readonly && !!surface.state() && !surface.canMutate() && surface.state()?.phase !== "deleted" && !surface.state()?.storageMaintenance
-  const visible = () => surface.kind() === "main-editor" || mirrored() || surface.state()?.storageMaintenance
+  const visible = () => (!props.side && (surface.kind() === "main-editor" || mirrored())) || surface.state()?.storageMaintenance
   const status = () =>
     surface.state()?.storageMaintenance ? language.t("session.surface.status.storageMaintenance") :
     language.t(

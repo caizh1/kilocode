@@ -1,3 +1,4 @@
+import { sideChatMetadata } from "./shared/side-chat"
 import type { Session, Agent, Event, ProviderListResponse } from "@chipmate/sdk/v2/client"
 import type { SyncPayload } from "./services/cli-backend/sdk-sse-adapter"
 import { prettifyError } from "zod/v4"
@@ -199,6 +200,7 @@ const DOCUMENT_AGENT_SCOPE_KEY = "chipmate.documentAgent.scope"
 export function sessionToWebview(
   session: Pick<Session, "id" | "parentID" | "title" | "time" | "summary" | "revert" | "metadata">,
 ) {
+  const side = sideChatMetadata(session.metadata)
   return {
     id: session.id,
     parentID: session.parentID ?? null,
@@ -210,6 +212,7 @@ export function sessionToWebview(
     // SolidJS store merge never clears the existing revert state.
     revert: session.revert ?? null,
     summary: session.summary ?? null,
+    ...(side && { sideChatParent: side.parent, sideChatBoundary: side.boundary }),
     documentAgentScope:
       session.metadata?.[DOCUMENT_AGENT_SCOPE_KEY] === "documents_and_code" ? "documents_and_code" : "documents",
   }

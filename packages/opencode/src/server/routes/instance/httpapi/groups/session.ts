@@ -73,7 +73,7 @@ export const UpdatePayload = Schema.Struct({
     }),
   ),
 })
-export const ForkPayload = Schema.Struct(Struct.omit(Session.ForkInput.fields, ["sessionID"]))
+export const ForkPayload = Schema.Struct(Struct.omit(Session.ForkInput.fields, ["sessionID", "sideConversation"])) // chipmate_change
 export const InitPayload = Schema.Struct({
   modelID: ModelV2.ID,
   providerID: ProviderV2.ID,
@@ -289,6 +289,17 @@ export const SessionApi = HttpApi.make("session")
             description: "Create a new session by forking an existing session at a specific message point.",
           }),
         ),
+        // chipmate_change start - side conversation uses the session fork runtime
+        HttpApiEndpoint.post("sideChat", `${root}/:sessionID/side`, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          payload: Schema.Struct({ operationID: Session.ForkInput.fields.operationID }),
+          success: described(Session.Info, "200"),
+          error: [InvalidRequestError, ConflictError, ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({ identifier: "session.sideChat", summary: "Open a side conversation" }),
+        ),
+        // chipmate_change end
         HttpApiEndpoint.post("abort", SessionPaths.abort, {
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,

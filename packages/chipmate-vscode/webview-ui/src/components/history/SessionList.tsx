@@ -53,8 +53,7 @@ const SessionList: Component<SessionListProps> = (props) => {
 
   const items = createMemo(() => {
     const ids = props.sessionIds?.()
-    if (!ids) return session.sessions()
-    return session.sessions().filter((item) => ids.has(item.id))
+    return session.sessions().filter((item) => !item.sideChatParent && (!ids || ids.has(item.id)))
   })
 
   onMount(() => {

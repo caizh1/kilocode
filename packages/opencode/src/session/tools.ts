@@ -37,6 +37,9 @@ import { filter as filterSourceBackedDesignTools } from "@/chipmate/source-backe
 import { PermissionProvenance } from "@/chipmate/permission/provenance"
 // chipmate_change end
 import { isRecord } from "@/util/record"
+import { sideChatToolIDs, sideChatTools } from "@/chipmate/session/side-chat-tools" // chipmate_change
+import type { SideChatDelivery } from "@/chipmate/session/side-chat-delivery" // chipmate_change
+import type { SessionStatus } from "./status" // chipmate_change
 
 const MCP_RESOURCE_TOOLS = {
   list: "list_mcp_resources",
@@ -61,6 +64,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   messages: SessionV1.WithParts[]
   promptOps: TaskPromptOps
   memoryCache: MemoryMarker.Cache // chipmate_change
+  side?: { status: SessionStatus.Interface; deliver: SideChatDelivery } // chipmate_change
 }) {
   const tools: Record<string, AITool> = {}
   if (inMaintenanceDirectory(input.session.directory) && !PrAgent.active(input.session.id)) return tools // chipmate_change
@@ -183,12 +187,14 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     tools: SkillMarketIntent.filter(registered, input.messages).filter((item) =>
       embedded
         ? !EmbeddedReviewThinRuntime.submitted(input.session.id) && review.has(item.id)
-        : !["embedded_review_packet", "embedded_review_submit"].includes(item.id),
+        : !["embedded_review_packet", "embedded_review_submit"].includes(item.id) &&
+          !(input.side && item.id === "task"),
     ),
     sessionID: input.session.id,
     messages: input.messages,
   })
   // chipmate_change end
+  if (input.side) visible.push(...(yield* sideChatTools({ side: input.session, sessions, ...input.side }))) // chipmate_change
   for (const item of visible) {
     if (PrAgent.active(input.session.id) && !PrAgent.toolNames.has(item.id)) continue // chipmate_change
     if (
@@ -262,6 +268,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
     })
   }
 
+  const boundTools = sideChatToolIDs.map((id) => [id, tools[id]] as const) // chipmate_change
   // chipmate_change - Embedded Review cannot expose external or mutating MCP tools
   const restricted =
     PrAgent.active(input.session.id) || embedded || (yield* SandboxPolicy.networkRestricted(input.session.id))
@@ -628,6 +635,12 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   }
 
   yield* (yield* TurnChanges.Service).wrapTools(tools, input.session.id) // chipmate_change
+  // chipmate_change start - keep these tool names bound to the side conversation
+  for (const [id, value] of boundTools) {
+    if (input.side && value) tools[id] = value
+    else if (input.side) delete tools[id]
+  }
+  // chipmate_change end
   return tools
 })
 

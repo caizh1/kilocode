@@ -176,8 +176,14 @@ export function visibleMessages(
   messages: Message[],
   revert?: RevertBoundary,
   parts?: (msg: Message) => Message["parts"],
+  boundary?: SessionInfo["sideChatBoundary"],
 ): Message[] {
-  return messageTurns(messages, revert, parts).flatMap((turn) =>
+  const recent = boundary ? messages.filter((message) => {
+    if (message.id === boundary.id) return false
+    const time = message.time?.created ?? 0
+    return time > boundary.time || (time === boundary.time && message.id > boundary.id)
+  }) : messages
+  return messageTurns(recent, revert, parts).flatMap((turn) =>
     turn.partial ? turn.assistant : [turn.user, ...turn.assistant],
   )
 }

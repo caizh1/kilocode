@@ -21,6 +21,7 @@ import { Command } from "@/command"
 import { Permission } from "@/permission"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
+import { sideChatCutoff, sideChatKey, sideChatSource } from "@/chipmate/session/side-chat" // chipmate_change
 import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
@@ -52,6 +53,7 @@ import {
   ViewedPayload, // chipmate_change
 } from "../groups/session"
 import { PermissionNotFoundError } from "../errors"
+import { InvalidRequestError } from "../errors" // chipmate_change
 import * as SessionError from "./session-errors"
 
 const tryParseJson = (text: string) =>
@@ -178,6 +180,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     const create = Effect.fn("SessionHttpApi.create")(function* (ctx: { payload?: Session.CreateInput }) {
       HistoryMigrationMaintenance.assertAvailable() // chipmate_change - reject new work while local history maintenance owns the database
+      if (ctx.payload?.metadata && sideChatKey in ctx.payload.metadata) return yield* new HttpApiError.BadRequest({}) // chipmate_change
       return yield* shareSvc.create(ctx.payload)
     })
 
@@ -247,6 +250,23 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       )
       // chipmate_change end
     })
+
+    // chipmate_change start - permit a snapshot while the source turn is active
+    const sideChat = Effect.fn("SessionHttpApi.sideChat")(function* (ctx: {
+      params: { sessionID: SessionID }
+      payload: { operationID?: string }
+    }) {
+      HistoryMigrationMaintenance.assertAvailable()
+      const original = yield* requireSession(ctx.params.sessionID)
+      if (original.time.archived) return yield* new InvalidRequestError({ message: "主会话已归档" })
+      const input = { sessionID: ctx.params.sessionID, operationID: ctx.payload.operationID ?? crypto.randomUUID(), sideConversation: true } as const
+      const completed = yield* SessionError.mapFork(Session.findCompletedFork(input))
+      if (completed) return completed
+      return yield* SessionError.mapFork(session.fork(input)).pipe(
+        Effect.catchTag("NotFoundError", (error) => SessionError.mapStorageNotFound(Effect.fail(error))),
+      )
+    })
+    // chipmate_change end
 
     const forkRaw = ChipMateSessionHttpApi.forkRaw(fork) // chipmate_change - carry upstream bodyless full-session fork support
 
@@ -361,7 +381,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PromptPayload.Type
     }) {
       HistoryMigrationMaintenance.assertAvailable() // chipmate_change
-      yield* requireSession(ctx.params.sessionID)
+      // chipmate_change start - a side snapshot must finish before accepting input
+      const sessionInfo = yield* requireSession(ctx.params.sessionID)
+      if (sideChatSource(sessionInfo.metadata) && !sideChatCutoff(sessionInfo.metadata)) {
+        return yield* new HttpApiError.BadRequest({})
+      }
+      // chipmate_change end
       const messageID = ctx.payload.messageID ?? MessageID.ascending() // chipmate_change
       yield* promptSvc
         .prompt({ ...ctx.payload, messageID, sessionID: ctx.params.sessionID } as unknown as SessionPrompt.PromptInput) // chipmate_change
@@ -527,6 +552,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("remove", remove)
       .handle("update", update)
       .handleRaw("fork", forkRaw) // chipmate_change - carry upstream bodyless full-session fork support
+      .handle("sideChat", sideChat) // chipmate_change
       .handle("abort", abort)
       .handle("init", (ctx) => init(ctx).pipe(runInEditor(ctx.params.sessionID, promptSvc.cancel(ctx.params.sessionID)))) // chipmate_change
       .handle("share", share)

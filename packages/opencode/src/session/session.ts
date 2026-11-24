@@ -39,6 +39,8 @@ import { BackgroundProcess } from "@/chipmate/background-process"
 import * as SandboxInheritance from "@/chipmate/sandbox/inheritance"
 import { InteractiveTerminal } from "@/chipmate/interactive-terminal"
 import { ChipMateSession } from "@/chipmate/session"
+import { sideChatBoundary, sideChatKey, sideChatPart, sideChatSource } from "@/chipmate/session/side-chat" // chipmate_change
+import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue" // chipmate_change
 import { chipmateSessionFork } from "@/chipmate/session/fork-command"
 import { ChipMateSessionEvent } from "@/chipmate/session/event"
 import { SessionExport } from "@/chipmate/session-export"
@@ -298,6 +300,7 @@ export const ForkInput = Schema.Struct({
   messageID: Schema.optional(MessageID),
   afterMessageID: Schema.optional(MessageID),
   operationID: Schema.optional(Schema.String.check(Schema.isUUID())),
+  sideConversation: Schema.optional(Schema.Literal(true)), // chipmate_change
 })
 export type ForkInput = Types.DeepMutable<Schema.Schema.Type<typeof ForkInput>>
 
@@ -311,7 +314,7 @@ type ForkMetadata = {
   version: 1
   operationID: string
   sourceSessionID: string
-  boundary: { mode: "full" | "before" | "after"; messageID?: string }
+  boundary: { mode: "full" | "before" | "after" | "side"; messageID?: string } // chipmate_change
   state: "copying" | "complete"
   expectedMessages: number
 }
@@ -330,6 +333,7 @@ function readForkMetadata(metadata: Info["metadata"]): ForkMetadata | undefined 
 }
 
 function forkBoundary(input: ForkInput): ForkMetadata["boundary"] {
+  if (input.sideConversation) return { mode: "side" } // chipmate_change
   return input.afterMessageID
     ? { mode: "after", messageID: input.afterMessageID }
     : input.messageID
@@ -946,7 +950,8 @@ export const layer: Layer.Layer<
       while (queue.length > 0) {
         const current = queue.shift()!
         const output = yield* messages({ sessionID: current.id })
-        if (output.some((item) => item.info.role === "user" && item.info.time.created >= current.time.created)) {
+        if (output.some((item) => item.info.role === "user" && item.info.time.created >= current.time.created &&
+          !item.parts.some((part) => part.type === "text" && part.synthetic && part.metadata?.sideChatBoundary === true))) {
           return true
         }
         queue.push(...(yield* children(current.id)))
@@ -962,7 +967,15 @@ export const layer: Layer.Layer<
         return yield* failFork(input, "invalid-boundary", "messageID and afterMessageID are mutually exclusive")
       }
 
-      const all = yield* messages({ sessionID: input.sessionID })
+      const side = input.sideConversation
+      if (sideChatSource(original.metadata)) {
+        return yield* failFork(input, "invalid-boundary", "请从主会话创建新的侧边对话")
+      }
+      if (side && (original.directory !== ctx.directory || original.parentID || original.time.archived)) {
+        return yield* failFork(input, "invalid-boundary", "当前会话无法打开侧边对话")
+      }
+      const history = yield* messages({ sessionID: input.sessionID })
+      const all = side ? ChipMateSessionPromptQueue.scope(input.sessionID, history) : history
       const point = input.afterMessageID ?? input.messageID
       const index = point ? all.findIndex((item) => item.info.id === point) : -1
       if (point && index < 0) return yield* failFork(input, "invalid-boundary", `Fork boundary not found: ${point}`)
@@ -1039,8 +1052,13 @@ export const layer: Layer.Layer<
         directory: ctx.directory,
         path: sessionPath(ctx.worktree, ctx.directory),
         workspaceID: original.workspaceID,
-        title: getForkedTitle(original.title),
-        metadata: operation ? { ...baseMetadata, [forkMetadataKey]: operation } : baseMetadata,
+        title: side ? "侧边对话" : getForkedTitle(original.title),
+        metadata: {
+          ...baseMetadata,
+          ...(operation && { [forkMetadataKey]: operation }),
+          ...(side && { [sideChatKey]: { sourceSessionID: original.id } }),
+        },
+        ...(side && { agent: lastUser?.info.role === "user" ? lastUser.info.agent : original.agent, permission: original.permission }),
         model,
         sourceID: input.sessionID,
         sandboxFallback,
@@ -1055,10 +1073,10 @@ export const layer: Layer.Layer<
         const graph = retained.map((item) => ({
           item,
           parts: item.parts
-            .map((part) => ChipMateSession.prepareForkedPart(part))
+            .map(side ? sideChatPart : ChipMateSession.prepareForkedPart)
             .filter((part): part is SessionV1.Part => part !== undefined),
         }))
-        const frozenChildren = yield* ChipMateSession.freezeChildren({
+        const frozenChildren = side ? new Map() : yield* ChipMateSession.freezeChildren({
           messages: graph.map((entry) => ({ info: entry.item.info, parts: entry.parts })),
           ops: { get, messages },
         })
@@ -1074,6 +1092,10 @@ export const layer: Layer.Layer<
             id: newID,
             ...(entry.item.info.role === "assistant" && { cost: 0 }),
             ...(parentID && { parentID }),
+            ...(side && entry.item.info.role === "assistant" && !entry.item.info.time.completed && {
+              finish: "stop",
+              time: { ...entry.item.info.time, completed: Date.now() },
+            }),
           })
           for (const prepared of entry.parts) {
             const part: SessionV1.Part = {
@@ -1086,6 +1108,42 @@ export const layer: Layer.Layer<
             if (part.type === "compaction" && part.tail_start_id) part.tail_start_id = idMap.get(part.tail_start_id)
             yield* updatePart(part)
           }
+        }
+
+        if (side) {
+          const user = lastUser?.info.role === "user" ? lastUser.info : undefined
+          const boundaryID = MessageID.ascending()
+          const boundaryTime = Date.now()
+          if (model) {
+            yield* updateMessage({
+              role: "user",
+              id: boundaryID,
+              sessionID: session.id,
+              time: { created: boundaryTime },
+              agent: user?.agent ?? original.agent ?? "code",
+              model: { providerID: model.providerID, modelID: model.id, variant: model.variant },
+            })
+            const active = retained.some((item) => item.info.role === "assistant" && !item.info.time.completed)
+            yield* updatePart({
+              id: PartID.ascending(),
+              sessionID: session.id,
+              messageID: boundaryID,
+              type: "text",
+              synthetic: true,
+              metadata: { sideChatBoundary: true },
+              text: active ? `主会话在快照结束时仍在运行。
+${sideChatBoundary}` : sideChatBoundary,
+            })
+          }
+          yield* patch(session.id, {
+            metadata: {
+              ...session.metadata,
+              ...(operation && { [forkMetadataKey]: { ...operation, state: "complete" } }),
+              [sideChatKey]: { sourceSessionID: original.id, boundaryID, boundaryTime },
+            },
+            time: { updated: Date.now() },
+          })
+          return yield* get(session.id)
         }
 
         const historical = Boolean(input.messageID || input.afterMessageID)
@@ -1191,7 +1249,13 @@ export const layer: Layer.Layer<
     })
 
     const setMetadata = Effect.fn("Session.setMetadata")(function* (input: typeof SetMetadataInput.Type) {
-      yield* patch(input.sessionID, { metadata: input.metadata, time: { updated: Date.now() } }).pipe(Effect.orDie)
+      // chipmate_change start - parent linkage and snapshot boundary are assigned only by the fork runtime
+      const current = yield* get(input.sessionID).pipe(Effect.orDie)
+      const metadata = { ...input.metadata }
+      delete metadata[sideChatKey]
+      if (current.metadata?.[sideChatKey]) metadata[sideChatKey] = current.metadata[sideChatKey]
+      yield* patch(input.sessionID, { metadata, time: { updated: Date.now() } }).pipe(Effect.orDie)
+      // chipmate_change end
     })
 
     const setAgentModel = Effect.fn("Session.setAgentModel")(function* (input: {

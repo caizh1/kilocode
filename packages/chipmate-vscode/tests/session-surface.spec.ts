@@ -93,3 +93,86 @@ test("QA-005 实际输入组件恢复完整中文空格引用，后续输入不�
     return messages.filter((message) => message.type === "sessionSurface.draft.update").at(-1)?.content
   })).toMatchObject({ text: `${text}，保留绑定。`, references: [reference] })
 })
+
+test("侧聊入口在窄宽度下居中，键盘打开时保留主会话草稿", async ({ page }) => {
+  await page.addInitScript(() => {
+    const posted: unknown[] = []
+    Object.assign(window, {
+      侧聊验收请求: posted,
+      acquireVsCodeApi: () => ({
+        postMessage: (value: unknown) => posted.push(value),
+        getState: () => undefined,
+        setState: () => {},
+      }),
+    })
+  })
+  await page.setViewportSize({ width: 200, height: 720 })
+  await page.goto("/iframe.html?id=chat-session-surface--side-chat-host&viewMode=story")
+  const icon = page.getByRole("button", { name: "打开侧边对话", exact: true })
+  const input = page.locator("textarea.prompt-input")
+  await expect(icon).toBeVisible()
+  const geometry = await icon.evaluate((button) => {
+    const icon = button.querySelector("svg")!.getBoundingClientRect()
+    const control = button.getBoundingClientRect()
+    const rail = button.closest(".chat-messages-wrapper")!.getBoundingClientRect()
+    return {
+      size: [control.width, control.height],
+      glyph: [icon.width, icon.height],
+      offset: Math.abs((control.top + control.bottom - rail.top - rail.bottom) / 2),
+      right: Math.round(rail.right - control.right),
+      text: button.textContent,
+      position: getComputedStyle(button).position,
+    }
+  })
+  expect(geometry.size).toEqual([24, 24])
+  expect(geometry.glyph).toEqual([16, 16])
+  expect(geometry.offset).toBeLessThanOrEqual(1)
+  expect(geometry.right).toBe(0)
+  expect(geometry.text).toBe("")
+  expect(geometry.position).not.toBe("absolute")
+  await page.evaluate(() => window.dispatchEvent(new MessageEvent("message", { data: { type: "connectionState", state: "connected" } })))
+  await expect(input).toBeEditable()
+  await input.fill("主聊天里的草稿")
+  await icon.focus()
+  await page.keyboard.press("Enter")
+  await expect.poll(() => page.evaluate(() => {
+    const requests = (window as unknown as { 侧聊验收请求: Array<{ type: string }> }).侧聊验收请求
+    return requests.filter((request) => request.type === "sideChat.open")
+  })).toEqual([{ type: "sideChat.open", sessionID: "story-session" }])
+  await expect(input).toHaveValue("主聊天里的草稿")
+
+  await expect(page.getByRole("status").filter({ hasText: "正在打开侧边对话" })).toBeVisible()
+  const reply = (sessionID: string) => page.evaluate((sessionID) => {
+    window.dispatchEvent(new MessageEvent("message", { data: {
+      type: "sideChat.failed", sessionID, message: "与后端的连接中断，请在连接恢复后重试。",
+    } }))
+  }, sessionID)
+  await reply("其他主会话")
+  await expect(icon).toBeDisabled()
+  await reply("story-session")
+  await expect(icon).toBeEnabled()
+  await expect(page.getByRole("alert").filter({ hasText: "与后端的连接中断" })).toBeVisible()
+  await expect(input).toHaveValue("主聊天里的草稿")
+  await icon.click()
+  await expect(page.getByRole("alert").filter({ hasText: "与后端的连接中断" })).toHaveCount(0)
+
+  await page.evaluate(() => window.dispatchEvent(new MessageEvent("message", { data: {
+    type: "permissionRequest",
+    permission: {
+      id: "side-approval",
+      sessionID: "story-session",
+      toolName: "send_message_to_thread",
+      patterns: ["ses_main"],
+      always: [],
+      args: { message: "需要确认的回传内容", disableAlways: true, sideChatDelivery: true },
+    },
+  } })))
+  const preview = page.locator("[data-side-chat-preview]")
+  await expect(preview).toBeVisible()
+  await expect(preview).toContainText("需要确认的回传内容")
+  await page.locator('[data-slot="permission-actions"] button').first().click()
+  await expect.poll(() => page.evaluate(() => {
+    const requests = (window as unknown as { 侧聊验收请求: Array<{ type: string }> }).侧聊验收请求
+    return requests.filter((request) => request.type === "permissionResponse").at(-1)
+  })).toMatchObject({ interactive: true, permissionId: "side-approval", sessionID: "story-session", response: "once" })
+})

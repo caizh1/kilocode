@@ -88,6 +88,7 @@ export interface PermissionResponseRequest {
   response: "once" | "always" | "reject"
   approvedAlways: string[]
   deniedAlways: string[]
+  interactive?: boolean
 }
 
 export interface CreateSessionRequest {
@@ -1459,6 +1460,7 @@ export type WebviewMessage =
         | "enterpriseAuthCopyLink"
         | "enterpriseAuthCancel"
     }
+  | { type: "sideChat.open"; sessionID: string; sideID?: string; question?: string; selection?: string; commandText?: string }
   | DiagnosticRequest
   | AppearanceRequest
   | TurnChangesRequest

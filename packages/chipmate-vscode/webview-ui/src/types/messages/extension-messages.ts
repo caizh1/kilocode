@@ -1386,6 +1386,8 @@ export type ExtensionMessage =
         statistics?: { pending: number; lost: number; lastSuccess?: number; error?: string }
       }
     }
+  | { type: "sideChat.failed"; sessionID: string; message: string }
+  | { type: "sideChat.opened"; sessionID: string; commandText?: string }
   | DiagnosticResponse
   | AppearanceMessage
   | TurnChangesMessage

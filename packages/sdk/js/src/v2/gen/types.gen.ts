@@ -3960,6 +3960,60 @@ export type Session7 = {
   }
 }
 
+export type Session8 = {
+  id: string
+  slug: string
+  projectID: string
+  workspaceID?: string
+  directory: string
+  path?: string
+  parentID?: string
+  summary?: {
+    additions: number
+    deletions: number
+    files: number
+    diffs?: Array<SnapshotSummaryFileDiff>
+  }
+  cost?: number
+  tokens?: {
+    input: number
+    output: number
+    reasoning: number
+    cache: {
+      read: number
+      write: number
+    }
+  }
+  share?: {
+    url: string
+  }
+  title: string
+  agent?: string
+  model?: {
+    id: string
+    providerID: string
+    variant?: string
+  }
+  version: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+    updated: number
+    compacting?: number
+    archived?: number
+  }
+  permission?: PermissionRuleset
+  revert?: {
+    messageID: string
+    partID?: string
+    snapshot?: string
+    diff?: string
+    workspace?: "restored" | "snapshots-disabled" | "unavailable"
+  }
+}
+
 export type TextPartInput = {
   id?: string
   type: "text"
@@ -4015,7 +4069,7 @@ export type CommandConflictError = {
   message: string
 }
 
-export type Session8 = {
+export type Session9 = {
   id: string
   slug: string
   projectID: string
@@ -4069,7 +4123,7 @@ export type Session8 = {
   }
 }
 
-export type Session9 = {
+export type Session10 = {
   id: string
   slug: string
   projectID: string
@@ -14678,6 +14732,46 @@ export type SessionForkResponses = {
 
 export type SessionForkResponse = SessionForkResponses[keyof SessionForkResponses]
 
+export type SessionSideChatData = {
+  body?: {
+    operationID?: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/side"
+}
+
+export type SessionSideChatErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type SessionSideChatError = SessionSideChatErrors[keyof SessionSideChatErrors]
+
+export type SessionSideChatResponses = {
+  /**
+   * 200
+   */
+  200: Session6
+}
+
+export type SessionSideChatResponse = SessionSideChatResponses[keyof SessionSideChatResponses]
+
 export type SessionAbortData = {
   body?: never
   path: {
@@ -14791,7 +14885,7 @@ export type SessionUnshareResponses = {
   /**
    * Successfully unshared session
    */
-  200: Session7
+  200: Session8
 }
 
 export type SessionUnshareResponse = SessionUnshareResponses[keyof SessionUnshareResponses]
@@ -14833,7 +14927,7 @@ export type SessionShareResponses = {
   /**
    * Successfully shared session
    */
-  200: Session6
+  200: Session7
 }
 
 export type SessionShareResponse = SessionShareResponses[keyof SessionShareResponses]
@@ -15084,7 +15178,7 @@ export type SessionRevertResponses = {
   /**
    * Updated session
    */
-  200: Session8
+  200: Session9
 }
 
 export type SessionRevertResponse = SessionRevertResponses[keyof SessionRevertResponses]
@@ -15122,7 +15216,7 @@ export type SessionUnrevertResponses = {
   /**
    * Updated session
    */
-  200: Session9
+  200: Session10
 }
 
 export type SessionUnrevertResponse = SessionUnrevertResponses[keyof SessionUnrevertResponses]

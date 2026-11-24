@@ -2816,12 +2816,9 @@ export const SessionProvider: ParentComponent = (props) => {
 
   const userMessages = createMemo(() => messages().filter((m) => m.role === "user"))
 
-  function visible(sessionID: string) {
-    return filterVisibleMessages(
-      store.messages[sessionID] ?? [],
-      store.sessions[sessionID]?.revert ?? undefined,
-      (msg) => getParts(msg.id),
-    )
+  function visible(id: string) {
+    const session = store.sessions[id]
+    return filterVisibleMessages(store.messages[id] ?? [], session?.revert ?? undefined, (msg) => getParts(msg.id), session?.sideChatBoundary)
   }
 
   const revert = createMemo(() => {

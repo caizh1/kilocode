@@ -7,6 +7,7 @@ import { PromptPredictions } from "./chipmate-provider/prompt-prediction"
 import { windowHistoryBudget } from "./chipmate-provider/history-budget"
 import { enterpriseLogin } from "./services/enterprise-login"
 import { bindEnterpriseAccountTitle } from "./chipmate-provider/enterprise-account-title"
+import { sideChatMetadata } from "./shared/side-chat"
 import type { ChipmateUpdateStateMessage } from "./shared/update-check"
 import { focusChatSurface, clearChatSurface } from "./services/code-actions/focused-surface"
 import { diagnosticsService } from "./services/diagnostics/service"
@@ -457,6 +458,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private historyGenerations = new Map<string, number>()
   private syncedChildSessions: Set<string> = new Set()
   private readonly checkpoints = new Map<string, Promise<void>>()
+  private sideChatAccountGeneration = 0
+  private readonly openingSideChats = new Set<string>()
+  private readonly sideChatOperations = new Map<string, string>()
   private readonly sessionCreations = new Map<string, Promise<{ sid: string; dir: string } | undefined>>()
   private readonly draftSessions = new Map<string, { sid: string; dir: string; expires: number }>()
   private readonly sandboxTransitions = new Map<string, Promise<void>>()
@@ -1038,6 +1042,10 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       })
   }
 
+  public isSideChat(): boolean {
+    return !!sideChatMetadata(this.currentSession?.metadata)
+  }
+
   /** Return the currently active session ID, if any. */
   public getCurrentSessionId(): string | undefined {
     return this.currentSession?.id ?? undefined
@@ -1143,6 +1151,11 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     this.enterpriseSubscription = enterpriseLogin()?.onDidChange((state) => {
       this.postMessage({ type: "enterpriseAuthState", state })
       if (state.authenticated && !authenticated) void this.initializeConnection().catch(() => undefined)
+      if (authenticated && !state.authenticated) {
+        this.sideChatAccountGeneration++
+        this.sideChatOperations.clear()
+        this.openingSideChats.clear()
+      }
       authenticated = state.authenticated
     })
     this.webviewMessageDisposable?.dispose()
@@ -1201,6 +1214,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       }
       if (login && !login.snapshot().authenticated && message.type !== "abort" && !message.type?.startsWith("diagnostics.")) {
         this.postMessage({ type: "enterpriseAuthState", state: login.snapshot() })
+        if (message.type === "sideChat.open") {
+          this.postMessage({ type: "sideChat.failed", sessionID: message.sessionID, message: "请在登录恢复后重试。" })
+        }
         return
       }
       const surface = this.opts.surface
@@ -1408,6 +1424,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
             message.response,
             message.approvedAlways,
             message.deniedAlways,
+            message.interactive,
           )
           break
         case "createSession":
@@ -1542,6 +1559,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           break
         case "openMarketplacePanel":
           this.openMarketplacePanel(message.directory)
+          break
+        case "sideChat.open":
+          await this.openSideChat(message)
           break
         case "forkSession":
           handleForkSession(this.forkCtx, message.sessionId, message.afterMessageId ?? message.messageId).catch((e) =>
@@ -2414,6 +2434,85 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
 
   private sessionToWebview(session: Session) {
     return sessionToWebview(session)
+  }
+
+  private async openSideChat(message: {
+    sessionID: string
+    sideID?: string
+    question?: string
+    selection?: string
+    commandText?: string
+  }): Promise<void> {
+    const client = this.client
+    const current = this.contextSessionID ?? this.currentSession?.id
+    const surface = this.opts.surface
+    const owner = surface?.coordinator.stateForSurface(surface.id)
+    const source = message.sessionID
+    const directory = this.getSessionDirectory(source, this.currentSession?.id === source ? this.currentSession : undefined)
+    const epoch = this.sideChatAccountGeneration
+    const account = () => epoch === this.sideChatAccountGeneration
+    if (this.openingSideChats.has(source)) return
+    this.openingSideChats.add(source)
+    try {
+      if (!client || !directory || !source || current !== source || !surface || owner?.ownerSurfaceId !== surface.id) {
+        throw new Error("当前主会话无法打开侧聊，请重新进入该会话。")
+      }
+      const generation = this.connectionGeneration
+      const check = () => {
+        if (!account() || this.sessionExportDisposed || this.client !== client || this.connectionGeneration !== generation) {
+          throw new Error("连接已切换，请在连接恢复后重试。")
+        }
+        if (!this.matchesSessionSelection(source) || surface.coordinator.stateForSurface(surface.id)?.ownerSurfaceId !== surface.id) {
+          throw new Error("当前会话已切换，请回到原会话重试。")
+        }
+      }
+      const operationID = this.sideChatOperations.get(source) ?? crypto.randomUUID()
+      if (!message.sideID) this.sideChatOperations.set(source, operationID)
+      const side = await retry(async () => {
+        check()
+        const result = message.sideID
+          ? await client.session.get({ sessionID: message.sideID, directory })
+          : await client.session.sideChat({ sessionID: source, directory, operationID })
+        // 网络中断时 SDK 返回 error，且没有 HTTP 响应。让重试器收到原始网络错误。
+        if (!result.response) throw new Error(`与后端的连接中断，请在连接恢复后重试。（${getErrorMessage(result.error) || "fetch failed"}）`)
+        if (result.response.status === 404) throw new Error("找不到会话或侧聊接口，请重新选择主会话并核对后端版本。")
+        if (result.error) throw new Error(getErrorMessage(result.error))
+        return result.data
+      })
+      check()
+      if (!side || side.time.archived || sideChatMetadata(side.metadata)?.parent !== source) {
+        throw new Error("无法打开关联的侧边对话。")
+      }
+      this.postMessage({ type: "sessionUpdated", session: this.sessionToWebview(side) })
+      const opened = await vscode.commands.executeCommand<boolean>(
+        "chipmate.v2.openSideChatPanel", side.id, side.directory, message.selection?.slice(0, 4_000),
+      )
+      if (!opened) throw new Error("无法打开侧边对话面板，可从主会话的对话导航重试。")
+      if (!account() || this.sessionExportDisposed) return
+      if (!message.sideID) this.sideChatOperations.delete(source)
+      if (message.question) {
+        if (this.client !== client || this.connectionGeneration !== generation) {
+          throw new Error("连接已切换，首条问题保留在主会话草稿中。")
+        }
+        const model = side.model && { providerID: side.model.providerID, modelID: side.model.id }
+        await client.session.promptAsync({
+          sessionID: side.id,
+          directory: side.directory,
+          ...(model && { model }),
+          agent: side.agent,
+          variant: side.model?.variant,
+          parts: [{ type: "text", text: message.question }],
+        }, { throwOnError: true })
+      }
+      this.postMessage({ type: "sideChat.opened", sessionID: source, commandText: message.commandText })
+    } catch (error) {
+      if (account() && !this.sessionExportDisposed) {
+        const detail = getErrorMessage(error)
+        this.postMessage({ type: "sideChat.failed", sessionID: source, message: detail })
+      }
+    } finally {
+      if (account()) this.openingSideChats.delete(source)
+    }
   }
 
   private async handleCreateSession(): Promise<void> {

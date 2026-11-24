@@ -59,6 +59,7 @@ export async function handlePermissionResponse(
   response: "once" | "always" | "reject",
   approvedAlways: string[],
   deniedAlways: string[],
+  interactive?: boolean,
 ): Promise<void> {
   if (!ctx.client) {
     ctx.postMessage({ type: "permissionError", permissionID: permissionId })
@@ -106,7 +107,7 @@ export async function handlePermissionResponse(
   }
 
   const replyResult = await ctx.client.permission
-    .reply({ requestID: permissionId, reply: response, directory: dir }, { throwOnError: true })
+    .reply({ requestID: permissionId, reply: response, directory: dir, ...(interactive && { interactive: true }) }, { throwOnError: true })
     .then(() => "ok" as const)
     .catch((error: unknown) => {
       if (isNotFoundError(error)) return "stale" as const

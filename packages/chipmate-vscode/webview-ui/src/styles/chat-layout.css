@@ -30,6 +30,42 @@
   min-height: 0;
 }
 
+.chat-messages-wrapper.has-side-chat-rail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 24px;
+}
+
+.side-chat-rail {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+}
+
+.side-chat-rail [data-component="icon-button"] {
+  width: 24px;
+  height: 24px;
+  color: var(--vscode-icon-foreground, currentColor);
+}
+
+.side-chat-rail [data-slot="icon-svg"] {
+  width: 16px;
+  height: 16px;
+}
+
+.side-chat-selection {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 6px;
+}
+
+.side-chat-parent {
+  overflow: hidden;
+  padding: 6px var(--chat-gutter);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--vscode-descriptionForeground);
+}
+
 .chat-messages {
   height: 100%;
   overflow: hidden;

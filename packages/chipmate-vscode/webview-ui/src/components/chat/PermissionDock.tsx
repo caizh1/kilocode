@@ -68,9 +68,12 @@ export const PermissionDock: Component<{
     }
     return props.directory
   }
-  const description = createMemo(() =>
-    command() ? null : describePatterns(props.request.toolName, props.request.patterns, language.t),
-  )
+  const description = createMemo(() => {
+    if (props.request.toolName === "send_message_to_thread" && typeof props.request.args?.message === "string") {
+      return { kind: "single" as const, text: `${language.t("chat.side.send")}\n${props.request.args.message}` }
+    }
+    return command() ? null : describePatterns(props.request.toolName, props.request.patterns, language.t)
+  })
 
   const diffs = createMemo(() => permissionDiffs(props.request))
 
@@ -307,7 +310,8 @@ export const PermissionDock: Component<{
             return (
               <div
                 data-slot="permission-hint"
-                data-wrap={external() ? "" : undefined}
+                data-side-chat-preview={props.request.toolName === "send_message_to_thread" ? "" : undefined}
+                data-wrap={external() || props.request.toolName === "send_message_to_thread" ? "" : undefined}
                 title={external() ? desc.text : undefined}
               >
                 {desc.text}

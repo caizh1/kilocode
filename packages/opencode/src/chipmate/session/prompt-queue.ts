@@ -23,6 +23,7 @@ export namespace ChipMateSessionPromptQueue {
   const versions = new Map<SessionID, number>()
   const targets = new Map<SessionID, Target>()
   const history = new Map<SessionID, Set<MessageID>>()
+  const reservations = new Map<SessionID, Set<MessageID>>()
   // Message IDs whose queued slot was cancelled via drop().
   const dropped = new Map<SessionID, Set<MessageID>>()
   // Monotonic arrival counter per session. latest holds the seq of the most
@@ -149,22 +150,35 @@ export namespace ChipMateSessionPromptQueue {
     return l > a && (waiting.get(sessionID)?.length ?? 0) > 0
   }
 
-  export function scope(sessionID: SessionID, messages: MessageV2.WithParts[]) {
-    const target = targets.get(sessionID)
-    if (!target) return messages
+  export function reserve(sessionID: SessionID, id: MessageID) {
+    const ids = reservations.get(sessionID) ?? new Set()
+    ids.add(id)
+    reservations.set(sessionID, ids)
+  }
 
-    const hidden = new Set(
-      messages
-        .filter(
-          (item) =>
-            item.info.role === "user" &&
-            item.info.id > target.base &&
-            !target.extras.has(item.info.id) &&
-            !history.get(sessionID)?.has(item.info.id),
-        )
-        .map((item) => item.info.id),
-    )
-    const visible = messages.filter((item) => {
+  export function release(sessionID: SessionID, id: MessageID) {
+    const ids = reservations.get(sessionID)
+    ids?.delete(id)
+    if (ids?.size === 0) reservations.delete(sessionID)
+  }
+
+  export function scope(sessionID: SessionID, messages: MessageV2.WithParts[]) {
+    const reserved = reservations.get(sessionID)
+    const saved = reserved?.size ? messages.filter((item) => !reserved.has(item.info.id)) : messages
+    const target = targets.get(sessionID)
+    if (!target) return saved
+
+    const pending = new Set(waiting.get(sessionID))
+    const known = history.get(sessionID)
+    const baseTime = saved.find((item) => item.info.id === target.base)?.info.time.created
+    const hidden = new Set(saved.flatMap(({ info }) => {
+      if (info.role !== "user" || target.extras.has(info.id) || known?.has(info.id)) return []
+      const later = baseTime === undefined || baseTime === info.time.created
+        ? info.id > target.base
+        : info.time.created > baseTime
+      return pending.has(info.id) || later ? [info.id] : []
+    }))
+    const visible = saved.filter((item) => {
       if (item.info.role === "user") return !hidden.has(item.info.id)
       if (item.info.role === "assistant") return !hidden.has(item.info.parentID)
       return true
@@ -198,6 +212,7 @@ export namespace ChipMateSessionPromptQueue {
     work: Effect.Effect<A, E>,
     cancelled: Effect.Effect<A, E>,
     reserved: Effect.Effect<void> = Effect.void,
+    expected?: MessageID,
   ): Effect.Effect<A, E> {
     const started = performance.now()
     return Effect.acquireUseRelease(
@@ -209,6 +224,14 @@ export namespace ChipMateSessionPromptQueue {
         // (no existing tail) so we can publish the queue change exactly once
         // on the transition that actually mutates the waiting list.
         const startsImmediately = !tails.has(sessionID)
+        release(sessionID, target)
+        // Show the message to the active loop at its next model step. The queued
+        // slot still owns delivery if the previous loop exits before consuming it.
+        const steering = expected && expected === active(sessionID) && (waiting.get(sessionID)?.length ?? 0) === 0
+        if (steering) {
+          retarget(sessionID, target)
+          activeSince.set(sessionID, mine)
+        }
         const previous = tails.get(sessionID) ?? Promise.resolve()
         const done = Promise.withResolvers<void>()
         // Keep later queued prompts moving; each caller still observes its own failure.

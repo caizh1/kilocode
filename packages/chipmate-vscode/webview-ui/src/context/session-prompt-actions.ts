@@ -36,6 +36,7 @@ export function createSessionPromptActions(input: {
       response,
       approvedAlways,
       deniedAlways,
+      ...(permission?.toolName === "send_message_to_thread" && { interactive: true }),
     })
   }
 
