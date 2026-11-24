@@ -33,10 +33,12 @@ export function sideChatComposer(nonce: string, chinese: boolean, quote?: string
       const input = shell.querySelector("textarea");
       const submit = shell.querySelector("button");
       const status = document.getElementById("side-chat-composer-status");
-      let composing = false, takeover = false, sent, receipt;
+      let composing = false, takeover = false, session, sent, receipt;
       const observe = new MutationObserver(() => handoff());
       const handoff = () => {
-        if (!takeover || composing || sent !== undefined || !document.querySelector("#root textarea.prompt-input")) return;
+        if (!takeover || composing || sent !== undefined) return;
+        const target = document.querySelector("#root textarea.prompt-input");
+        if (!target || (session && (target.dataset.sideWritable !== session || receipt !== undefined))) return;
         observe.disconnect();
         const focused = document.activeElement === input;
         const start = input.selectionStart, end = input.selectionEnd, text = input.value;
@@ -47,7 +49,10 @@ export function sideChatComposer(nonce: string, chinese: boolean, quote?: string
       const receive = ({ data }) => {
         if (data?.type === "sideChat.composerReady") {
           takeover = true;
-          observe.observe(document.getElementById("root"), { childList: true, subtree: true });
+          session = data.sessionID;
+          observe.observe(document.getElementById("root"), {
+            childList: true, subtree: true, attributes: true, attributeFilter: ["data-side-writable"],
+          });
           handoff();
         }
         if (data?.type !== "sideChat.composerResult") return;

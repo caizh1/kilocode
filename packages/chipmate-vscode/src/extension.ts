@@ -1102,11 +1102,12 @@ async function bindPreparedSideChat(
   const session = result.session
   const bound = { kind: "session", id: session.id } as const
   provider.setSessionDirectory(session.id, session.directory)
-  provider.registerSession(session, true, key.id)
   input.sessionSurfaces.promote(key, bound, { directory: session.directory })
+  provider.registerSession(session, true, key.id)
   provider.postMessage({ type: "sideChat.preparing" })
   provider.finishSidePreparation(session)
-  provider.postMessage({ type: "sideChat.composerReady" })
+  provider.postMessage({ type: "sideChat.composerReady", sessionID: session.id })
+  input.pendingSideChat?.onBound()
   input.bindSide?.(session)
   return true
 }

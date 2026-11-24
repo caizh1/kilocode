@@ -8,6 +8,7 @@ export type PendingSideChat = {
   directory: string
   quote?: string
   prepare: () => Promise<import("@chipmate/sdk/v2/client").Session>
+  onBound: () => void
 }
 
 export type ChipMateProviderOptions = {

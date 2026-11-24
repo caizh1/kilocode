@@ -1215,6 +1215,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       }
       if (login && !login.snapshot().authenticated && message.type !== "abort" && !message.type?.startsWith("diagnostics.")) {
         this.postMessage({ type: "enterpriseAuthState", state: login.snapshot() })
+        if (message.type === "sideChat.composerSend") {
+          this.postMessage({ type: "sideChat.composerResult", error: "请在登录恢复后重试，草稿已保留。" })
+        }
         if (message.type === "sideChat.open") {
           this.postMessage({ type: "sideChat.failed", sessionID: message.sessionID, message: "请在登录恢复后重试。" })
         }
@@ -2508,14 +2511,18 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       }
       const selection = message.selection?.slice(0, 4_000)
       const side = message.sideID ? await prepare() : await vscode.commands.executeCommand<Session | undefined>(
-        "chipmate.v2.openPendingSideChat", { parent: source, operationID, directory, prepare, quote: selection },
+        "chipmate.v2.openPendingSideChat", {
+          parent: source, operationID, directory, prepare, quote: selection,
+          onBound: () => {
+            if (this.sideChatOperations.get(source) === operationID) this.sideChatOperations.delete(source)
+          },
+        },
       )
       if (!side) throw new Error("侧边对话尚未就绪")
       if (message.sideID && !(await vscode.commands.executeCommand<boolean>(
         "chipmate.v2.openSideChatPanel", side.id, side.directory, selection,
       ))) throw new Error("无法打开侧边对话面板，可从主会话的对话导航重试。")
       if (!account() || this.sessionExportDisposed) return
-      if (!message.sideID) this.sideChatOperations.delete(source)
       if (message.question) {
         if (this.client !== client || this.connectionGeneration !== generation) {
           throw new Error("连接已切换，首条问题保留在主会话草稿中。")
@@ -4450,7 +4457,6 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     return { sid, dir }
   }
 
-  /** Drafts closed while their backend session is being created or submitted. */
   private settleSidePreparation?: (side?: Session) => void
   private preparedSideBackend?: Promise<Session | undefined>
   private earlySideSending = false
@@ -4460,24 +4466,40 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   }
 
   private async sendEarlySideChat(text: string, messageID: string): Promise<void> {
-    if (!this.opts.pendingSideChat || this.earlySideSending || typeof text !== "string" || !text.trim() ||
+    const pending = this.opts.pendingSideChat
+    const surface = this.opts.surface
+    if (!pending || !surface || this.earlySideSending || typeof text !== "string" || !text.trim() ||
         typeof messageID !== "string" || !/^msg_[a-f0-9]{48}$/.test(messageID)) return
     this.earlySideSending = true
     const generation = this.sideChatAccountGeneration
     try {
       const side = await this.preparedSideBackend
       const client = this.client
-      if (!side || !client || this.sessionExportDisposed || generation !== this.sideChatAccountGeneration) {
+      if (!side || !client) {
         throw new Error("侧边对话还未就绪，草稿已保留。")
       }
-      const model = side.model && { providerID: side.model.providerID, modelID: side.model.id }
-      await retry(async () => {
+      const check = () => {
         if (this.sessionExportDisposed || generation !== this.sideChatAccountGeneration || this.client !== client) {
           throw new Error("连接已切换，草稿已保留。")
         }
+        const state = surface.coordinator.stateForSurface(surface.id)
+        if (state?.ownerSurfaceId !== surface.id || state.storageMaintenance ||
+            (state.key.kind === "session" ? state.key.id !== side.id : state.key.id !== `side-pending:${pending.operationID}`)) {
+          throw new Error("会话暂不可写入，请重试。草稿已保留。")
+        }
+      }
+      check()
+      const model = side.model && { providerID: side.model.providerID, modelID: side.model.id }
+      await this.opts.beforePrompt?.({ sessionID: side.id, directory: side.directory, agent: side.agent })
+      await this.requirements.assertAgentRequirements(side.agent, side.directory)
+      const editorContext = await this.gatherEditorContext(side.directory)
+      this.connectionService.recordMessageSessionId(messageID, side.id)
+      await retry(async () => {
+        check()
         await client.session.promptAsync({
           sessionID: side.id, directory: side.directory, messageID, model, agent: side.agent,
-          variant: side.model?.variant, parts: [{ type: "text", text }],
+          variant: side.model?.variant, editorContext, snapshotInitialization: this.opts.snapshotInitialization,
+          parts: [{ type: "text", text, metadata: { chipmateRetryModelRateLimit: true } }],
         }, { throwOnError: true })
       })
       this.postMessage({ type: "sideChat.composerResult", ok: true })
@@ -4503,6 +4525,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     this.settleSidePreparation?.(side)
   }
 
+  /** Drafts closed while their backend session is being created or submitted. */
   private closedDrafts = new Set<string>()
   private creatingDrafts = new Set<string>()
 

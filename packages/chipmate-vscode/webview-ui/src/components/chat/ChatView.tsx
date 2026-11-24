@@ -439,18 +439,18 @@ export const ChatView: Component<ChatViewProps> = (props) => {
           <TaskHeader readonly={readonly()} navigation={!readonly()} />
           <SessionSurfaceBanner readonly={props.readonly === true} side={!!sideParent()} />
           <Show when={preparingSide()}>
-          {(status) => (
-            <div role={status().error ? "alert" : "status"}>
-              {status().error ?? language.t("chat.side.opening")}
-              <Show when={status().error}>
-                <button type="button" onClick={() => vscode.postMessage({ type: "sideChat.retry" })}>
-                  {language.t("chat.side.retry")}
-                </button>
-              </Show>
-            </div>
-          )}
-        </Show>
-        <Show when={sideParent()}>
+            {(status) => (
+              <div role={status().error ? "alert" : "status"}>
+                {status().error ?? language.t("chat.side.opening")}
+                <Show when={status().error}>
+                  <button type="button" onClick={() => vscode.postMessage({ type: "sideChat.retry" })}>
+                    {language.t("chat.side.retry")}
+                  </button>
+                </Show>
+              </div>
+            )}
+          </Show>
+          <Show when={sideParent()}>
             {(parent) => (
               <div class="side-chat-parent">
                 {language.t("chat.side.parent")} · {session.sessions().find((item) => item.id === parent())?.title ?? language.t("chat.side.parentFallback")}

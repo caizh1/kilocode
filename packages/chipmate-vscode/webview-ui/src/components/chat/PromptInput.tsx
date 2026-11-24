@@ -2396,6 +2396,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 }}
                 onScroll={syncHighlightScroll}
                 aria-disabled={isDisabled()}
+                data-side-writable={!isDisabled() && surface.canMutate() ? sid() : undefined}
                 aria-describedby={props.blockedReason?.() ? blockedHelpId() : undefined}
                 rows={1}
                 dir="auto"

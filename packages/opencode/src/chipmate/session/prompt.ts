@@ -229,7 +229,7 @@ export namespace ChipMateSessionPrompt {
     const state = yield* input.status.get(input.sessionID)
     if (state.type !== "idle") return
 
-    const msgs = yield* input.sessions.messages({ sessionID: input.sessionID, limit: 4 })
+    const msgs = yield* input.sessions.messages({ sessionID: input.sessionID, limit: 4, ownOnly: true })
     const stale = msgs.findLast((message) => {
       if (message.info.role !== "user" || !message.parts.some((part) => part.type === "compaction")) return false
       const value = ChipMateCompactionStatus.value(ChipMateCompactionStatus.find(message.parts))
@@ -262,7 +262,7 @@ export namespace ChipMateSessionPrompt {
       const state = yield* input.status.get(input.sessionID)
       if (state.type !== "idle") return
 
-      const msgs = yield* input.sessions.messages({ sessionID: input.sessionID, limit: 2 })
+      const msgs = yield* input.sessions.messages({ sessionID: input.sessionID, limit: 2, ownOnly: true })
       const tail = msgs.at(-1)
       if (!tail || tail.info.role !== "assistant") return
       if (tail.info.finish !== "error" || tail.info.error) return

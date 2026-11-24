@@ -1389,7 +1389,7 @@ export type ExtensionMessage =
         statistics?: { pending: number; lost: number; lastSuccess?: number; error?: string }
       }
     }
-  | { type: "sideChat.composerReady" }
+  | { type: "sideChat.composerReady"; sessionID?: string }
   | { type: "sideChat.composerResult"; ok?: boolean; error?: string }
   | { type: "sideChat.preparing"; parent?: string; error?: string }
   | { type: "sideChat.failed"; sessionID: string; message: string }
