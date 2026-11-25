@@ -274,6 +274,42 @@ function mockMaxCost(internal: ProviderInternals, value: number) {
 }
 
 describe("侧边对话", () => {
+  it("后端确认创建后立即关页，再点新建应获得独立侧聊", async () => {
+    const parent = { ...mkSession(), id: "ses_parent", directory: "/remote/project" }
+    const sessions = new Map<string, string>()
+    const sdk = createChipMateClient({
+      baseUrl: "http://localhost",
+      fetch: async (request) => {
+        const { operationID } = await request.json()
+        if (!sessions.has(operationID)) sessions.set(operationID, `ses_side_${sessions.size + 1}`)
+        return Response.json({ ...parent, id: sessions.get(operationID), metadata: {
+          "chipmate.sideChat": { sourceSessionID: parent.id, boundaryID: "msg_boundary", boundaryTime: 1 },
+        } })
+      },
+    })
+    const client = createClient()
+    Object.assign(client.session, { sideChat: sdk.session.sideChat.bind(sdk.session) })
+    const coordinator = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: "/repo" } } as never)
+    const { provider, internal } = makeProvider(client, coordinator)
+    provider.registerSession(parent as never, true)
+    const children: string[] = []
+    const open = spyOn(vscode.commands, "executeCommand").mockImplementation(async (_command, arg) => {
+      const pending = arg as { prepare: () => Promise<{ id: string }> }
+      children.push((await pending.prepare()).id)
+      // 用户在正式面板绑定前关闭标签，命令返回时没有已绑定的面板。
+      return undefined as never
+    })
+    try {
+      await internal.openSideChat({ sessionID: parent.id })
+      await internal.openSideChat({ sessionID: parent.id })
+      expect(children).toEqual(["ses_side_1", "ses_side_2"])
+    } finally {
+      open.mockRestore()
+      provider.dispose()
+      coordinator.dispose()
+    }
+  })
+
   it.each([1, 3])("丢失 %i 次响应后使用同一操作标识恢复侧聊", async (failures) => {
     const parent = { ...mkSession(), id: "ses_parent", directory: "/remote/project" }
     const side = { ...parent, id: "ses_side", metadata: {

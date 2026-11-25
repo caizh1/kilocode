@@ -2736,6 +2736,8 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         if (!side || side.time.archived || sideChatMetadata(side.metadata)?.parent !== source) {
           throw new Error("无法打开关联的侧边对话。")
         }
+        // 后端已经确认创建。即使用户在面板绑定前关页，下一次新建也需要独立会话。
+        if (!message.sideID && this.sideChatOperations.get(source) === operationID) this.sideChatOperations.delete(source)
         this.postMessage({ type: "sessionUpdated", session: this.sessionToWebview(side) })
         return side
       }
@@ -2745,7 +2747,6 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           parent: source, operationID, directory, prepare, quote: selection,
           onBound: () => {
             this.recordStreamDiagnostic({ stage: "side-bound", operationId: operationID, sessionID: source }, directory)
-            if (this.sideChatOperations.get(source) === operationID) this.sideChatOperations.delete(source)
           },
         },
       )
