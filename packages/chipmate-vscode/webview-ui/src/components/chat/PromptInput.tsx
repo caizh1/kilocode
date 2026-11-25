@@ -1,4 +1,4 @@
-import { createSideChatPrompt } from "./side-chat-prompt"
+import { createSideChatPrompt, restoreSideChatCursor } from "./side-chat-prompt"
 import { inputEventStart, measureWebviewStall } from "../../context/conversation-trace"
 import { waitForPreparedConnection } from "../../utils/prepared-connection"
 import { Identifier } from "../../utils/id"
@@ -1046,6 +1046,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const editBlocked = () => surface.recoveringSubmission() ||
     (!enterprise().authenticated && !enterprise().accountScope) ||
     (enterprise().phase === "recovering" && !surface.canMutate())
+  const sideWritable = () => !editBlocked() && surface.canMutate() ? sid() : undefined
   const hasModel = () => !!session.selected(sid())
   const canUseSpeech = () => canUseSpeechToText(config(), provider.authStates())
   const speechModel = () => selectedSpeechToTextModel(config())
@@ -1331,13 +1332,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     slash.close()
     adjustHeight()
   })
-
-  const restoreCursor = (state: { focused?: boolean; selectionStart?: number; selectionEnd?: number }) => {
-    if (!textareaRef) return
-    if (state.focused) textareaRef.focus()
-    if (state.selectionStart !== undefined) textareaRef.setSelectionRange(state.selectionStart, state.selectionEnd ?? state.selectionStart)
-  }
-
   const unsubscribe = vscode.onMessage((message) => {
     if (handleSandboxMessage(message)) return
     handleSubmissionResult(message)
@@ -1355,7 +1349,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       if (message.sessions?.length) mention.seedSessions(message.sessions, message.text)
       if (textareaRef) {
         textareaRef.value = value
-        restoreCursor(message)
+        restoreSideChatCursor(textareaRef, message)
         adjustHeight()
       }
     }
@@ -2569,7 +2563,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 }}
                 onScroll={syncHighlightScroll}
                 aria-disabled={editBlocked()}
-                data-side-writable={!editBlocked() && surface.canMutate() ? sid() : undefined}
+                data-side-writable={sideWritable()}
                 aria-describedby={props.blockedReason?.() ? blockedHelpId() : undefined}
                 rows={1}
                 dir="auto"

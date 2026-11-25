@@ -274,7 +274,7 @@ function mockMaxCost(internal: ProviderInternals, value: number) {
 }
 
 describe("侧边对话", () => {
-  it("丢失首次响应后使用同一操作标识重试，只打开一次面板", async () => {
+  it.each([1, 3])("丢失 %i 次响应后使用同一操作标识恢复侧聊", async (failures) => {
     const parent = { ...mkSession(), id: "ses_parent", directory: "/remote/project" }
     const side = { ...parent, id: "ses_side", metadata: {
       "chipmate.sideChat": { sourceSessionID: parent.id, boundaryID: "msg_boundary", boundaryTime: 1 },
@@ -285,7 +285,7 @@ describe("侧边对话", () => {
       fetch: async (request) => {
         expect(new URL(request.url).searchParams.get("directory")).toBe(parent.directory)
         operations.push((await request.json()).operationID)
-        if (operations.length === 1) throw new TypeError("fetch failed")
+        if (operations.length <= failures) throw new TypeError("fetch failed")
         return Response.json(side)
       },
     })
