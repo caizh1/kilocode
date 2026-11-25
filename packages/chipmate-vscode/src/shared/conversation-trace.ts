@@ -1,6 +1,10 @@
 export const conversationTracePendingLimit = 128
 
 export const conversationStages = [
+  "side-open",
+  "side-input-ready",
+  "side-bound",
+  "side-send",
   "switch-click",
   "switch-input-queue",
   "switch-save-skipped",

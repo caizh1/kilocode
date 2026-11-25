@@ -116,7 +116,7 @@ const layer = Layer.effect(
       messageID: MessageID
     }) {
       if ((yield* config.get()).snapshot === false) return // chipmate_change - respect snapshot config toggle
-      const all = yield* sessions.messages({ sessionID: input.sessionID, snapshotsOnly: colleagueSession(input.sessionID) }).pipe(Effect.orDie) // chipmate_change
+      const all = yield* sessions.messages({ sessionID: input.sessionID, ownOnly: true, snapshotsOnly: colleagueSession(input.sessionID) }).pipe(Effect.orDie) // chipmate_change
       if (!all.length) return // chipmate_change
 
       // chipmate_change start - preserve imported cumulative diffs when summarizing cloud-forked sessions

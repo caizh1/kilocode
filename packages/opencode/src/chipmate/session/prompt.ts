@@ -231,7 +231,7 @@ export namespace ChipMateSessionPrompt {
     if (state.type !== "idle") return
 
     const msgs = yield* input.sessions.messages({
-      sessionID: input.sessionID, limit: 4, bodyLimit: colleagueSession(input.sessionID) ? 4 * 1024 : undefined,
+      sessionID: input.sessionID, limit: 4, ownOnly: true, bodyLimit: colleagueSession(input.sessionID) ? 4 * 1024 : undefined,
     })
     const stale = msgs.findLast((message) => {
       if (message.info.role !== "user" || !message.parts.some((part) => part.type === "compaction")) return false
@@ -266,7 +266,7 @@ export namespace ChipMateSessionPrompt {
       if (state.type !== "idle") return
 
       const msgs = yield* input.sessions.messages({
-        sessionID: input.sessionID, limit: 2, bodyLimit: colleagueSession(input.sessionID) ? 4 * 1024 : undefined,
+        sessionID: input.sessionID, limit: 2, ownOnly: true, bodyLimit: colleagueSession(input.sessionID) ? 4 * 1024 : undefined,
       })
       const tail = msgs.at(-1)
       if (!tail || tail.info.role !== "assistant") return

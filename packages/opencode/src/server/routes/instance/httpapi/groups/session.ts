@@ -58,6 +58,7 @@ export const BodyQuery = Schema.Struct({
 })
 // chipmate_change end
 export const MessagesQuery = Schema.Struct({
+  ownOnly: Schema.optional(Schema.Literal("true")), // chipmate_change - display local side-chat turns only
   bodyLimit: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1024), Schema.isLessThanOrEqualTo(65536))), // chipmate_change
   ...WorkspaceRoutingQueryFields,
   limit: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
