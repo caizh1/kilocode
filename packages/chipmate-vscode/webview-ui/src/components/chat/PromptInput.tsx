@@ -120,7 +120,7 @@ import { PROMPT_TEXT_LIMIT, PROMPT_DRAFT_LIMIT, promptEditFits } from "../../uti
 const IndexingProgressButton: Component<{
   title: string
   label: string
-  icon: "graph" | "database" | "book"
+  icon: "database" | "book"
   fillAxis: "horizontal" | "vertical"
   status: () => IndexingPipelineStatus
   onClick: () => void
@@ -2651,14 +2651,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               <Show when={showIndexing()}>
                 <div class="prompt-input-indexing-actions" data-ui="qa-indexing-actions">
                   <IndexingProgressButton
-                    title="CodeGraph index"
-                    label="CodeGraph"
-                    icon="graph"
-                    fillAxis="horizontal"
-                    status={() => indexing.pipelines().codeGraph}
-                    onClick={handleOpenIndexingSettings}
-                  />
-                  <IndexingProgressButton
                     title="RAG index"
                     label="RAG"
                     icon="database"
@@ -2792,7 +2784,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                               <Show when={showIndexing()}>
                                 <For
                                   each={[
-                                    { label: "CodeGraph", icon: "graph", status: indexing.pipelines().codeGraph },
                                     { label: "RAG", icon: "database", status: indexing.pipelines().rag },
                                     { label: "Documents", icon: "book", status: indexing.pipelines().documents },
                                   ]}

@@ -22,6 +22,8 @@ type SearchResult = {
   startLine: number
   endLine: number
   codeChunk: string
+  identifier?: string
+  matchKind?: "definition" | "declaration" | "call"
 }
 
 type Meta = {
@@ -76,6 +78,7 @@ export const SemanticSearchTool = Tool.define(
             return []
           }
 
+          const { identifier, matchKind } = payload
           return [
             {
               filePath: normalizePath(payload.filePath),
@@ -83,6 +86,8 @@ export const SemanticSearchTool = Tool.define(
               startLine: payload.startLine,
               endLine: payload.endLine,
               codeChunk: payload.codeChunk,
+              ...(typeof identifier === "string" && identifier ? { identifier } : {}),
+              ...(matchKind === "definition" || matchKind === "declaration" || matchKind === "call" ? { matchKind } : {}),
             },
           ]
         })
@@ -110,8 +115,11 @@ export const SemanticSearchTool = Tool.define(
           `Found ${results.length} result${results.length === 1 ? "" : "s"} for "${params.query}"${prefix ? ` in ${normalizePath(prefix)}` : ""}.`,
           "",
           ...results.flatMap((item, index) => {
+            const match = item.matchKind ?? "score " + item.score.toFixed(4)
+            const location = item.filePath + ":" + item.startLine + "-" + item.endLine
+            const label = [match, item.identifier].filter(Boolean).join(", ")
             return [
-              `${index + 1}. ${item.filePath}:${item.startLine}-${item.endLine} (score ${item.score.toFixed(4)})`,
+              (index + 1) + ". " + location + " (" + label + ")",
               item.codeChunk,
               "",
             ]

@@ -173,16 +173,33 @@ async function narrow(root: string, patterns: string[]): Promise<string[]> {
 }
 
 export async function runRg(input: { cwd: string; patterns: string[]; timeoutMs: number }): Promise<string[]> {
-  const bin = process.env.CHIPMATE_RIPGREP_PATH?.trim() || (process.platform === "win32" ? "rg.exe" : "rg")
   const args = [
     "--files",
     "--null",
     ...input.patterns.flatMap((item) => ["--iglob", item]),
     ...FileIgnore.FOLDERS.flatMap((item) => ["--glob", `!${item}/**`, "--glob", `!**/${item}/**`]),
   ]
-  const result = await proc(bin, args, input.cwd, input.timeoutMs, "rg --files")
+  const result = await proc(rgBinary(), args, input.cwd, input.timeoutMs, "rg --files")
   if (result.code === 0 || result.code === 1) return nul(result.stdout)
   throw new Error(result.stderr.trim() || `rg --files failed with code ${result.code}`)
+}
+
+export async function findWordFiles(
+  cwd: string, word: string, extensions: ReadonlySet<string>, scope?: string,
+): Promise<string[]> {
+  const args = [
+    "--files-with-matches", "--null", "--word-regexp", "--fixed-strings", "--max-filesize", "1M",
+    ...Array.from(extensions, (extension) => ["--iglob", "*" + extension]).flat(),
+    ...FileIgnore.FOLDERS.flatMap((item) => ["--glob", "!" + item + "/**", "--glob", "!**/" + item + "/**"]),
+    "-e", word, "--", scope ? "." + path.sep + scope : ".",
+  ]
+  const result = await proc(rgBinary(), args, cwd, 5_000, "rg 查找标识符", 2 * 1024 * 1024)
+  if (result.code === 0 || result.code === 1) return nul(result.stdout)
+  throw new Error(result.stderr.trim() || "rg 查找标识符失败")
+}
+
+function rgBinary(): string {
+  return process.env.CHIPMATE_RIPGREP_PATH?.trim() || (process.platform === "win32" ? "rg.exe" : "rg")
 }
 
 function proc(
@@ -191,6 +208,7 @@ function proc(
   cwd: string,
   timeoutMs: number,
   label = bin,
+  maxOutput = Infinity,
 ): Promise<{ stdout: Buffer; stderr: string; code: number | null }> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
@@ -201,7 +219,16 @@ function proc(
       reject(new Error(`${label} timed out after ${timeoutMs}ms`))
     }, timeoutMs)
 
-    child.stdout.on("data", (chunk: Buffer) => out.push(chunk))
+    let bytes = 0
+    child.stdout.on("data", (chunk: Buffer) => {
+      bytes += chunk.length
+      if (bytes > maxOutput) {
+        child.kill()
+        reject(new Error(label + " 超出输出限制"))
+        return
+      }
+      out.push(chunk)
+    })
     child.stderr.on("data", (chunk: Buffer) => err.push(chunk))
     child.on("error", (cause) => {
       clearTimeout(timer)

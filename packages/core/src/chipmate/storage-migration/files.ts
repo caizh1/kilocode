@@ -163,13 +163,20 @@ export async function copyTree(
         }
         if (retained && process.platform === "darwin") await copyDarwin(from, to, true)
         if (process.platform === "linux") await copyLinuxAttributes(from, to)
-        await chmod(to, entry.mode)
-        await utimes(to, entry.modified / 1000, entry.modified / 1000)
-        const file = await open(to, "r")
+        const windows = process.platform === "win32"
+        // Windows 刷盘需要可写句柄。只临时放开副本权限，源文件始终只读。
+        const mode = windows ? entry.mode | 0o200 : entry.mode
+        await chmod(to, mode)
         try {
-          await file.sync()
+          await utimes(to, entry.modified / 1000, entry.modified / 1000)
+          const file = await open(to, windows ? "r+" : "r")
+          try {
+            await file.sync()
+          } finally {
+            await file.close()
+          }
         } finally {
-          await file.close()
+          if (mode !== entry.mode) await chmod(to, entry.mode)
         }
         report(entry.bytes)
       }),

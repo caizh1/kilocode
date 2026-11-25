@@ -103,6 +103,7 @@ export interface FileProcessingResult {
 export interface CodeBlock {
   file_path: string
   identifier: string | null
+  embeddingContext?: string
   type: string
   start_line: number
   end_line: number

@@ -621,6 +621,8 @@ async function verifyInternalVsix(vsix: string, config: Target): Promise<void> {
     "extension/dist/extension.js",
     "extension/dist/tree-sitter.wasm",
     "extension/dist/webview.js",
+    "extension/dist/settings-preload.json",
+    "extension/dist/settings.js",
     "extension/dist/agent-manager.js",
     "extension/dist/design-doc.js",
     "extension/dist/design-doc.css",
@@ -802,7 +804,8 @@ async function verifyPackageTarget(vsix: string, target: string): Promise<void> 
 async function verifyWebviewModulesVsix(vsix: string): Promise<void> {
   const unzip = Bun.which("unzip")
   if (!unzip) throw new Error("缺少 unzip，无法核对聊天模块完整性。")
-  await verifyWebviewModules(async (file) => (await $`${unzip} -p ${vsix} ${file}`.quiet()).text())
+  await verifyWebviewModules(async (file) => (await $`${unzip} -p ${vsix} ${file}`.quiet()).text(),
+    ["extension/dist/webview.js", "extension/dist/settings.js"])
 }
 
 function changelogVersion(changelog: string, version: string): string | undefined {

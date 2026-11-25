@@ -30,7 +30,7 @@ import { Log } from "../../util/log"
 import type { WorktreeOverlay } from "../worktree-overlay"
 import { sanitizeErrorMessage } from "../shared/validation-helpers"
 import type { RagCheckpointMeta } from "../rag-checkpoint"
-import { fallbackCheckpointMeta, generationForFile, pointForBlock, vectorContext } from "../rag-checkpoint"
+import { codeEmbeddingInput, fallbackCheckpointMeta, generationForFile, pointForBlock, vectorContext } from "../rag-checkpoint"
 import { IndexingRunLock } from "../run-lock"
 import { constrained, type IndexingPressure } from "../memory"
 import type { IgnoreMatcher } from "../shared/load-ignore"
@@ -1172,7 +1172,7 @@ export class FileWatcher implements IFileWatcher {
         for (let index = 0; index < blocks.length; index += this.segmentThreshold()) {
           const slice = blocks.slice(index, index + this.segmentThreshold())
           const { embeddings } = await this.embedder.createEmbeddings(
-            slice.map((block) => block.content),
+            slice.map(codeEmbeddingInput),
             undefined,
             "document",
           )

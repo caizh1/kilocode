@@ -29,6 +29,7 @@ const mockLanguageParser = {
           startPosition: { row: 0 },
           endPosition: { row: content.split("\n").length - 1 },
           children: [],
+          descendantsOfType: () => [],
           type: "program",
         },
       })),
@@ -61,6 +62,7 @@ describe("CodeParser", () => {
         startPosition: { row: 0 },
         endPosition: { row: content.split("\n").length - 1 },
         children: [],
+        descendantsOfType: () => [],
         type: "program",
       },
     }))
@@ -394,6 +396,7 @@ describe("CodeParser", () => {
           startPosition: { row: 0 },
           endPosition: { row: content.split("\n").length - 1 },
           children: [],
+          descendantsOfType: () => [],
           type: "program",
         },
       }))
@@ -1000,6 +1003,7 @@ This content verifies that processing continues after multiple oversized lines.`
           startPosition: { row: 0 },
           endPosition: { row: content.split("\n").length - 1 },
           children: [],
+          descendantsOfType: () => [],
           type: "program",
         },
       }))

@@ -1,5 +1,5 @@
 import { cmd } from "@/cli/cmd/cmd"
-import { assertStoragePaths, verifyStorage } from "@/chipmate/storage/verify"
+import { assertStorageWritePaths, verifyStorage } from "@/chipmate/storage/verify"
 import {
   identity,
   participants,
@@ -10,6 +10,7 @@ import {
   finishCoordination,
   live,
   registerParticipant,
+  safetyCheckTimeoutMs,
 } from "@opencode-ai/core/chipmate/storage-migration/coordination"
 import { resolveStorageLocation } from "@opencode-ai/core/chipmate/storage-migration/location"
 import {
@@ -75,7 +76,7 @@ export const StorageMigrateCommand = cmd({
       const line = await Promise.race([
         input.next(),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("扩展宿主未及时确认停写，已取消本次优化")), 6000)
+          timer = setTimeout(() => reject(new Error("扩展宿主未及时确认停写，已取消本次优化")), safetyCheckTimeoutMs + 1000)
         }),
       ]).finally(() => clearTimeout(timer))
       if (line.done || JSON.parse(line.value).safe !== true) throw new Error("相关进程尚未停止写入")
@@ -129,15 +130,8 @@ export const StorageMigrateCommand = cmd({
         const result = await migrateStorage({
           location,
           preflight: async () => {
-            if (process.platform !== "win32") return
-            const state = await readState(location)
-            if (!state) throw new Error("迁移事务尚未建立")
-            for (const target of [
-              location.directory,
-              path.join(path.dirname(location.control), "staging", state.transaction),
-              path.join(path.dirname(location.control), "backups", state.transaction),
-            ])
-              await assertStoragePaths(location.source, target)
+            // 暂存区与备份逐文件复制并只读校验。写入预算适用于切换后的数据目录。
+            await assertStorageWritePaths(location.source, location.directory)
           },
           safe,
           validate: async (root) =>

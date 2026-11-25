@@ -1,7 +1,9 @@
 import * as vscode from "vscode"
 import path from "node:path"
-import { mkdir, readFile, readdir } from "node:fs/promises"
+import { mkdir, readFile } from "node:fs/promises"
 import {
+  participants as storageParticipants,
+  safetyCheckTimeoutMs,
   unregister,
   type Participant as RegisteredParticipant,
 } from "@opencode-ai/core/chipmate/storage-migration/coordination"
@@ -138,12 +140,8 @@ async function prepare(source: vscode.ExtensionContext): Promise<vscode.Uri> {
         throw new Error(`另一个扩展宿主（PID ${pid}）仍在使用原数据目录，数据优化将在重载后继续`)
       }
     }
-    for (const name of await readdir(participants)) {
-      if (!/^\d+\.json$/.test(name)) continue
-      const participant = JSON.parse(await readFile(path.join(participants, name), "utf8")) as Participant
-      if (participant.pid === process.pid || participant.mode !== "legacy") continue
-      const live = await processIdentity(participant.pid)
-      if (live?.started === participant.started)
+    for (const participant of await storageParticipants(location)) {
+      if (participant.pid !== process.pid && participant.mode === "legacy" && participant.alive)
         throw new Error(`另一个扩展宿主（PID ${participant.pid}）尚未暂停原数据目录写入`)
     }
     await assertNoBackends([helper], location.source)
@@ -154,7 +152,10 @@ async function prepare(source: vscode.ExtensionContext): Promise<vscode.Uri> {
       await Promise.race([
         checkSafe(helper),
         new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("无法在 5 秒内确认相关进程已停止写入，已延后优化")), 5000)
+          timer = setTimeout(
+            () => reject(new Error(`无法在 ${safetyCheckTimeoutMs / 1000} 秒内确认相关进程已停止写入，已延后优化`)),
+            safetyCheckTimeoutMs,
+          )
         }),
       ])
     } finally {

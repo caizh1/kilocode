@@ -36,6 +36,7 @@ export type Coordination = Identity & {
 }
 export type Blocker = { pid: number; role: string; reason: string; directory: string }
 const execute = promisify(execFile)
+export const safetyCheckTimeoutMs = process.platform === "win32" ? 15_000 : 5_000
 
 export async function identity(pid: number): Promise<Identity | undefined> {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error("进程标识无效")
@@ -142,7 +143,8 @@ export async function beginCoordination(location: StorageLocation, owner: Identi
       scope: location.id,
       generation: location.generation,
       created: Date.now(),
-      deadline: Date.now() + (interactive ? 60_000 : 5000),
+      // 宿主回复停写后，CLI 还要核对参与者并取得排他锁。
+      deadline: Date.now() + (interactive ? 60_000 : safetyCheckTimeoutMs + 5000),
       requester: owner.pid,
       status: "pending",
     }
@@ -151,10 +153,33 @@ export async function beginCoordination(location: StorageLocation, owner: Identi
   })
 }
 
+async function windowsParticipantStarts(pids: Set<number>) {
+  const starts = new Map<number, string>()
+  if (!pids.size) return starts
+  const result = await execute(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "$ErrorActionPreference='Stop'; Get-CimInstance Win32_Process -Property ProcessId,CreationDate | ForEach-Object { $date=if($_.CreationDate){$_.CreationDate.ToUniversalTime().ToString('o')}; \"$($_.ProcessId)`t$date\" }",
+    ],
+    { windowsHide: true, timeout: 10000 },
+  )
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const [key, started] = line.split("\t")
+    const pid = Number(key)
+    if (!pids.has(pid)) continue
+    if (!started) throw new Error(`无法确认数据写入者的进程身份（PID ${pid}）`)
+    starts.set(pid, started)
+  }
+  return starts
+}
+
 export async function participants(location: StorageLocation) {
-  const result: Array<Participant & { alive: boolean }> = []
+  const records: Participant[] = []
   const directory = path.join(location.control, "participants")
-  if (!(await exists(directory))) return result
+  if (!(await exists(directory))) return []
   for (const name of await readdir(directory)) {
     if (!/^\d+\.json$/.test(name)) continue
     let record: Participant
@@ -164,11 +189,23 @@ export async function participants(location: StorageLocation) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") continue
       throw error
     }
-    if (record.id !== location.id || record.pid !== Number(name.slice(0, -5)) || !record.started)
+    if (
+      record.id !== location.id || record.pid !== Number(name.slice(0, -5)) ||
+      !Number.isSafeInteger(record.pid) || record.pid <= 0 || !record.started
+    )
       throw new Error("数据写入者登记损坏，已停止自动迁移")
     if (record.host && record.host !== os.hostname())
       throw new Error("检测到其他主机的数据写入者，不能自动迁移共享目录")
-    result.push({ ...record, alive: Boolean(await live(record)) })
+    records.push(record)
+  }
+  // 反复重载可能留下已退出宿主的登记。Windows 一次查询进程快照，避免为每条登记启动 PowerShell。
+  const starts = process.platform === "win32"
+    ? await windowsParticipantStarts(new Set(records.map((record) => record.pid)))
+    : undefined
+  const result: Array<Participant & { alive: boolean }> = []
+  for (const record of records) {
+    const alive = starts ? starts.get(record.pid) === (record.instance || record.started) : Boolean(await live(record))
+    result.push({ ...record, alive })
   }
   return result
 }

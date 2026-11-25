@@ -18,6 +18,120 @@ afterEach(async () => {
 })
 
 describe("LanceDB 原生批量 generation finalize 隔离用例", () => {
+  test("切片版本升级分代隔离，中断后接续并原子切换", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "lancedb-chunk-upgrade-"))
+    roots.push(root)
+    const workspace = path.join(root, "workspace")
+    const base = path.join(root, "index")
+    const vector = [1, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.07]
+    const profile = {
+      provider: "openai-compatible" as const, modelId: "bge-m3", dimension: 8,
+      dimensionMode: "fixed" as const, requestedDimension: 8,
+      endpointDigest: "端点摘要", fingerprint: [vector], fingerprintDigest: "指纹摘要", qualityVersion: "质量版本",
+    }
+    const runtime = new EmbeddingRuntimeStore(root, workspace)
+    const point = (codeChunk: string) => ({
+      id: crypto.randomUUID(), vector,
+      payload: { workspaceId: "workspace", normalizedRoot: workspace, filePath: "driver.c", fileHash: "same",
+        codeChunk, chunkHash: codeChunk, chunkRange: "1:1", runId: "run", generation: "file-generation",
+        checkpointMetaHash: "meta", active: true, startLine: 1, endLine: 1, segmentHash: codeChunk },
+    })
+    const previous = point("int ready(void);")
+    const replacement = point("int ready(void) { return UFS_RDY; }")
+    const old = new SafeLanceDBVectorStore(workspace, base, profile, runtime)
+    const next = () => new SafeLanceDBVectorStore(workspace, base, profile, runtime, undefined, [], "2:2")
+    try {
+      await old.initialize()
+      await old.upsertPoints([previous])
+      await old.markIndexingComplete()
+    } finally {
+      await old.close()
+    }
+    const interrupted = next()
+    try {
+      expect(await interrupted.initialize()).toBe(true)
+      expect(interrupted.isContentCurrent()).toBe(false)
+      await interrupted.upsertPoints([replacement])
+      await interrupted.finalizeFileGenerations([replacement.payload])
+      await interrupted.markIndexingIncomplete()
+      expect((await interrupted.search(vector))[0]?.id).toBe(previous.id)
+    } finally {
+      await interrupted.close()
+    }
+    const resumed = next()
+    try {
+      expect(await resumed.initialize()).toBe(false)
+      expect(resumed.getLastCompatibilityDecision()?.reason).toBe("resumed incomplete candidate")
+      expect((await resumed.search(vector))[0]?.id).toBe(previous.id)
+      await resumed.markIndexingComplete()
+      expect(resumed.isContentCurrent()).toBe(true)
+      expect((await resumed.search(vector)).map((item) => item.id)).toEqual([replacement.id])
+    } finally {
+      await resumed.close()
+    }
+  })
+
+  test("原生向量查询在截取前过滤目录边界，兼容两种路径分隔符", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "lancedb-scope-"))
+    roots.push(root)
+    const store = new LanceDBVectorStore(path.join(root, "workspace"), 8, path.join(root, "vectors"))
+    const query = [1, 0, 0, 0, 0, 0, 0, 0]
+    const files = ["src/ufs_mock/wrong.c", "src\\ufs\\real.c", "src/ufs/other.c", "docs/50%_test/it's.md"]
+    try {
+      await store.initialize()
+      await store.upsertPoints(files.map((filePath, index) => ({
+        id: crypto.randomUUID(),
+        vector: index === 0 ? query : [0.9, 0.3, 0, 0, 0, 0, 0, 0],
+        payload: { workspaceId: "workspace", normalizedRoot: root, filePath, fileHash: "hash",
+          chunkHash: "chunk", chunkRange: "1:1", runId: "run", generation: "generation",
+          checkpointMetaHash: "meta", active: true, codeChunk: "int ready(void) { return UFS_RDY; }",
+          identifier: "ready", startLine: 1, endLine: 1, segmentHash: "segment" },
+      })))
+      const filtered = await store.search(query, "src/ufs", 0, 2)
+      expect(filtered.map((item) => item.payload?.filePath).sort()).toEqual(files.slice(1, 3).sort())
+      expect(filtered.every((item) => item.payload?.identifier === "ready")).toBe(true)
+      expect((await store.search(query, "src\\ufs\\real.c", 0, 1)).map((item) => item.payload?.filePath)).toEqual([files[1]])
+      expect((await store.search(query, "docs/50%_test/it's.md", 0, 1)).map((item) => item.payload?.filePath)).toEqual([files[3]])
+    } finally {
+      await store.close()
+    }
+  })
+
+  test("重新打开旧向量表后可以追加记录，保留旧文档向量", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "lancedb-reopen-legacy-"))
+    roots.push(root)
+    const database = () => new LanceDBVectorStore(path.join(root, "workspace"), 8, path.join(root, "vectors"))
+    const vector = [1, 0, 0, 0, 0, 0, 0, 0]
+    const point = (filePath: string, identifier?: string) => ({
+      id: crypto.randomUUID(), vector,
+      payload: { workspaceId: "workspace", normalizedRoot: root, filePath, fileHash: "hash",
+        chunkHash: "chunk", chunkRange: "1:1", runId: "run", generation: "generation",
+        checkpointMetaHash: "meta", active: true, codeChunk: filePath, identifier,
+        startLine: 1, endLine: 1, segmentHash: "segment" },
+    })
+    const previous = point("docs/old.md")
+    const next = point("docs/new.md", "new_chunk")
+    const initial = database()
+    try {
+      await initial.initialize()
+      await initial.upsertPoints([previous])
+      await initial.markIndexingComplete()
+      await initial["table"]!.dropColumns(["identifier"])
+    } finally {
+      await initial.close()
+    }
+    const reopened = database()
+    try {
+      await reopened.openExisting()
+      expect((await reopened["table"]!.schema()).fields.some((field) => field.name === "identifier")).toBe(false)
+      await reopened.upsertPoints([next])
+      expect((await reopened.search(vector, "docs/old.md", 0, 1))[0]?.id).toBe(previous.id)
+      expect((await reopened.search(vector, "docs/new.md", 0, 1))[0]?.payload.identifier).toBe("new_chunk")
+    } finally {
+      await reopened.close()
+    }
+  })
+
   test("小批写入维护标量索引，重复提交仍只保留一个ID且不丢失代状态", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "chipmate-lancedb-small-batches-"))
     roots.push(root)

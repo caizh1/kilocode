@@ -35,7 +35,7 @@ export default `
 ; Function definitions and declarations
 (function_definition
   declarator: (function_declarator
-    declarator: (identifier) @name.definition.function))
+    declarator: (identifier) @name.definition.function)) @definition.function
 
 (declaration
   type: (_)?

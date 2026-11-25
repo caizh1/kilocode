@@ -334,9 +334,9 @@ describe("CodeIndexOrchestrator telemetry", () => {
         await gate.promise
       },
     )
-    const task = orchestrator.startRagIndexing("manual")
+    const task = orchestrator.startIndexing("manual")
     await entered.promise
-    expect(orchestrator.startRagIndexing("manual")).toBe(task)
+    expect(orchestrator.startIndexing("manual")).toBe(task)
     const shutdown = orchestrator.shutdown()
     await Bun.sleep(0)
     expect(store.closeCount).toBe(0)
@@ -376,13 +376,13 @@ describe("CodeIndexOrchestrator telemetry", () => {
     data._followUpScanRequested = false
     await orchestrator.startIndexing("background")
     resume()
-    expect(scanner.targets).toEqual(["codeGraph", "rag"])
+    expect(scanner.targets).toEqual(["rag"])
     expect(watcher.initialized).toBe(1)
     expect(watcher.collecting.at(-1)).toBe(true)
     await orchestrator.shutdown()
   })
 
-  test("validates embeddings only after Code Graph and before RAG", async () => {
+  test("validates embeddings before initializing the vector store and scanning", async () => {
     const ctx = await env()
     const order: string[] = []
     const scanner = new Scanner(1, 1, 1)
@@ -416,7 +416,7 @@ describe("CodeIndexOrchestrator telemetry", () => {
     const outcome = await orchestrator.startIndexing("manual")
 
     expect(outcome).toEqual({ state: "completed", pipeline: "rag" })
-    expect(order).toEqual(["scan:codeGraph", "validate", "store", "scan:rag"])
+    expect(order).toEqual(["validate", "store", "scan:rag"])
   })
 
   test("counts each production scanner file callback once and reserves 100 percent for the terminal state", async () => {
@@ -456,7 +456,7 @@ describe("CodeIndexOrchestrator telemetry", () => {
     })
   })
 
-  test("keeps Code Graph complete and blocks RAG when embedding validation fails", async () => {
+  test("skips scanning when embedding validation fails", async () => {
     const ctx = await env()
     const scanner = new Scanner(1, 1, 1)
     const state = new CodeIndexStateManager()
@@ -482,7 +482,7 @@ describe("CodeIndexOrchestrator telemetry", () => {
     const outcome = await orchestrator.startIndexing("manual")
 
     expect(outcome).toEqual({ state: "failed", pipeline: "rag" })
-    expect(scanner.targets).toEqual(["codeGraph"])
+    expect(scanner.targets).toEqual([])
     expect(store.initializeCount).toBe(0)
     expect(store.incompleteCount).toBe(0)
     expect(store.completeCount).toBe(0)
@@ -750,10 +750,10 @@ describe("CodeIndexOrchestrator telemetry", () => {
 
     expect(snapshots.some((item) => item.totalItems === 5 && item.processedItems === 0)).toBe(true)
     expect(snapshots.some((item) => item.totalItems === 5 && item.processedItems === 5)).toBe(true)
-    expect(snapshots.some((item) => item.graph?.totalFiles === 3 && item.graph.processedFiles === 3)).toBe(true)
+    expect(snapshots.some((item) => item.graph)).toBe(false)
   })
 
-  test("runs Code Graph scan before vector initialization and RAG scan", async () => {
+  test("initializes the vector store and only scans for RAG", async () => {
     const ctx = await env()
     const order: string[] = []
     const scanner = new Scanner(2, 2, 4, 1)
@@ -788,11 +788,11 @@ describe("CodeIndexOrchestrator telemetry", () => {
 
     await orchestrator.startIndexing("manual")
 
-    expect(order).toEqual(["scan:codeGraph", "cleanup:local", "store:init", "cleanup:vector", "scan:rag"])
-    expect(scanner.targets).toEqual(["codeGraph", "rag"])
+    expect(order).toEqual(["store:init", "cleanup:vector", "scan:rag"])
+    expect(scanner.targets).toEqual(["rag"])
   })
 
-  test("does not wait for watcher readiness before Code Graph and RAG scans", async () => {
+  test("does not wait for watcher readiness before RAG scans", async () => {
     const ctx = await env()
     const state = new CodeIndexStateManager()
     const scanner = new Scanner(1, 1, 1, 1)
@@ -827,8 +827,8 @@ describe("CodeIndexOrchestrator telemetry", () => {
     const task = orchestrator.startIndexing("manual")
     await new Promise((resolve) => setTimeout(resolve, 0))
 
-    expect(scanner.targets).toEqual(["codeGraph", "rag"])
-    expect(order).toEqual(["watcher:init", "scan:codeGraph", "scan:rag"])
+    expect(scanner.targets).toEqual(["rag"])
+    expect(order).toEqual(["watcher:init", "scan:rag"])
     expect(watcher.initialized).toBe(1)
     expect(watcher.collecting).toEqual([false])
     await task
@@ -838,8 +838,8 @@ describe("CodeIndexOrchestrator telemetry", () => {
     ready()
     await new Promise((resolve) => setTimeout(resolve, 0))
 
-    expect(scanner.targets).toEqual(["codeGraph", "rag"])
-    expect(order).toEqual(["watcher:init", "scan:codeGraph", "scan:rag"])
+    expect(scanner.targets).toEqual(["rag"])
+    expect(order).toEqual(["watcher:init", "scan:rag"])
     expect(watcher.collecting.at(0)).toBe(false)
     expect(watcher.collecting.at(-1)).toBe(true)
     expect(orchestrator.state).toBe("Indexed")
@@ -869,7 +869,7 @@ describe("CodeIndexOrchestrator telemetry", () => {
     const outcome = await orchestrator.startIndexing("manual")
 
     expect(outcome).toEqual({ state: "completed", pipeline: "rag" })
-    expect(scanner.targets).toEqual(["codeGraph", "rag"])
+    expect(scanner.targets).toEqual(["rag"])
     expect(orchestrator.state).toBe("Indexed")
     expect(events.some((event) => event.type === "error")).toBe(false)
     expect(state.getCurrentStatus().message).toContain("File watcher unavailable")
@@ -883,7 +883,7 @@ describe("CodeIndexOrchestrator telemetry", () => {
     const repeated = await orchestrator.startIndexing("manual")
 
     expect(repeated).toEqual({ state: "completed", pipeline: "rag" })
-    expect(scanner.targets).toEqual(["codeGraph", "rag", "codeGraph", "rag"])
+    expect(scanner.targets).toEqual(["rag", "rag"])
   })
 
   test("queues synthetic watcher events for files changed during scan", async () => {
@@ -916,7 +916,7 @@ describe("CodeIndexOrchestrator telemetry", () => {
       new CodeIndexStateManager(),
       ctx.root,
       { async clearCacheFile() {} } as unknown as CacheManager,
-      undefined,
+      new Store(false) as unknown as IVectorStore,
       scanner as unknown as DirectoryScanner,
       watcher as unknown as IFileWatcher,
       ctx.cacheDirectory,
@@ -987,7 +987,7 @@ describe("CodeIndexOrchestrator telemetry", () => {
     expect(orchestrator.state).toBe("Error")
   })
 
-  test("does not start RAG when Code Graph scan fails", async () => {
+  test("attributes scan failures to Code RAG", async () => {
     const events: IndexingTelemetryEvent[] = []
     const ctx = await env()
     const store = new Store(false)
@@ -1014,8 +1014,8 @@ describe("CodeIndexOrchestrator telemetry", () => {
     const error = events.find(
       (event): event is Extract<IndexingTelemetryEvent, { type: "error" }> => event.type === "error",
     )
-    expect(initialized).toBe(false)
-    expect(error?.pipeline).toBe("codeGraph")
+    expect(initialized).toBe(true)
+    expect(error?.pipeline).toBe("rag")
     expect(orchestrator.state).toBe("Error")
   })
 
@@ -1107,7 +1107,7 @@ describe("CodeIndexOrchestrator telemetry", () => {
     await new Promise((resolve) => setTimeout(resolve, 30))
     expect(secondScanned).toBe(false)
     expect(second.state).toBe("Indexing")
-    expect(secondState.getCurrentStatus().activePipeline).toBe("codeGraph")
+    expect(secondState.getCurrentStatus().activePipeline).toBe("rag")
 
     firstResolve?.()
     await firstRun
@@ -1120,41 +1120,6 @@ describe("CodeIndexOrchestrator telemetry", () => {
       if (oldRetry === undefined) delete process.env.CHIPMATE_INDEXING_LOCK_RETRY_MS
       else process.env.CHIPMATE_INDEXING_LOCK_RETRY_MS = oldRetry
     }
-  })
-
-  test("keeps Code Graph active while checking storage compatibility", async () => {
-    const ctx = await env()
-    const state = new CodeIndexStateManager()
-    const gate = Promise.withResolvers<void>()
-    const ready = Promise.withResolvers<void>()
-    const scanner = Object.assign(new Scanner(1, 1, 1), {
-      async ensureCompatible() {
-        ready.resolve()
-        await gate.promise
-        return {}
-      },
-    })
-    const orchestrator = new CodeIndexOrchestrator(
-      createConfig(),
-      state,
-      ctx.root,
-      { async clearCacheFile() {} } as unknown as CacheManager,
-      undefined,
-      scanner as unknown as DirectoryScanner,
-      new Watcher() as unknown as IFileWatcher,
-      ctx.cacheDirectory,
-      ctx.meta,
-    )
-
-    const run = orchestrator.startIndexing("manual")
-    await ready.promise
-
-    expect(scanner.targets).toEqual([])
-    expect(state.state).toBe("Indexing")
-    expect(state.getCurrentStatus().activePipeline).toBe("codeGraph")
-
-    gate.resolve()
-    expect(await run).toEqual({ state: "completed", pipeline: "codeGraph" })
   })
 
   test("shutdown waits for an active scan before closing the store", async () => {
@@ -1334,8 +1299,8 @@ describe("CodeIndexOrchestrator telemetry", () => {
         event.type === "error" && event.location === "orchestrator:startIndexing",
     )
     expect(error).toBeDefined()
-    expect(error?.mode).toBe("full")
-    expect(error?.pipeline).toBe("codeGraph")
+    expect(error?.mode).toBe("incremental")
+    expect(error?.pipeline).toBe("rag")
     expect(cache.clears).toBe(0)
     expect(store.clearCount).toBe(0)
     expect(store.deleteCount).toBe(0)

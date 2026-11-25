@@ -59,13 +59,13 @@ static int flash_read(uint32_t addr, uint32_t length, uint8_t *buffer) {
         key: [
           "/workspace/src/flash.c",
           2,
-          2,
-          "function_declarator",
+          6,
+          "function_definition",
           "flash_read",
-          "2236a26f3de3b6233cc7e361430dd005f0b289912f2e9ed87313d74df432f6a0",
+          "b370bb8441653a6fc7c3547873260684cab85dd673401fda38daec8c8b08ac09",
         ].join("\0"),
         fileHash: "fixture-file-hash",
-        contentHash: "2485cceeae83ea7530ea9f6b03b9a012fa126599404d996b7d2a4ecca9cd78db",
+        contentHash: "6137b8dfb2f2a3213691695847bf0cb23f132468cd6bb4e4307f637c8127bc03",
       },
     ])
   })
@@ -93,9 +93,9 @@ static int flash_read(uint32_t addr, uint32_t length, uint8_t *buffer) {
 
     expect(baseline.points).toEqual([
       {
-        id: "3f7b4a7b-98e5-501d-a7b1-ecbc64262490",
+        id: "1757450b-5cfb-506d-bac9-9fff3306094a",
         vectorHash: "9e9de4ffd2c4e28c8ca3764d2567d8ba1e2c1efcc3f64eb11fd77fd5b51a31b3",
-        payloadHash: "2cc074eb4427dee934e36b047bd63da763bc06f472a8ca7eb5467a5b5de1c9bf",
+        payloadHash: "245cbb10fe1dae9f0af7107fa750434d5e90cc430cd6d52aed469c470c45f06c",
       },
     ])
     expect(compareQualityManifests(baseline, candidate)).toEqual({ ok: true, mismatches: [] })

@@ -1,6 +1,6 @@
 import { exec } from "../../util/process"
 import path from "node:path"
-import { readFile, readdir } from "node:fs/promises"
+import { readFile, readdir, realpath } from "node:fs/promises"
 import { resolveStorageLocation } from "@opencode-ai/core/chipmate/storage-migration/location"
 type ProcessIdentity = { pid: number; started: string }
 
@@ -46,14 +46,19 @@ export async function localHostPids(appRoot: string, source: string) {
     ...(windows ? [path.join(appRoot, "out", "cli.js")] : []),
     "--status",
     ...(process.platform === "linux" && process.getuid?.() === 0 ? ["--no-sandbox"] : []),
-    `--user-data-dir=${userData}`,
   ]
-  const result = await exec(command, args, {
-    env: { ...process.env, ...(windows ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
-    timeout: 15000,
-    maxBuffer: 1024 * 1024,
-  })
-  return extensionHostPids(result.stdout)
+  // Windows VS Code 根据路径的拼写选择诊断连接。扩展 URI 可能会把盘符转成小写。
+  const profiles = windows ? new Set([await realpath(userData), userData]) : [userData]
+  const results = await Promise.all(
+    Array.from(profiles, (profile) =>
+      exec(command, [...args, `--user-data-dir=${profile}`], {
+        env: { ...process.env, ...(windows ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
+        timeout: 15000,
+        maxBuffer: 1024 * 1024,
+      }),
+    ),
+  )
+  return extensionHostPids(results.map((result) => result.stdout).join("\n"))
 }
 
 async function userProcesses() {
@@ -98,46 +103,76 @@ export async function scopeHostPids(hosts: Set<number>, source: string) {
   return result
 }
 
-export async function assertNoBackends(excluded: number[] = [], source = "") {
-  const quoted = source.replaceAll("'", "''")
-  const result =
-    process.platform === "win32"
-      ? await exec(
-          "powershell.exe",
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            `$scope='${quoted}'; Get-CimInstance Win32_Process | Where-Object {($_.Name -match '^chipmate(?:-indexer)?(?:-arm64)?\\.exe$' -or ($scope -and $_.CommandLine -and $_.CommandLine.IndexOf($scope,[StringComparison]::OrdinalIgnoreCase) -ge 0)) -and $_.CommandLine -notmatch 'storage-(migrate|verify|claim-legacy)'} | Select-Object -ExpandProperty ProcessId`,
-          ],
-          { timeout: 10000 },
-        )
-      : await userProcesses()
+const backendName = /^chipmate(?:-indexer)?(?:-arm64)?(?:\.exe)?$/i
+const cliName = /^chipmate(?:-arm64)?(?:\.exe)?$/i
+const migrationCommands = new Set([
+  "storage-migrate", "storage-verify", "storage-claim-legacy", "storage-register",
+  "storage-request", "storage-control", "storage-status", "storage-audit",
+])
+
+// 只认可 CLI 的首个命令参数。目录、模型等后续参数中的同名字样仍属于业务进程。
+async function isMigrationHelper(pid: number, executable: string, args: string) {
+  if (!cliName.test(path.basename(executable)) || !args.includes("storage-")) return false
+  if (process.platform === "linux" && !path.isAbsolute(executable)) {
+    try {
+      const argv = (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0")
+      return migrationCommands.has(argv[1] ?? "")
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true // 进程已退出。
+      return false // 无法读取真实参数时保留停写保护。
+    }
+  }
+  const first = /^(?:"([^"]+)"|(\S+))\s+/.exec(args)
+  const prefix = path.isAbsolute(executable) && args.startsWith(`${executable} `)
+    ? executable.length + 1
+    : first && cliName.test(path.basename(first[1] ?? first[2])) ? first[0].length : 0
+  if (!prefix) return false
+  const command = /^"?([a-z-]+)"?(?:\s|$)/.exec(args.slice(prefix).trimStart())?.[1]
+  return migrationCommands.has(command ?? "")
+}
+
+async function* backendProcesses(source: string) {
+  if (process.platform === "win32") {
+    const result = await exec("powershell.exe", [
+      "-NoProfile", "-NonInteractive", "-Command",
+      "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^chipmate(?:-indexer)?(?:-arm64)?\\.exe$' } | Select-Object ProcessId, Name, CommandLine)",
+    ], { timeout: 10000, maxBuffer: 1024 * 1024 })
+    const processes = JSON.parse(result.stdout) as Array<{ ProcessId: number; Name: string; CommandLine?: string }>
+    for (const item of processes) yield { pid: item.ProcessId, executable: item.Name, args: item.CommandLine ?? "" }
+    return
+  }
+  const result = await userProcesses()
   for (const line of result.stdout.split("\n")) {
-    const match = /^\s*(\d+)(?:\s+(.*))?$/.exec(line)
-    if (!match || excluded.includes(Number(match[1]))) continue
-    if (/\bstorage-(?:migrate|verify|claim-legacy)\b/.test(match[2] ?? "")) continue
-    const mentioned = /(?:^|\/)chipmate(?:-indexer)?(?:-arm64)?(?:\s|$)/.test(match[2] ?? "")
-    if (
-      process.platform !== "win32" &&
-      !(source && match[2]?.includes(source)) &&
-      !(mentioned && (await backendExecutable(Number(match[1]))))
-    )
-      continue
+    const match = /^\s*(\d+)\s+(.*)$/.exec(line)
+    if (!match) continue
+    const pid = Number(match[1])
+    const args = match[2]
+    if (!/(?:^|\/)chipmate(?:-indexer)?(?:-arm64)?(?:\s|"|$)/.test(args) && !(source && args.includes(source))) continue
+    const executable = await backendExecutable(pid)
+    if (executable) yield { pid, executable, args }
+  }
+}
+
+export async function assertNoBackends(excluded: number[] = [], source = "") {
+  for await (const { pid, executable, args } of backendProcesses(source)) {
+    if (excluded.includes(pid) || (await isMigrationHelper(pid, executable, args))) continue
     if (source) {
-      const scope = await registeredScope(source, Number(match[1]))
+      const scope = await registeredScope(source, pid)
       if (scope && scope !== (await resolveStorageLocation(source)).id) continue
     }
-    throw new Error(`ChipMate 后端仍在运行（PID ${match[1]}），数据优化将在相关进程正常退出后继续`)
+    throw new Error(`ChipMate 后端仍在运行（PID ${pid}），数据优化将在相关进程正常退出后继续`)
   }
 }
 
 async function backendExecutable(pid: number) {
   try {
     const result = await exec("ps", ["-p", String(pid), "-o", "comm="], { timeout: 10000 })
-    return /(?:^|\/)chipmate(?:-indexer)?(?:-arm64)?$/.test(result.stdout.trim())
+    const executable = result.stdout.trim()
+    const name = path.basename(executable)
+    // Linux 的 comm 可把 chipmate-indexer 截断到 15 个字符。
+    if (backendName.test(name) || (process.platform === "linux" && name === "chipmate-indexe")) return executable
   } catch (error) {
-    if ((error as { code?: number }).code === 1) return false
+    if ((error as { code?: number }).code === 1) return undefined
     throw error
   }
 }

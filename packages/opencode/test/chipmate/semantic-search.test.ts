@@ -110,7 +110,9 @@ describe("tool.semantic_search", () => {
             query: "authentication middleware",
             path: "./src/../src/tool",
           })
-          expect(search).toHaveBeenCalledWith("authentication middleware", path.normalize("src/tool"), expect.any(AbortSignal))
+          expect(search).toHaveBeenCalledWith(
+            "authentication middleware", path.normalize("src/tool"), expect.any(AbortSignal), baseCtx.sessionID,
+          )
           expect(result.output).toBe('No relevant code found for "authentication middleware" in src/tool.')
         } finally {
           restore()
@@ -132,7 +134,7 @@ describe("tool.semantic_search", () => {
           const tool = await initTool()
           const result = await rt.runPromise(tool.execute({ query: "database connection" }, baseCtx))
 
-          expect(search).toHaveBeenCalledWith("database connection", undefined, expect.any(AbortSignal))
+          expect(search).toHaveBeenCalledWith("database connection", undefined, expect.any(AbortSignal), baseCtx.sessionID)
           expect(result.output).toBe('No relevant code found for "database connection".')
           expect(result.metadata.results).toEqual([])
         } finally {

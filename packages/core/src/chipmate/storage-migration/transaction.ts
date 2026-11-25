@@ -208,9 +208,6 @@ export async function migrateStorage(options: MigrationOptions): Promise<Storage
         if (entry.kind === "file") bytes += entry.bytes
         allocated += Math.max(4096, Math.ceil(entry.bytes / 4096) * 4096)
         files++
-        if (process.platform === "win32" && path.join(location.directory, entry.name).length > 240) {
-          throw new Error(`迁移目标路径过长：${entry.name}`)
-        }
       }
       state = { ...state, bytes }
       if (state.phase !== "ready" && (await exists(stage))) await rm(stage, { recursive: true })

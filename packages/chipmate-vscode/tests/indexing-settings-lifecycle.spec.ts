@@ -219,6 +219,8 @@ test("indexing setting save reports failure, supports retry, and survives webvie
 
 test("page and indexing-scope switches never emit an indexing mutation", async ({ page }) => {
   await open(page)
+  await expect(page.getByText("Code Graph", { exact: true })).toHaveCount(0)
+  await expect(page.getByText("Code RAG", { exact: true })).toBeVisible()
   await clear(page)
 
   await page.getByRole("button", { name: "Global", exact: true }).click()

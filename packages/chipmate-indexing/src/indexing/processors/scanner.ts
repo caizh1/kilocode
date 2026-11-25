@@ -33,7 +33,7 @@ import type { IndexingCleanupStats, IndexingCleanupSummary, IndexingCompatibilit
 import { isCodeGraphSupportedPath } from "../codegraph/parser"
 import { CodeGraphParserWorkerPool } from "../codegraph/parser/worker-pool"
 import type { RagCheckpointMeta } from "../rag-checkpoint"
-import { fallbackCheckpointMeta, generationForFile, pointForBlock, vectorContext } from "../rag-checkpoint"
+import { codeEmbeddingInput, fallbackCheckpointMeta, generationForFile, pointForBlock, vectorContext } from "../rag-checkpoint"
 import { discoverScanFiles, type DiscoveryResult } from "./discovery"
 import { constrained, type IndexingPressure } from "../memory"
 import type { IgnoreMatcher } from "../shared/load-ignore"
@@ -706,7 +706,7 @@ export class DirectoryScanner implements IDirectoryScanner {
                     }
 
                     currentBatchBlocks.push(block)
-                    currentBatchTexts.push(trimmedContent)
+                    currentBatchTexts.push(codeEmbeddingInput(block))
                     addedBlocksFromFile = true
                     deferred = true
                     buffered.add(filePath)

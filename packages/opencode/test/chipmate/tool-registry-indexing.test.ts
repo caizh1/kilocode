@@ -166,19 +166,17 @@ describe("chipmate tool registry indexing", () => {
       () =>
         Effect.gen(function* () {
           const ready = spyOn(ChipMateIndexing, "ready").mockReturnValue(true)
-          const analysisReady = spyOn(ChipMateIndexing, "analysisReady").mockReturnValue(true)
           const documentReady = spyOn(ChipMateIndexing, "documentReady").mockReturnValue(true)
 
           try {
             const registry = yield* ToolRegistry.Service
             const ids = yield* registry.ids()
 
-            expect(ids).toContain("codebase_analysis")
+            expect(ids).not.toContain("codebase_analysis")
             expect(ids).toContain("semantic_search")
             expect(ids).toContain("document_search")
           } finally {
             ready.mockRestore()
-            analysisReady.mockRestore()
             documentReady.mockRestore()
           }
         }),
@@ -219,7 +217,6 @@ describe("chipmate tool registry indexing", () => {
       () =>
         Effect.gen(function* () {
           const ready = spyOn(ChipMateIndexing, "ready").mockReturnValue(true)
-          const analysisReady = spyOn(ChipMateIndexing, "analysisReady").mockReturnValue(true)
           const documentReady = spyOn(ChipMateIndexing, "documentReady").mockReturnValue(true)
 
           try {
@@ -231,7 +228,7 @@ describe("chipmate tool registry indexing", () => {
             const glob = tools.find((tool) => tool.id === "glob")?.description ?? ""
             const grep = tools.find((tool) => tool.id === "grep")?.description ?? ""
 
-            expect(ids).toContain("codebase_analysis")
+            expect(ids).not.toContain("codebase_analysis")
             expect(ids).toContain("semantic_search")
             expect(ids).toContain("document_search")
             expect(glob).not.toContain("codebase_analysis")
@@ -242,7 +239,6 @@ describe("chipmate tool registry indexing", () => {
             expect(grep).toContain("document_search")
           } finally {
             ready.mockRestore()
-            analysisReady.mockRestore()
             documentReady.mockRestore()
           }
         }),
@@ -423,7 +419,6 @@ describe("chipmate tool registry indexing", () => {
     })
     const tools = {
       codebase: def("codebase_search"),
-      analysis: def("codebase_analysis"),
       semantic: def("semantic_search"),
       document: def("document_search"),
       artifacts: [
@@ -456,11 +451,9 @@ describe("chipmate tool registry indexing", () => {
       save: def("chipmate_memory_save"),
       manager: def("agent_manager"),
       process: def("background_process"),
-      chart: def("chart"),
       image: def("generate_image"),
       terminal: def("interactive_terminal"),
       notify: def("notify_user"),
-      send: def("send_file"),
       notebookRead: def("notebook_read"),
       notebookEdit: def("notebook_edit"),
       notebookExecute: def("notebook_execute"),
@@ -469,7 +462,6 @@ describe("chipmate tool registry indexing", () => {
     try {
       process.env["CHIPMATE_CLIENT"] = "cli"
       expect(ChipMateToolRegistry.extra(tools, {}).map((tool) => tool.id)).toEqual([
-        "codebase_analysis",
         "semantic_search",
         "document_search",
         "declare_artifact",
@@ -496,13 +488,11 @@ describe("chipmate tool registry indexing", () => {
         "background_process",
         "interactive_terminal",
         "notify_user",
-        "send_file",
       ])
       expect(
         ChipMateToolRegistry.extra(tools, { experimental: { codebase_search: true } }).map((tool) => tool.id),
       ).toEqual([
         "codebase_search",
-        "codebase_analysis",
         "semantic_search",
         "document_search",
         "declare_artifact",
@@ -529,7 +519,6 @@ describe("chipmate tool registry indexing", () => {
         "background_process",
         "interactive_terminal",
         "notify_user",
-        "send_file",
       ])
       expect(
         ChipMateToolRegistry.extra(tools, { experimental: { codebase_search: true, image_generation: true } }).map(
@@ -537,7 +526,6 @@ describe("chipmate tool registry indexing", () => {
         ),
       ).toEqual([
         "codebase_search",
-        "codebase_analysis",
         "generate_image",
         "semantic_search",
         "document_search",
@@ -565,7 +553,6 @@ describe("chipmate tool registry indexing", () => {
         "background_process",
         "interactive_terminal",
         "notify_user",
-        "send_file",
       ])
 
       process.env["CHIPMATE_CLIENT"] = "vscode"
@@ -573,7 +560,6 @@ describe("chipmate tool registry indexing", () => {
         ChipMateToolRegistry.extra(tools, { experimental: { codebase_search: true } }).map((tool) => tool.id),
       ).toEqual([
         "codebase_search",
-        "codebase_analysis",
         "semantic_search",
         "document_search",
         "declare_artifact",
@@ -597,12 +583,10 @@ describe("chipmate tool registry indexing", () => {
         "chipmate_memory_recall",
         "chipmate_memory_save",
         "recall",
-        "chart",
         "background_process",
         "agent_manager_models",
         "agent_manager",
         "notify_user",
-        "send_file",
       ])
       expect(
         ChipMateToolRegistry.extra(tools, {
@@ -610,7 +594,6 @@ describe("chipmate tool registry indexing", () => {
         }).map((tool) => tool.id),
       ).toEqual([
         "codebase_search",
-        "codebase_analysis",
         "semantic_search",
         "document_search",
         "declare_artifact",
@@ -634,7 +617,6 @@ describe("chipmate tool registry indexing", () => {
         "chipmate_memory_recall",
         "chipmate_memory_save",
         "recall",
-        "chart",
         "background_process",
         "agent_manager_models",
         "agent_manager",
@@ -642,10 +624,8 @@ describe("chipmate tool registry indexing", () => {
         "notebook_edit",
         "notebook_execute",
         "notify_user",
-        "send_file",
       ])
       expect(ChipMateToolRegistry.extra({ ...tools, semantic: undefined }, {}).map((tool) => tool.id)).toEqual([
-        "codebase_analysis",
         "document_search",
         "declare_artifact",
         "list_artifacts",
@@ -668,17 +648,14 @@ describe("chipmate tool registry indexing", () => {
         "chipmate_memory_recall",
         "chipmate_memory_save",
         "recall",
-        "chart",
         "background_process",
         "agent_manager_models",
         "agent_manager",
         "notify_user",
-        "send_file",
       ])
 
       process.env["CHIPMATE_CLIENT"] = "desktop"
       expect(ChipMateToolRegistry.extra(tools, {}).map((tool) => tool.id)).toEqual([
-        "codebase_analysis",
         "semantic_search",
         "document_search",
         "declare_artifact",
@@ -703,12 +680,10 @@ describe("chipmate tool registry indexing", () => {
         "chipmate_memory_save",
         "recall",
         "notify_user",
-        "send_file",
       ])
 
       process.env["CHIPMATE_CLIENT"] = "run"
       expect(ChipMateToolRegistry.extra(tools, {}).map((tool) => tool.id)).toEqual([
-        "codebase_analysis",
         "semantic_search",
         "document_search",
         "declare_artifact",
@@ -733,12 +708,10 @@ describe("chipmate tool registry indexing", () => {
         "chipmate_memory_save",
         "recall",
         "notify_user",
-        "send_file",
       ])
 
       process.env["CHIPMATE_CLIENT"] = "acp"
       expect(ChipMateToolRegistry.extra(tools, {}).map((tool) => tool.id)).toEqual([
-        "codebase_analysis",
         "semantic_search",
         "document_search",
         "declare_artifact",
@@ -763,7 +736,6 @@ describe("chipmate tool registry indexing", () => {
         "chipmate_memory_save",
         "recall",
         "notify_user",
-        "send_file",
       ])
       expect(
         ChipMateToolRegistry.extra({ ...tools, sourceBackedDesignJob: def("source_backed_design_job") }, {}).map(
@@ -814,14 +786,12 @@ describe("chipmate tool registry indexing", () => {
           calls.push("indexing")
           return new Promise<never>(() => {})
         },
-        analysis: async () => ({ CodebaseAnalysisTool: Effect.succeed(info("codebase_analysis")) }) as never,
         semantic: async () => ({ SemanticSearchTool: Effect.succeed(info("semantic_search")) }) as never,
         document: async () => ({ DocumentSearchTool: Effect.succeed(info("document_search")) }) as never,
       }),
     )
 
     expect(calls).toEqual([])
-    expect(result.analysis?.id).toBe("codebase_analysis")
     expect(result.semantic?.id).toBe("semantic_search")
     expect(result.document?.id).toBe("document_search")
   })
@@ -837,7 +807,6 @@ describe("chipmate tool registry indexing", () => {
     const result = ChipMateToolRegistry.describe(
       tools,
       {
-        analysis: def("codebase_analysis"),
         semantic: def("semantic_search"),
         document: def("document_search"),
       },
@@ -897,7 +866,6 @@ describe("chipmate tool registry indexing", () => {
       "glob",
       "grep",
       "read",
-      "codebase_analysis",
       "semantic_search",
       "document_search",
     ])
@@ -920,7 +888,7 @@ describe("chipmate tool registry indexing", () => {
       },
     } as Config.Info
     const disabled = await Effect.runPromise(ChipMateToolRegistry.resolve(tools, source, true))
-    expect(disabled.map((tool) => tool.id)).toEqual(["glob", "grep", "read", "codebase_analysis"])
+    expect(disabled.map((tool) => tool.id)).toEqual(["glob", "grep", "read"])
     expect(disabled.find((tool) => tool.id === "glob")?.description).not.toContain("semantic_search")
     expect(disabled.find((tool) => tool.id === "glob")?.description).not.toContain("document_search")
 

@@ -531,16 +531,6 @@ const IndexingTab: Component = () => {
           </span>
         </SettingsRow>
         <SettingsRow
-          title={language.t("settings.indexing.pipeline.codeGraph")}
-          description={indexingPipelineDescription(indexing.pipelines().codeGraph, language.t)}
-        >
-          <PipelineBadge
-            label={language.t("settings.indexing.pipeline.short.codeGraph")}
-            status={indexing.pipelines().codeGraph}
-            t={language.t}
-          />
-        </SettingsRow>
-        <SettingsRow
           title={language.t("settings.indexing.pipeline.rag")}
           description={indexingPipelineDescription(indexing.pipelines().rag, language.t)}
         >
@@ -560,14 +550,6 @@ const IndexingTab: Component = () => {
             t={language.t}
           />
         </SettingsRow>
-        <PipelineDiagnostics
-          label={language.t("settings.indexing.pipeline.codeGraph")}
-          diagnosticLabel="Code Graph"
-          status={indexing.pipelines().codeGraph}
-          copied={copied() === "Code Graph"}
-          onCopy={copyDiagnostics}
-          t={language.t}
-        />
         <PipelineDiagnostics
           label={language.t("settings.indexing.pipeline.rag")}
           diagnosticLabel="RAG"

@@ -24,6 +24,7 @@ const vectorFields = [
   "checkpointMetaHash",
   "active",
   "codeChunk",
+  "identifier",
   "startLine",
   "endLine",
   "segmentHash",
@@ -1033,44 +1034,6 @@ describe("LocalVectorStore", () => {
     })
   })
 
-  describe("escapeSqlLikePattern", () => {
-    test("should escape percent signs", () => {
-      expect(store["escapeSqlLikePattern"]("50%")).toBe("50\\%")
-    })
-
-    test("should escape underscores", () => {
-      expect(store["escapeSqlLikePattern"]("test_file")).toBe("test\\_file")
-    })
-
-    test("should escape both quotes and wildcards", () => {
-      expect(store["escapeSqlLikePattern"]("test'_%")).toBe("test''\\_\\%")
-    })
-
-    test("should handle empty strings", () => {
-      expect(store["escapeSqlLikePattern"]("")).toBe("")
-    })
-
-    test("should handle multiple wildcards", () => {
-      expect(store["escapeSqlLikePattern"]("%%__")).toBe("\\%\\%\\_\\_")
-    })
-
-    test("should escape quotes before wildcards", () => {
-      const result = store["escapeSqlLikePattern"]("path's%file_name")
-      expect(result).toBe("path''s\\%file\\_name")
-    })
-
-    test("should escape backslashes in Windows paths", () => {
-      expect(store["escapeSqlLikePattern"]("C:\\Users\\test")).toBe("C:\\\\Users\\\\test")
-    })
-
-    test("should escape backslashes before wildcards", () => {
-      expect(store["escapeSqlLikePattern"]("C:\\test_file%")).toBe("C:\\\\test\\_file\\%")
-    })
-
-    test("should handle backslash at end", () => {
-      expect(store["escapeSqlLikePattern"]("path\\")).toBe("path\\\\")
-    })
-  })
 
   describe("isValidId", () => {
     test("should accept UUID ids", () => {
@@ -1144,7 +1107,7 @@ describe("LocalVectorStore", () => {
       await store.search([1, 2, 3], maliciousPrefix)
 
       // Verify proper escaping in the where clause
-      expect(whereSpy).toHaveBeenCalledWith("`active` = true AND `filePath` LIKE 'src'' OR ''1''=''1%'")
+      expect(whereSpy.mock.calls[0][0]).toContain("`filePath` = 'src'' OR ''1''=''1'")
     })
 
     test("should prevent injection with wildcards in directory prefix", async () => {
@@ -1160,11 +1123,11 @@ describe("LocalVectorStore", () => {
 
       await store.search([1, 2, 3], maliciousPrefix)
 
-      expect(whereSpy).toHaveBeenCalledWith("`active` = true AND `filePath` LIKE '50\\%\\_test%'")
+      expect(whereSpy.mock.calls[0][0]).toContain("starts_with(`filePath`, '50%_test/')")
     })
 
     test("should handle Windows paths with backslashes in search", async () => {
-      const windowsPrefix = "C:\\Users\\test"
+      const windowsPrefix = "src\\test"
       const whereSpy = mock().mockReturnThis()
       mockTable.search.mockResolvedValue({
         where: whereSpy,
@@ -1176,8 +1139,8 @@ describe("LocalVectorStore", () => {
 
       await store.search([1, 2, 3], windowsPrefix)
 
-      // Backslashes should be escaped in LIKE patterns
-      expect(whereSpy).toHaveBeenCalledWith("`active` = true AND `filePath` LIKE 'C:\\\\Users\\\\test%'")
+      // 同一过滤器兼容 Windows 和 POSIX 路径分隔符
+      expect(whereSpy.mock.calls[0][0]).toContain("starts_with(`filePath`, 'src/test/')")
     })
 
     test("should prevent injection via file paths in deletePointsByFilePath", async () => {

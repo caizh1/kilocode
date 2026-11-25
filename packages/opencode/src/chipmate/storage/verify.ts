@@ -67,11 +67,10 @@ async function* files(root: string, relative = ""): AsyncGenerator<string> {
   }
 }
 
-export async function assertStoragePaths(source: string, target: string) {
+export async function assertStorageWritePaths(source: string, target: string) {
   if (process.platform !== "win32") return
   const checked = new Set<string>()
   for await (const name of files(source)) {
-    if (path.join(target, name).length > 240) throw new Error(`迁移目标路径过长：${name}`)
     const components = name.split(path.sep)
     const table = components.findIndex((component) => component.endsWith(".lance"))
     if (table < 0) continue

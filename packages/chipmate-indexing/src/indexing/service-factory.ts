@@ -35,6 +35,7 @@ import {
   fallbackCheckpointMeta,
   RAG_CHECKPOINT_SCHEMA_VERSION,
   RAG_CHUNKER_VERSION,
+  RAG_CONTENT_VERSION,
   RAG_PARSER_VERSION,
 } from "./rag-checkpoint"
 import {
@@ -389,6 +390,7 @@ export class CodeIndexServiceFactory {
           new EmbeddingRuntimeStore(this.cacheDirectory, this.workspacePath),
           undefined,
           legacyDirectories,
+          RAG_CONTENT_VERSION,
         )
       }
       return new LanceDBVectorStore(workspacePath, profile.dimension, dbDir, profile, undefined, legacyDirectories)

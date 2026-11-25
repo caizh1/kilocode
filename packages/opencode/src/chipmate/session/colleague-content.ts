@@ -102,3 +102,4 @@ export function visibleMessage(input: RecordData): RecordData {
   } = record(clean(input))
   return data.role === "assistant" ? { ...data, path: { cwd: "", root: "" }, cost: 0 } : data
 }
+

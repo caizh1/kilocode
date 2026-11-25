@@ -9,6 +9,7 @@ import { Log } from "../../util/log"
 import type { EmbeddingProfile } from "../embedding-profile"
 import { loadLanceDB } from "./lancedb-loader"
 import { assertLanceDbPathFitsWindowsBudget, lanceDbPathFitsWindowsBudget, resolveLanceDbPath } from "./lancedb-paths"
+import { searchPath } from "../shared/search-path"
 
 const log = Log.create({ service: "lancedb-store" })
 const LANCEDB_QUERY_TIMEOUT_MS = 30_000
@@ -78,6 +79,7 @@ export class LanceDBVectorStore implements IVectorStore {
   private readonly profile: EmbeddingProfile
   private db: Connection | null = null
   private table: Table | null = null
+  private readonly writableSchemas = new WeakSet<Table>()
   private readonly vectorTableName = "vector"
   private readonly metadataTableName = "metadata"
   private lancedbModule: any = null
@@ -93,6 +95,18 @@ export class LanceDBVectorStore implements IVectorStore {
           await table.createIndex(column)
         }
       }
+    })
+  }
+
+  private async ensureWritableSchema(table: Table): Promise<void> {
+    if (this.writableSchemas.has(table)) return
+    await native(async () => {
+      if (this.writableSchemas.has(table)) return
+      const schema = await table.schema()
+      if (!schema.fields.some((field) => field.name === "identifier")) {
+        await table.addColumns([{ name: "identifier", valueSql: "''" }])
+      }
+      this.writableSchemas.add(table)
     })
   }
 
@@ -217,6 +231,7 @@ export class LanceDBVectorStore implements IVectorStore {
         checkpointMetaHash: "sample",
         active: false,
         codeChunk: "sample",
+        identifier: "",
         startLine: 0,
         endLine: 0,
         segmentHash: "sample",
@@ -567,6 +582,7 @@ export class LanceDBVectorStore implements IVectorStore {
         checkpointMetaHash: point.payload.checkpointMetaHash,
         active: point.payload.active === true,
         codeChunk: point.payload.codeChunk,
+        identifier: point.payload.identifier ?? "",
         startLine: point.payload.startLine,
         endLine: point.payload.endLine,
         segmentHash: point.payload.segmentHash,
@@ -580,6 +596,8 @@ export class LanceDBVectorStore implements IVectorStore {
         }
       }
 
+      // 可复用的旧分代会先以只读方式打开，在实际写入时再补齐字段。
+      await this.ensureWritableSchema(table)
       const merge = async (data: typeof lanceData): Promise<void> => {
         try {
           await native(() =>
@@ -631,14 +649,6 @@ export class LanceDBVectorStore implements IVectorStore {
     return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
   }
 
-  private escapeSqlLikePattern(pattern: string): string {
-    let escaped = this.escapeSqlString(pattern)
-    escaped = escaped.replace(/\\/g, "\\\\")
-    escaped = escaped.replace(/%/g, "\\%").replace(/_/g, "\\_")
-
-    return escaped
-  }
-
   private isPayloadValid(payload: Record<string, unknown> | null | undefined): payload is Payload {
     if (!payload) {
       return false
@@ -665,9 +675,16 @@ export class LanceDBVectorStore implements IVectorStore {
 
       // Build filter condition
       const filters = ["`active` = true"]
-      if (directoryPrefix) {
-        const escapedPrefix = this.escapeSqlLikePattern(directoryPrefix)
-        filters.push(`\`filePath\` LIKE '${escapedPrefix}%'`)
+      const scope = searchPath(directoryPrefix)
+      if (scope) {
+        const field = "\x60filePath\x60"
+        const paths = new Set<string>()
+        for (const separator of ["/", "\\"]) {
+          const prefix = this.escapeSqlString(scope.replaceAll("/", separator))
+          paths.add(field + " = '" + prefix + "'")
+          paths.add("starts_with(" + field + ", '" + prefix + separator + "')")
+        }
+        filters.push("(" + [...paths].join(" OR ") + ")")
       }
       const filter = filters.join(" AND ")
 
@@ -687,6 +704,7 @@ export class LanceDBVectorStore implements IVectorStore {
           filePath: result.filePath,
           fileHash: result.fileHash,
           codeChunk: result.codeChunk,
+          identifier: result.identifier || undefined,
           startLine: result.startLine,
           endLine: result.endLine,
           workspaceId: result.workspaceId,

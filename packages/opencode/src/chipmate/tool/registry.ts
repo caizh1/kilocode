@@ -23,7 +23,6 @@ import * as Log from "@opencode-ai/core/util/log"
 import type { Config } from "@/config/config"
 import { Agent } from "@/agent/agent"
 import * as Truncate from "@/tool/truncate"
-import { hasIndexingPlugin } from "@chipmate/chipmate-indexing/detect"
 import { applyInternalIndexingDefaults, isInternalOffline } from "../internal-offline"
 import { InstanceState } from "@/effect/instance-state"
 import { Instance } from "@/chipmate/instance"
@@ -52,10 +51,9 @@ type Deps = {
 }
 type Loaders = {
   indexing?: () => Promise<{
-    ChipMateIndexing: { ready: () => boolean; analysisReady?: () => boolean; documentReady?: () => boolean }
+    ChipMateIndexing: { ready: () => boolean }
   }>
   semantic?: () => Promise<Pick<typeof import("@/chipmate/tool/semantic-search"), "SemanticSearchTool">>
-  analysis?: () => Promise<Pick<typeof import("@/chipmate/tool/codebase-analysis"), "CodebaseAnalysisTool">>
   document?: () => Promise<Pick<typeof import("@/chipmate/tool/document-search"), "DocumentSearchTool">>
   artifact?: () => Promise<Pick<typeof import("@/chipmate/tool/document-artifacts"), "DocumentArtifactTools">>
   word?: () => Promise<Pick<typeof import("@/chipmate/tool/word-documents"), "WordDocumentTools">>
@@ -273,9 +271,8 @@ export namespace ChipMateToolRegistry {
         : undefined
       const ready =
         (deps.internal ?? internal())
-          ? { analysis: true, semantic: true, document: true }
+          ? { semantic: true }
           : yield* indexingReady(loaders)
-      const analysis = yield* analysisTool(deps, loaders, ready.analysis)
       // 工具定义跟随工程实例缓存。明确开启索引的工程要能在首轮扫描完成后使用同一个会话检索。
       const semantic = yield* semanticTool(deps, loaders, ready.semantic || deps.indexing === true)
       const document = yield* documentTool(deps, loaders, true)
@@ -309,7 +306,6 @@ export namespace ChipMateToolRegistry {
         terminal,
         ...notebooks,
         markets,
-        analysis,
         semantic,
         document,
         artifacts,
@@ -327,50 +323,17 @@ export namespace ChipMateToolRegistry {
     return Effect.gen(function* () {
       const indexing = loaders.indexing ?? (() => import("@/chipmate/indexing"))
       const read = Instance.bind(() =>
-        indexing().then(async (mod) => {
-          const semantic = await Promise.resolve(mod.ChipMateIndexing.ready())
-          const analysis = mod.ChipMateIndexing.analysisReady
-            ? await Promise.resolve(mod.ChipMateIndexing.analysisReady())
-            : semantic
-          const document = mod.ChipMateIndexing.documentReady
-            ? await Promise.resolve(mod.ChipMateIndexing.documentReady())
-            : false
-          return { analysis, semantic, document }
-        }),
+        indexing().then(async (mod) => ({ semantic: await Promise.resolve(mod.ChipMateIndexing.ready()) })),
       )
       const ready = yield* Effect.tryPromise(read).pipe(
         Effect.catch((err) =>
           Effect.sync(() => {
             log.warn("indexing tools unavailable", { err })
-            return { analysis: false, semantic: false, document: false }
+            return { semantic: false }
           }),
         ),
       )
       return ready
-    })
-  }
-
-  function analysisTool(deps: Deps, loaders: Loaders, ready: boolean) {
-    return Effect.gen(function* () {
-      if (!ready) return undefined
-
-      const analysis = loaders.analysis ?? (() => import("@/chipmate/tool/codebase-analysis"))
-      const mod = yield* Effect.tryPromise(() => analysis()).pipe(
-        Effect.catch((err) =>
-          Effect.sync(() => {
-            log.warn("codebase analysis tool unavailable", { err })
-            return undefined
-          }),
-        ),
-      )
-      if (!mod) return undefined
-
-      const info = yield* mod.CodebaseAnalysisTool.pipe(
-        Effect.provideService(Agent.Service, deps.agent),
-        Effect.provideService(Truncate.Service, deps.truncate),
-      )
-      if (!info) return undefined
-      return yield* Tool.init(info)
     })
   }
 
@@ -605,7 +568,6 @@ export namespace ChipMateToolRegistry {
       scheduled?: Tool.Def
       pr?: Tool.Def
       codebase: Tool.Def
-      analysis?: Tool.Def
       semantic?: Tool.Def
       document?: Tool.Def
       artifacts?: Tool.Def[]
@@ -645,7 +607,6 @@ export namespace ChipMateToolRegistry {
       ...(Flag.CHIPMATE_CLIENT === "vscode" && tools.scheduled ? [tools.scheduled] : []),
       ...(Flag.CHIPMATE_CLIENT === "vscode" && tools.pr ? [tools.pr] : []),
       ...(cfg.experimental?.codebase_search === true ? [tools.codebase] : []),
-      ...(tools.analysis ? [tools.analysis] : []),
       ...(cfg.experimental?.image_generation === true ? [tools.image] : []),
       ...(tools.semantic ? [tools.semantic] : []),
       ...(tools.document ? [tools.document] : []),
@@ -682,11 +643,11 @@ export namespace ChipMateToolRegistry {
 
   export function describe(
     tools: Tool.Def[],
-    extra: { analysis?: Tool.Def; semantic?: Tool.Def; document?: Tool.Def },
+    extra: { semantic?: Tool.Def; document?: Tool.Def },
     enabled = true,
   ): Tool.Def[] {
     if (!enabled) return tools
-    if (!extra.analysis && !extra.semantic && !extra.document) return tools
+    if (!extra.semantic && !extra.document) return tools
     return tools.map((tool) => {
       if (tool.id !== "glob" && tool.id !== "grep") return tool
       return { ...tool, description: `${tool.description}\n${hint}` }
@@ -748,9 +709,7 @@ export namespace ChipMateToolRegistry {
       const cfg = yield* source.get()
       const global = yield* source.getGlobal()
       const indexing = applyInternalIndexingDefaults({ ...global.indexing, ...cfg.indexing }, enabled)
-      const plugins = [...(global.plugin ?? []), ...(cfg.plugin ?? [])]
       const allow = {
-        codebase_analysis: hasIndexingPlugin(plugins),
         semantic_search: indexing?.enabled === true,
         document_search: indexing?.documents?.enabled === true,
       }
@@ -759,13 +718,13 @@ export namespace ChipMateToolRegistry {
         allow.semantic_search = indexing?.enabled !== false && (yield* indexingReady({})).semantic
       }
       const filtered = tools.filter((tool) => {
-        if (enabled && tool.id === "codebase_analysis") return allow.codebase_analysis
+        if (tool.id === "codebase_analysis") return false
         if (tool.id === "semantic_search") return allow.semantic_search
         if (tool.id === "document_search") return allow.document_search
         return true
       })
       const ids = new Set(filtered.map((tool) => tool.id))
-      if (!ids.has("codebase_analysis") && !ids.has("semantic_search") && !ids.has("document_search")) {
+      if (!ids.has("semantic_search") && !ids.has("document_search")) {
         return filtered
       }
       const routing = route(ids)

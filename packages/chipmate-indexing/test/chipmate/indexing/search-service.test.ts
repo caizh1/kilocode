@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { createHash } from "crypto"
-import { mkdir, mkdtemp, writeFile } from "fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "fs/promises"
 import { tmpdir } from "os"
 import path from "path"
 import { CodeIndexConfigManager } from "../../../src/indexing/config-manager"
+import { ExactCodeSearch } from "../../../src/indexing/exact-code-search"
 import type { IEmbedder, IVectorStore, VectorStoreSearchResult } from "../../../src/indexing/interfaces"
 import { CodeIndexSearchService } from "../../../src/indexing/search-service"
 import { CodeIndexStateManager } from "../../../src/indexing/state-manager"
@@ -100,30 +101,35 @@ describe("CodeIndexSearchService worktree search", () => {
     expect(results.map((item) => item.payload?.filePath)).toEqual(["src/main.ts"])
   })
 
-  test("promotes an exact identifier match without changing semantic query order", async () => {
-    const limits: number[] = []
+  test("精确查找短函数定义，带注释且被调用点包围时也优先返回定义", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "exact-code-search-"))
     const state = new CodeIndexStateManager()
     state.setSystemState("Indexed")
-    const service = new CodeIndexSearchService(
-      config([".c"]),
-      state,
-      embedder([]),
-      store(
-        [
-          result("src/related.c", 0.99, "void InitRelated(void) {}"),
-          result("include/target.c", 0.8, "void InitFTL(void);"),
-          result("src/target.c", 0.61, "void InitFTL(void) {}"),
-        ],
-        limits,
-      ),
-    )
-
-    const exact = await service.searchIndex("InitFTL")
-    const semantic = await service.searchIndex("initialize flash translation layer")
-
-    expect(exact.map((item) => item.payload?.filePath)).toEqual(["src/target.c", "include/target.c"])
-    expect(semantic.map((item) => item.payload?.filePath)).toEqual(["src/related.c", "include/target.c"])
-    expect(limits).toEqual([32, 2])
+    const limits: number[] = []
+    const calls: string[][] = []
+    try {
+      await mkdir(path.join(root, "src"))
+      await mkdir(path.join(root, "src_mock"))
+      await writeFile(path.join(root, "src/first.c"), "int other(int port) { if (ready(port)) { return 1; } return 0; }")
+      await writeFile(path.join(root, "src/prototype.c"), "int ready(int port);")
+      await writeFile(path.join(root, "src/target.c"), "int ready(int port) /* 状态 */ { return 1; }")
+      await writeFile(path.join(root, "src_mock/bad.c"), "int ready(int port) { return 0; }")
+      const service = new CodeIndexSearchService(
+        config([".c"]), state, embedder(calls),
+        store([result("src/first.c", 0.99), result("src/target.c", 0.61)], limits),
+        undefined, new ExactCodeSearch(root),
+      )
+      const exact = await service.searchIndex("ready", "src")
+      expect(exact.map((item) => [item.payload?.filePath, item.payload?.matchKind])).toEqual([
+        ["src/target.c", "definition"], ["src/prototype.c", "declaration"],
+      ])
+      const semantic = await service.searchIndex("initialize flash translation layer")
+      expect(semantic.map((item) => item.payload?.filePath)).toEqual(["src/first.c", "src/target.c"])
+      expect(calls).toEqual([["initialize flash translation layer"]])
+      expect(limits).toEqual([2])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
 
   test("embeds once, hides baseline paths, and merges the current delta", async () => {

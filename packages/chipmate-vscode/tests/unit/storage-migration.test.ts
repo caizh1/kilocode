@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtemp, mkdir, readFile, readlink, realpath, rm, writeFile, symlink, chmod } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, readlink, realpath, rm, writeFile, symlink, chmod, lstat } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import {
@@ -34,17 +34,34 @@ function options(root: string, source: string) {
 }
 
 describe("独立数据目录迁移", () => {
+  test("完整迁移路径较长的内置 Skill 缓存文件", async () =>
+    fixture(async (root, source) => {
+      const relative = path.join("v2", "cache", "builtin-skills", "version".repeat(10), "reference".repeat(13), "note.md")
+      const original = path.join(source, relative)
+      await mkdir(path.dirname(original), { recursive: true })
+      await writeFile(original, "内置 Skill 引用内容")
+      const input = options(root, source)
+      expect(path.join(input.location.directory, relative).length).toBeGreaterThan(240)
+      const result = await migrateStorage(input)
+      expect(await readFile(path.join(result.directory, relative), "utf8")).toBe("内置 Skill 引用内容")
+    }))
+
   test("中断的跨盘备份保留完整只读文件并修复不完整副本", async () =>
     fixture(async (root, source) => {
       const target = path.join(root, "backup")
       await mkdir(target)
       await writeFile(path.join(source, "readonly.txt"), "完整原始文件")
       await chmod(path.join(source, "readonly.txt"), 0o444)
+      const fresh = path.join(root, "fresh")
+      await copyTree(source, fresh)
+      await expect(verifyTree(source, fresh)).resolves.toMatchObject({ count: 5 })
+      expect((await lstat(path.join(fresh, "readonly.txt"))).mode & 0o200).toBe(0)
       await writeFile(path.join(target, "readonly.txt"), "完整原始文件")
       await chmod(path.join(target, "readonly.txt"), 0o444)
       await writeFile(path.join(target, "旧的记录.json"), "中断的副本")
       await copyTree(source, target, undefined, true)
       await expect(verifyTree(source, target)).resolves.toMatchObject({ count: 5 })
+      expect((await lstat(path.join(target, "readonly.txt"))).mode & 0o200).toBe(0)
     }))
 
   test("保留所有文件并保留独立原始备份，重复升级不会复制旧数据覆盖新数据", async () =>

@@ -193,7 +193,7 @@ export function failed(
     totalFiles: 0,
     percent: 0,
     pipelines: {
-      codeGraph: inactivePipeline("Error", "Code Graph unavailable.", text, [item]),
+      codeGraph: retiredGraph(),
       rag: inactivePipeline("Error", "RAG indexing unavailable.", text, [item]),
       documents: inactivePipeline("Error", "Document RAG unavailable.", text, [item]),
     },
@@ -208,7 +208,7 @@ function pending(): z.infer<typeof IndexingStatus> {
     totalFiles: 0,
     percent: 0,
     pipelines: {
-      codeGraph: inactivePipeline("In Progress", "Code Graph initializing.", "Waiting for indexing worker."),
+      codeGraph: retiredGraph(),
       rag: inactivePipeline("In Progress", "RAG indexing initializing.", "Waiting for indexing worker."),
       documents: inactivePipeline("In Progress", "Document RAG initializing.", "Waiting for indexing worker."),
     },
@@ -234,11 +234,15 @@ function recovering(current: z.infer<typeof IndexingStatus>, err: unknown): z.in
     state: "In Progress",
     message,
     pipelines: {
-      codeGraph: pipeline(pipelines.codeGraph),
+      codeGraph: retiredGraph(),
       rag: pipeline(pipelines.rag),
       documents: pipeline(pipelines.documents),
     },
   }
+}
+
+function retiredGraph(): IndexingPipelineStatus {
+  return inactivePipeline("Disabled", "Code Graph disabled.", "code-graph-retired")
 }
 
 function inactivePipeline(
@@ -994,10 +998,6 @@ export namespace ChipMateIndexing {
     return status.pipelines?.rag.state !== "Disabled" && status.state !== "Disabled"
   }
 
-  function graph(status: Status): boolean {
-    return status.pipelines?.codeGraph.state !== "Disabled"
-  }
-
   function documents(status: Status): boolean {
     return status.pipelines?.documents.state !== "Disabled" && status.pipelines?.documents.state !== "Error"
   }
@@ -1006,12 +1006,6 @@ export namespace ChipMateIndexing {
     const entry = cache.get(Instance.directory)?.entry
     if (!entry?.initialized) return false
     return rag(entry.current())
-  }
-
-  export function analysisReady(): boolean {
-    const entry = cache.get(Instance.directory)?.entry
-    if (!entry?.initialized || !entry.engine) return false
-    return graph(entry.current())
   }
 
   export function documentReady(): boolean {
@@ -1062,24 +1056,16 @@ export namespace ChipMateIndexing {
   export async function queryEvidence(
     query: string,
     options: CodeGraphEvidenceQueryOptions = {},
-    signal?: AbortSignal,
-    qaSession?: string,
+    _signal?: AbortSignal,
+    _qaSession?: string,
   ): Promise<QueryEvidenceResult> {
-    const entry = await hit().ready
-    if (!entry.initialized || !graph(entry.current()) || !entry.engine) {
-      return CodeIndexAnalysisService.createStub(query, options, "indexing-not-ready")
-    }
-    return entry.engine.queryEvidence(query, options, signal, qaSession)
+    return CodeIndexAnalysisService.createStub(query, options, "code-graph-retired")
   }
 
   export async function codeGraphStatus(): Promise<CodeGraphSidecarStatus> {
-    const entry = await hit().ready
-    if (!entry.initialized || !entry.engine) {
-      return disabledCodeGraphSidecarStatus({
-        workspacePath: Instance.directory,
-        reason: "indexing-not-active",
-      })
-    }
-    return entry.engine.codeGraphStatus()
+    return disabledCodeGraphSidecarStatus({
+      workspacePath: Instance.directory,
+      reason: "code-graph-retired",
+    })
   }
 }

@@ -95,7 +95,7 @@ describe("indexing status pipelines", () => {
     }
     const joint = status({ ...input, codePending: true })
     expect(joint).toMatchObject({ state: "In Progress", percent: 40, processedFiles: 2 })
-    expect(joint.pipelines?.codeGraph).toMatchObject({ state: "Standby", message: "等待文档阶段结束" })
+    expect(joint.pipelines?.codeGraph).toMatchObject({ state: "Disabled" })
     expect(joint.pipelines?.rag).toMatchObject({ state: "Standby", message: "等待文档阶段结束" })
     expect(status(input).pipelines?.rag.state).toBe("Complete")
   })
@@ -116,25 +116,10 @@ describe("indexing status pipelines", () => {
     })
   })
 
-  test("normalizes rag progress and code graph storage counts", () => {
-    const result = status({ systemStatus: "Indexing", processedItems: 2, totalItems: 5 })
-
-    expect(result.pipelines?.rag).toMatchObject({
-      state: "In Progress",
-      processedFiles: 2,
-      totalFiles: 5,
-      percent: 40,
-    })
-    expect(result.pipelines?.codeGraph).toMatchObject({
-      state: "Complete",
-      processedFiles: 3,
-      totalFiles: 4,
-      percent: 75,
-      errorCount: 1,
-      staleCount: 1,
-      skippedCount: 2,
-      lastFullScanAt: "2026-06-11T00:00:00.000Z",
-    })
+  test("normalizes Code RAG progress and reports the retired pipeline as disabled", () => {
+    const result = status({ systemStatus: "Indexing", processedItems: 5, totalItems: 10 })
+    expect(result.pipelines?.rag).toMatchObject({ state: "In Progress", processedFiles: 5, totalFiles: 10, percent: 50 })
+    expect(result.pipelines?.codeGraph).toMatchObject({ state: "Disabled", processedFiles: 0, totalFiles: 0 })
   })
 
   test("includes indexing notices from the status source", () => {
@@ -151,123 +136,7 @@ describe("indexing status pipelines", () => {
     expect(result.notices).toEqual(notices)
   })
 
-  test("keeps code graph visible when RAG indexing is disabled", () => {
-    const result = status({
-      systemStatus: "Standby",
-      isFeatureEnabled: false,
-      graph: graph({ validFileCount: 2, recordCount: 3 }),
-    })
-
-    expect(result).toMatchObject({
-      state: "Disabled",
-      pipelines: {
-        codeGraph: {
-          state: "Complete",
-          processedFiles: 2,
-          totalFiles: 3,
-          percent: 67,
-        },
-        rag: {
-          state: "Disabled",
-        },
-      },
-    })
-  })
-
-  test("uses active code graph progress while a scan is running", () => {
-    const result = status({
-      systemStatus: "Indexing",
-      activePipeline: "codeGraph",
-      processedItems: 3,
-      totalItems: 10,
-      graphProgress: {
-        state: "Indexing",
-        message: "Built 3 / 10 code graph files (30%).",
-        processedFiles: 3,
-        totalFiles: 10,
-        percent: 30,
-      },
-    })
-
-    expect(result.pipelines?.codeGraph).toMatchObject({
-      state: "In Progress",
-      processedFiles: 3,
-      totalFiles: 10,
-      percent: 30,
-      errorCount: 1,
-      staleCount: 1,
-      skippedCount: 2,
-    })
-  })
-
-  test("marks RAG as waiting during active Code Graph phase without masking Document RAG", () => {
-    const result = status({
-      systemStatus: "Indexing",
-      activePipeline: "codeGraph",
-      processedItems: 0,
-      totalItems: 5,
-      graphProgress: {
-        state: "Indexing",
-        message: "Built 2 / 5 code graph files (40%).",
-        processedFiles: 2,
-        totalFiles: 5,
-        percent: 40,
-      },
-      document: {
-        state: "In Progress",
-        message: "Document RAG indexing...",
-        processedFiles: 1,
-        totalFiles: 2,
-        percent: 50,
-        errorCount: 0,
-        staleCount: 0,
-        skippedCount: 0,
-      },
-    })
-
-    expect(result.pipelines?.codeGraph).toMatchObject({
-      state: "In Progress",
-      processedFiles: 2,
-      totalFiles: 5,
-      percent: 40,
-    })
-    expect(result.pipelines?.rag).toMatchObject({
-      state: "Standby",
-      message: "RAG indexing waiting for Code Graph.",
-      detail: "Waiting for Code Graph indexing to finish.",
-    })
-    expect(result.pipelines?.documents).toMatchObject({
-      state: "In Progress",
-      message: "Document RAG indexing...",
-      percent: 50,
-    })
-  })
-
-  test("keeps Document RAG independent when Code Graph fails", () => {
-    const result = status({
-      systemStatus: "Error",
-      activePipeline: "codeGraph",
-      document: {
-        state: "Complete",
-        message: "Document RAG up-to-date.",
-        processedFiles: 2,
-        totalFiles: 2,
-        percent: 100,
-        errorCount: 0,
-        staleCount: 0,
-        skippedCount: 0,
-      },
-    })
-
-    expect(result.pipelines?.codeGraph).toMatchObject({ state: "Error", message: "Code Graph indexing failed." })
-    expect(result.pipelines?.rag).toMatchObject({ state: "Standby", message: "RAG indexing blocked by Code Graph." })
-    expect(result.pipelines?.documents).toMatchObject({
-      state: "Complete",
-      message: "Document RAG up-to-date.",
-    })
-  })
-
-  test("keeps Code Graph and Document RAG independent when Code RAG fails", () => {
+  test("keeps Document RAG independent when Code RAG fails", () => {
     const result = status({
       systemStatus: "Error",
       activePipeline: "rag",
@@ -283,7 +152,7 @@ describe("indexing status pipelines", () => {
       },
     })
 
-    expect(result.pipelines?.codeGraph.state).toBe("Complete")
+    expect(result.pipelines?.codeGraph.state).toBe("Disabled")
     expect(result.pipelines?.rag.state).toBe("Error")
     expect(result.pipelines?.documents).toMatchObject({
       state: "Complete",
@@ -306,70 +175,9 @@ describe("indexing status pipelines", () => {
       },
     })
 
-    expect(result.pipelines?.codeGraph.state).toBe("Complete")
+    expect(result.pipelines?.codeGraph.state).toBe("Disabled")
     expect(result.pipelines?.rag.state).toBe("Complete")
     expect(result.pipelines?.documents).toMatchObject({ state: "Error", message: "Document store failed." })
-  })
-
-  test("reports a completed empty Code Graph scan instead of standby", () => {
-    const result = status({
-      systemStatus: "Indexed",
-      graph: graph({ recordCount: 0, validFileCount: 0 }),
-    })
-
-    expect(result.pipelines?.codeGraph).toMatchObject({
-      state: "Complete",
-      message: "Code Graph complete, 0 supported files.",
-      percent: 100,
-      totalFiles: 0,
-    })
-  })
-
-  test("ignores stale Code Graph progress during active RAG phase", () => {
-    const result = status({
-      systemStatus: "Indexing",
-      activePipeline: "rag",
-      processedItems: 2,
-      totalItems: 4,
-      graphProgress: {
-        state: "Indexing",
-        message: "stale graph progress",
-        processedFiles: 1,
-        totalFiles: 10,
-        percent: 10,
-      },
-    })
-
-    expect(result.pipelines?.codeGraph).toMatchObject({
-      state: "Complete",
-      processedFiles: 3,
-      totalFiles: 4,
-      percent: 75,
-    })
-    expect(result.pipelines?.rag).toMatchObject({
-      state: "In Progress",
-      processedFiles: 2,
-      totalFiles: 4,
-      percent: 50,
-    })
-  })
-
-  test("marks code graph mismatch as an error pipeline without throwing", () => {
-    const result = status({
-      systemStatus: "Indexed",
-      processedItems: 5,
-      totalItems: 5,
-      graph: graph({ schemaMismatch: true, needsRebuild: true }),
-    })
-
-    expect(result.state).toBe("Complete")
-    expect(result.pipelines?.rag.state).toBe("Complete")
-    expect(result.pipelines?.codeGraph).toMatchObject({
-      state: "Error",
-      message: "Code Graph needs rebuild.",
-      percent: 0,
-      totalFiles: 4,
-    })
   })
 
   test("includes recent pipeline errors from the status source", () => {
@@ -396,12 +204,7 @@ describe("indexing status pipelines", () => {
       },
     })
 
-    expect(result.pipelines?.codeGraph.recentErrors?.[0]).toMatchObject({
-      source: "scan",
-      location: "orchestrator:startIndexing",
-      message: "tree-sitter parser failed",
-      file: "src/main.c",
-    })
+    expect(result.pipelines?.codeGraph.recentErrors).toBeUndefined()
     expect(result.pipelines?.rag.recentErrors?.[0]).toMatchObject({
       message: "LanceDB failed",
     })
