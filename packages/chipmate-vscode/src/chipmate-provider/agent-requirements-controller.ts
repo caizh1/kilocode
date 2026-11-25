@@ -50,7 +50,10 @@ export type AgentRequirementsControllerOptions = {
   error: (error: unknown) => string
 }
 
+class AgentRequirementsSuperseded extends Error {}
+
 export class AgentRequirementsController {
+  private disposed = false
   private revision = 0
   private readonly cache = new Map<string, HostAgentRequirementResult>()
   private readonly pending = new Map<string, Promise<HostAgentRequirementResult>>()
@@ -72,6 +75,7 @@ export class AgentRequirementsController {
   }
 
   dispose(): void {
+    this.disposed = true
     this.revision++
     this.subscription?.dispose()
     this.cache.clear()
@@ -152,7 +156,10 @@ export class AgentRequirementsController {
     if (!dir) throw new Error("The agent requirement scope is no longer active")
 
     const cached = this.cache.get(requirementKey(agent, dir))
-    const result = await this.load(agent, dir, Boolean(cached?.skills.length))
+    const result = await this.load(agent, dir, Boolean(cached?.skills.length)).catch((error: unknown) => {
+      if (!(error instanceof AgentRequirementsSuperseded) || this.disposed || this.scope(directory) !== dir) throw error
+      return this.load(agent, dir, true)
+    })
     if (!this.blocked(result)) return
     if (
       result.skills.some((item) => item.reason === "updating") &&
@@ -200,7 +207,7 @@ export class AgentRequirementsController {
       if (this.generations.get(key) === token) this.generations.delete(key)
       throw new Error("Connection changed while checking agent requirements")
     }
-    if (this.generations.get(key) !== token) throw new Error("Agent requirement check was superseded")
+    if (this.generations.get(key) !== token) throw new AgentRequirementsSuperseded("Agent requirement check was superseded")
 
     const result = this.apply(response.data, directory)
     if (result.skills.every((item) => item.status === "ready")) this.cache.set(key, result)
