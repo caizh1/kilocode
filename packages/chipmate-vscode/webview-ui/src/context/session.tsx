@@ -1,5 +1,6 @@
+import { reconcilePendingPrompts } from "./pending-prompts"
 import { createHistoryRevert } from "./history-revert"
-import { createSessionPromptActions } from "./session-prompt-actions"
+import { createSessionPromptActions, showStopOptions } from "./session-prompt-actions"
 import { foldHistoryPart, foldHistoryParts, isHistoryMessage, historySubmissionFits, historyBytes, createHistoryBudget, createHistorySurface } from "./history-budget"
 import { createCompletedSources } from "./prompt-prediction"
 /**
@@ -20,6 +21,7 @@ import {
   batch,
   untrack,
 } from "solid-js"
+import { createSessionReads, type SessionReadsUI } from "./session-reads"
 import type { ParentComponent, Accessor } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { useVSCode } from "./vscode"
@@ -72,6 +74,7 @@ import {
 import { Identifier } from "../utils/id"
 import { resolveModelSelection } from "./model-selection"
 import { resolveMessagePrefs } from "./session-preferences"
+import { isColleagueCopy } from "../../../src/shared/colleague-messaging"
 import { errorIDs, sessionErrorMessage } from "./session-errors"
 import { PartStash } from "./part-stash"
 import { mergeParts } from "./session-parts"
@@ -82,7 +85,7 @@ import { CHIPMATE_PROVIDER_ID, parseModelString } from "../../../src/shared/prov
 import type { ReviewMessageData } from "../../../src/shared/review-comments"
 import { messageContextMetadata, type TextSelection } from "../../../src/shared/text-selections"
 import { visibleMessages as filterVisibleMessages } from "./session-queue"
-import { clearSessionDraftDiscarded, deleteDraftsForSession } from "../utils/draft-store"
+import { useDraftStore } from "./enterprise"
 import { createAbortState } from "./abort-state"
 import { clearIfOn, createCloudPrune } from "./session-cloud-prune"
 import { isSameSessionTree } from "./model-usage"
@@ -145,14 +148,14 @@ interface SessionStore {
   modelUsage: Record<string, { requestID: string; data?: SessionModelUsage }>
 }
 
-interface SessionContextValue {
-  // Current session
+interface SessionContextValue extends SessionReadsUI {
   currentSessionID: Accessor<string | undefined>
   currentSession: Accessor<SessionInfo | undefined>
   setCurrentSessionID: (id: string | undefined) => void
 
   // All sessions (sorted most recent first)
   sessions: Accessor<SessionInfo[]>
+  sessionInventory: Accessor<string[] | undefined>
 
   // Session status
   status: Accessor<SessionStatus>
@@ -163,7 +166,7 @@ interface SessionContextValue {
   completedSource: Accessor<string | undefined>
   statusText: Accessor<string | undefined>
   busySince: Accessor<number | undefined>
-  submitting: Accessor<boolean>
+  submitting: (draft?: string) => boolean
   isSubmitting: (id: string) => boolean
   loading: Accessor<boolean>
   loadingOlderMessages: Accessor<boolean>
@@ -296,6 +299,7 @@ interface SessionContextValue {
     sessionSurfaceDraftRevision?: number,
     selections?: TextSelection[],
     operationId?: string,
+    submissionId?: string,
   ) => string | undefined
   sendCommand: (
     command: string,
@@ -309,7 +313,7 @@ interface SessionContextValue {
     sessionSurfaceDraftRevision?: number,
     operationId?: string,
   ) => string | undefined
-  abort: () => void
+  abort: (draft?: string, staged?: string) => void
   compact: () => void
   respondToPermission: (
     permissionId: string,
@@ -344,10 +348,16 @@ interface SessionContextValue {
 }
 
 export const SessionContext = createContext<SessionContextValue>()
-
-export const SessionProvider: ParentComponent = (props) => {
+export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (props) => {
+  const { clearSessionDraftDiscarded, deleteDraftsForSession } = useDraftStore()
   const vscode = useVSCode()
   const server = useServer()
+  const [sessionInventory, setSessionInventory] = createSignal<string[]>()
+  const reads = createSessionReads({
+    connected: server.isConnected, focused: () => currentSessionID(), cached: id => loaded().has(id),
+    loading: value => setLoading(value), failed: id => patchPage(id, { loadingInitial: false }),
+    post: vscode.postMessage, limit: MESSAGE_PAGE_LIMIT,
+  })
   const provider = useProvider()
   const { config } = useConfig()
   const language = useLanguage()
@@ -366,9 +376,9 @@ export const SessionProvider: ParentComponent = (props) => {
   const [busySinceMap, setBusySinceMap] = createStore<Record<string, number>>({})
   const [submissionMap, setSubmissionMap] = createStore<Record<string, number>>({})
   const pendingSubmissions = new Map<string, string>()
+  const ordinarySubmissions = new Set<string>()
   const submissionBytes = new Map<string, number>()
   const aborts = createAbortState()
-  const stoppedPrompts = new Set<string>()
 
   const idle: SessionStatusInfo = { type: "idle" }
   const compactions = createCompactionDisplay()
@@ -395,8 +405,8 @@ export const SessionProvider: ParentComponent = (props) => {
     const id = currentSessionID() ?? draftSessionID()
     return id ? busySinceMap[id] : undefined
   }
-  const submitting = () => {
-    const id = currentSessionID() ?? draftSessionID()
+  const submitting = (draft?: string) => {
+    const id = currentSessionID() ?? draft ?? draftSessionID()
     return id ? isSubmitting(id) : false
   }
   const isSubmitting = (id: string) => (submissionMap[id] ?? 0) > 0
@@ -496,7 +506,9 @@ export const SessionProvider: ParentComponent = (props) => {
     vscode.postMessage({ type: "authenticateMcp", name })
   }
 
+  let mcpRequested = !props.onDemandMcp
   const refreshMcpStatus = () => {
+    mcpRequested = true
     vscode.postMessage({ type: "requestMcpStatus" })
   }
 
@@ -865,8 +877,7 @@ export const SessionProvider: ParentComponent = (props) => {
     })
   })
 
-  // Request agents immediately; if the extension's httpClient is not yet ready,
-  // extensionDataReady will fire once initialization completes and we retry once.
+  // 后端尚未就绪时，由 extensionDataReady 触发补读。
   vscode.postMessage({ type: "requestAgents" })
 
   // Skills loaded from the CLI backend
@@ -906,10 +917,9 @@ export const SessionProvider: ParentComponent = (props) => {
     return requestId
   }
 
-  // Handle permission events immediately (not in onMount) so we never miss
-  // the first permission request that may arrive before the DOM mounts.
-  // This matches the pattern already used for agentsLoaded and skillsLoaded.
+  const prompts = reconcilePendingPrompts({ permissions, questions, permissionResolved: handlePermissionResolved, questionResolved: handleQuestionResolved })
   const unsubPermissions = vscode.onMessage((message: ExtensionMessage) => {
+    prompts.handle(message)
     switch (message.type) {
       case "permissionRequest":
         handlePermissionRequest(message.permission)
@@ -932,12 +942,11 @@ export const SessionProvider: ParentComponent = (props) => {
     }
   })
 
-  // Request MCP status immediately; retry once on extensionDataReady if still missing.
-  vscode.postMessage({ type: "requestMcpStatus" })
+  if (mcpRequested) refreshMcpStatus()
 
   const fallback = setTimeout(() => {
     if (agents().length === 0) vscode.postMessage({ type: "requestAgents" })
-    if (Object.keys(mcpStatus()).length === 0) vscode.postMessage({ type: "requestMcpStatus" })
+    if (mcpRequested && Object.keys(mcpStatus()).length === 0) refreshMcpStatus()
   }, 3000)
 
   const unsubReady = vscode.onMessage((message: ExtensionMessage) => {
@@ -945,7 +954,7 @@ export const SessionProvider: ParentComponent = (props) => {
     unsubReady()
     clearTimeout(fallback)
     if (agents().length === 0) vscode.postMessage({ type: "requestAgents" })
-    if (Object.keys(mcpStatus()).length === 0) vscode.postMessage({ type: "requestMcpStatus" })
+    if (mcpRequested && Object.keys(mcpStatus()).length === 0) refreshMcpStatus()
   })
 
   onCleanup(() => {
@@ -1225,7 +1234,7 @@ export const SessionProvider: ParentComponent = (props) => {
         break
 
       case "sessionsLoaded":
-        handleSessionsLoaded(message.sessions, message.preserveSessionIds)
+        handleSessionsLoaded(message)
         break
 
       case "sessionUpdated":
@@ -1305,7 +1314,7 @@ export const SessionProvider: ParentComponent = (props) => {
   // Handle messages from extension
   onMount(() => {
     const unsubscribe = vscode.onMessage((message) => {
-      if (!historySurface.handle(message)) handleExtensionMessage(message)
+      if (!historySurface.handle(message) && reads.accepts(message)) handleExtensionMessage(message)
     })
     setModelUsageReady(true)
     onCleanup(unsubscribe)
@@ -1433,13 +1442,10 @@ export const SessionProvider: ParentComponent = (props) => {
   }
 
   function recoverPrefs(sessionID: string, messages: Message[], names = agentNames()) {
-    const prefs = resolveMessagePrefs(messages, names)
-    if (prefs.agent && !store.agentSelections[sessionID]) {
-      setStore("agentSelections", sessionID, prefs.agent)
-    }
-    if (prefs.model && !store.sessionOverrides[sessionID]) {
-      setStore("sessionOverrides", sessionID, prefs.model)
-    }
+    const local = isColleagueCopy(sessionID) ? (store.sessions[sessionID]?.colleaguePreferences ?? {}) : undefined
+    const prefs = resolveMessagePrefs(messages, names, local)
+    if (prefs.agent && !store.agentSelections[sessionID]) setStore("agentSelections", sessionID, prefs.agent)
+    if (prefs.model && !store.sessionOverrides[sessionID]) setStore("sessionOverrides", sessionID, prefs.model)
     if (prefs.model && prefs.variant) {
       const agent = prefs.agent ?? store.agentSelections[sessionID] ?? defaultAgent()
       const key = variantKey(prefs.model, agent, sessionID)
@@ -1692,6 +1698,26 @@ export const SessionProvider: ParentComponent = (props) => {
 
   function handleCommandCompletion(message: ExtensionMessage): void {
     if (message.type === "sessionCommandCompleted") finishSubmission(message.messageID)
+    if (message.type !== "sessionSurface.submissionResolved") return
+    const { messageID, key, result } = message
+    if (result === "legacy-stop" || result === "stop-unavailable") {
+      if (key.id !== (currentSessionID() ?? draftSessionID())) return
+      const title = result === "legacy-stop" ? "prompt.submission.legacyStop" : "prompt.submission.stopUnavailable"
+      showStopOptions(language.t(title), language.t("prompt.submission.stopAll"), key.kind === "session" ? () => {
+        if (currentSessionID() === key.id && server.isConnected()) abortAll(key.id)
+      } : undefined)
+      return
+    }
+    if (!messageID) return
+    if (result === "failed" && pendingOptimistic.get(key.id)?.delete(messageID)) {
+      stash.remove(messageID)
+      setStore("messages", key.id, (messages = []) => messages.filter((item) => item.id !== messageID))
+      setStore("parts", produce((parts) => { delete parts[messageID] }))
+    }
+    if (result !== "saved") finishSubmission(messageID)
+    if (result === "stopped" && (currentSessionID() ?? draftSessionID()) === key.id) {
+      showToast({ variant: "default", title: language.t("prompt.submission.stopped") })
+    }
   }
 
   function handlePartUpdated(
@@ -1791,7 +1817,7 @@ export const SessionProvider: ParentComponent = (props) => {
     next?: number,
   ) {
     const shouldAbort = aborts.update(sessionID, newStatus)
-    confirmSubmissions(sessionID)
+    if (newStatus !== "retry") confirmSubmissions(sessionID)
     const prev = statusMap[sessionID] ?? { type: "idle" }
     const info: SessionStatusInfo =
       newStatus === "retry"
@@ -1822,11 +1848,12 @@ export const SessionProvider: ParentComponent = (props) => {
   }
 
   function handlePermissionRequest(permission: PermissionRequest) {
-    if (aborts.has(permission.sessionID) || stoppedPrompts.has(permission.id)) return
+    if (aborts.has(permission.sessionID) || prompts.resolved(permission.id)) return
     setPermissions((prev) => upsertPermission(prev, permission))
   }
 
   function handlePermissionResolved(permissionID: string) {
+    prompts.remember(permissionID)
     setPermissions((prev) => prev.filter((p) => p.id !== permissionID))
     setRespondingPermissions((prev) => {
       if (!prev.has(permissionID)) return prev
@@ -1854,7 +1881,7 @@ export const SessionProvider: ParentComponent = (props) => {
   }
 
   function handleQuestionRequest(question: QuestionRequest) {
-    if (aborts.has(question.sessionID) || stoppedPrompts.has(question.id)) return
+    if (aborts.has(question.sessionID) || prompts.resolved(question.id)) return
     setQuestions((prev) => {
       const idx = prev.findIndex((q) => q.id === question.id)
       if (idx === -1) return [...prev, question]
@@ -1865,6 +1892,7 @@ export const SessionProvider: ParentComponent = (props) => {
   }
 
   function handleQuestionResolved(requestID: string) {
+    prompts.remember(requestID)
     setQuestions((prev) => prev.filter((q) => q.id !== requestID))
     setQuestionErrors((prev) => {
       const next = new Set(prev)
@@ -1931,12 +1959,8 @@ export const SessionProvider: ParentComponent = (props) => {
     }
   }
 
-  /**
-   * Handle a failed send: remove the optimistic message from the store
-   * and show a toast. The PromptInput restores the draft text separately
-   * by listening for the same sendMessageFailed event.
-   */
   function handleSendMessageFailed(message: SendMessageFailedMessage) {
+    if (message.messageID) ordinarySubmissions.delete(message.messageID)
     const sid = message.sessionID ?? message.draftID
     if (message.messageID) finishSubmission(message.messageID)
     if (!message.messageID && sid) aborts.clear(sid)
@@ -2061,12 +2085,14 @@ export const SessionProvider: ParentComponent = (props) => {
     const prev = store.sessions[session.id]?.revert
     const next = session.revert ?? undefined
     setStore("sessions", session.id, session)
+    if (session.colleaguePreferences) recoverPrefs(session.id, [])
     if (!changed || (prev?.messageID === next?.messageID && prev?.partID === next?.partID)) return
     clearClose(session.id)
     resetTodos(session.id, next)
   }
 
-  function handleSessionsLoaded(loaded: SessionInfo[], preserve?: string[]) {
+  function handleSessionsLoaded(message: Extract<ExtensionMessage, { type: "sessionsLoaded" }>) {
+    const { sessions: loaded, preserveSessionIds: preserve, partial } = message
     const ids = new Set(loaded.map((s) => s.id))
     for (const id of ids) freshSessions.delete(id)
     const kept = new Set([...(preserve ?? []), ...freshSessions])
@@ -2079,7 +2105,7 @@ export const SessionProvider: ParentComponent = (props) => {
         "sessions",
         produce((sessions) => {
           for (const id of Object.keys(sessions)) {
-            if (id.startsWith("cloud:")) continue
+            if (partial || id.startsWith("cloud:")) continue
             if (kept?.has(id)) continue
             if (!ids.has(id)) delete sessions[id]
           }
@@ -2087,7 +2113,9 @@ export const SessionProvider: ParentComponent = (props) => {
       )
       for (const s of loaded) {
         setStore("sessions", s.id, s)
+        if (s.colleaguePreferences) recoverPrefs(s.id, [])
       }
+      if (!partial) setSessionInventory([...ids, ...(preserve ?? [])])
     })
   }
 
@@ -2220,6 +2248,7 @@ export const SessionProvider: ParentComponent = (props) => {
 
   function handleCloudSessionDataLoaded(cloudSessionId: string, title: string, messages: Message[]) {
     if (cloudPreviewId() !== cloudSessionId) return
+    reads.clearFocus()
     const key = `cloud:${cloudSessionId}`
     pendingCloudPrune.set(key, new Set(messages.map((m) => m.id)))
     batch(() => {
@@ -2406,6 +2435,7 @@ export const SessionProvider: ParentComponent = (props) => {
     sessionSurfaceDraftRevision?: number,
     selections?: TextSelection[],
     operationId?: string,
+    submissionId?: string,
   ): string | undefined {
     if (!server.isConnected()) {
       console.warn("[ChipMate New] Cannot send message: not connected")
@@ -2415,7 +2445,7 @@ export const SessionProvider: ParentComponent = (props) => {
       console.warn("[ChipMate New] Cannot send message: no model selected")
       return
     }
-    const messageID = Identifier.ascending("message")
+    const messageID = submissionId ?? Identifier.ascending("message")
 
     const sid = origin === undefined ? currentSessionID() : (origin ?? undefined)
     if (!admitSubmission(sid ?? draftID, { text, files, context, review, selections })) return
@@ -2449,6 +2479,8 @@ export const SessionProvider: ParentComponent = (props) => {
     const scope = effectiveDraftID ?? sid
     if (!sid && !draftID && effectiveDraftID) agentDrafts.seed(effectiveDraftID)
     if (scope) {
+      ordinarySubmissions.add(messageID)
+      if (ordinarySubmissions.size > 4096) ordinarySubmissions.delete(ordinarySubmissions.values().next().value!)
       clearClose(scope)
       addOptimistic(scope, messageID, text, files, review, selections)
       startSubmission(scope, messageID, { text, files, context, review, selections })
@@ -2560,25 +2592,33 @@ export const SessionProvider: ParentComponent = (props) => {
     return messageID
   }
 
-  function abort() {
+  function abort(draft?: string, staged?: string) {
     const sessionID = currentSessionID()
-    const scope = sessionID ?? draftSessionID()
-    if (!scope) {
-      console.warn("[ChipMate New] Cannot abort: no current or pending session")
-      return
-    }
-    const messageID = [...pendingSubmissions].reverse().find(([, sid]) => sid === scope)?.[0]
-    if (!aborts.request(scope, status(), messageID) || !sessionID) return
+    const scope = sessionID ?? draft ?? draftSessionID()
+    if (!scope) return
+    const messageID = [...pendingSubmissions].find(([id, sid]) => sid === scope && ordinarySubmissions.has(id))?.[0]
+    const state = queue(sessionID)
+    const current = status()
+    const pending = !state?.queued.length && (current === "idle" || current === "retry") ? messageID ?? staged : undefined
+    const target = state?.active ?? pending
+    if (!sessionID && !target) return
+    vscode.postMessage({
+      type: "stopSubmission",
+      messageID: target, operationId: crypto.randomUUID(), sessionID, draftID: sessionID ? undefined : scope,
+    })
+  }
+
+  function abortAll(sessionID: string) {
+    if (!aborts.request(sessionID, status())) return
     const family = sessionFamily(sessionID)
     for (const prompt of [...permissions(), ...questions()]) {
-      if (family.has(prompt.sessionID)) stoppedPrompts.add(prompt.id)
+      if (family.has(prompt.sessionID)) prompts.remember(prompt.id)
     }
-    while (stoppedPrompts.size > 4096) stoppedPrompts.delete(stoppedPrompts.values().next().value!)
     setPermissions((pending) => pending.filter((permission) => !family.has(permission.sessionID)))
     setQuestions((pending) => pending.filter((question) => !family.has(question.sessionID)))
     vscode.postMessage({
       type: "abort",
-      sessionID, operationId: crypto.randomUUID(), messageID: queue(sessionID)?.active ?? messageID,
+      sessionID, operationId: crypto.randomUUID(), messageID: queue(sessionID)?.active,
     })
   }
 
@@ -2621,6 +2661,7 @@ export const SessionProvider: ParentComponent = (props) => {
   }
 
   function clearCurrentSession() {
+    reads.clearFocus()
     agentDrafts.prune(draftSessionID())
     setUserClearedSession(true)
     setCurrentSessionID(undefined)
@@ -2629,14 +2670,6 @@ export const SessionProvider: ParentComponent = (props) => {
     setLoading(false)
     setPendingAgentSelection(defaultAgent())
     vscode.postMessage({ type: "clearSession" })
-  }
-
-  function loadSessions() {
-    if (!server.isConnected()) {
-      console.warn("[ChipMate New] Cannot load sessions: not connected")
-      return
-    }
-    vscode.postMessage({ type: "loadSessions" })
   }
 
   function loadOlderMessages() {
@@ -2654,10 +2687,6 @@ export const SessionProvider: ParentComponent = (props) => {
     })
   }
 
-  // Session whose message fetch was deferred because the backend was offline at
-  // selection time. Replayed by the reconnect effect below.
-  let deferredFetch: string | undefined
-
   function selectSession(id: string) {
     // Cloud preview sessions use a separate keyed path (selectCloudSession).
     if (id.startsWith("cloud:")) {
@@ -2665,6 +2694,7 @@ export const SessionProvider: ParentComponent = (props) => {
       return
     }
     closedSessions.delete(id)
+    if (reads.pending(id)) return
     const ready = loaded().has(id)
     // Reflect the selection locally and synchronously so the chat always tracks
     // the sidebar/tab selection. These are local signals and need no backend, so
@@ -2678,40 +2708,8 @@ export const SessionProvider: ParentComponent = (props) => {
     setUserClearedSession(false)
     setLoading(!ready)
     if (!ready) patchPage(id, { loadingInitial: true, loadingOlder: false, before: undefined, hasMore: false })
-    // Only the message fetch needs the backend. Defer it while offline and let
-    // the reconnect effect replay it. We defer even for cached sessions: the
-    // load message is what re-focuses the backend (focusSession, contextSessionID,
-    // SSE tracking, active worktree) and runs the reconcile self-heal, so skipping
-    // it would leave the extension focused on the previously selected session.
-    if (!server.isConnected()) {
-      deferredFetch = id
-      return
-    }
-    deferredFetch = undefined
-    loadFocusedMessages(id, ready)
+    reads.focus(id, ready)
   }
-
-  function loadFocusedMessages(id: string, ready: boolean) {
-    vscode.postMessage(
-      ready
-        ? { type: "loadMessages", sessionID: id, mode: "focus" }
-        : { type: "loadMessages", sessionID: id, mode: "replace", limit: MESSAGE_PAGE_LIMIT },
-    )
-  }
-
-  // Replay a fetch deferred while offline once the backend reconnects. Scoped to
-  // the still-current session so the normal connected path never double-fetches.
-  // Uses the same focus/replace choice as a live selection so a reconnect after
-  // a cached-session switch still re-focuses the backend and reconciles.
-  createEffect(
-    on(server.isConnected, (connected) => {
-      if (!connected) return
-      const id = deferredFetch
-      deferredFetch = undefined
-      if (!id || id !== currentSessionID()) return
-      loadFocusedMessages(id, loaded().has(id))
-    }),
-  )
 
   function selectCloudSession(cloudSessionId: string) {
     if (!server.isConnected()) {
@@ -2970,6 +2968,7 @@ export const SessionProvider: ParentComponent = (props) => {
     currentSession,
     setCurrentSessionID,
     sessions,
+    sessionInventory,
     status,
     statusInfo,
     compactionDisplay,
@@ -3068,7 +3067,8 @@ export const SessionProvider: ParentComponent = (props) => {
     dismissSuggestion,
     createSession,
     clearCurrentSession,
-    loadSessions,
+    loadSessions: reads.loadSessions,
+    ...reads.ui,
     loadOlderMessages,
     selectSession,
     historyWindowed: () => pageState().windowed ?? false,

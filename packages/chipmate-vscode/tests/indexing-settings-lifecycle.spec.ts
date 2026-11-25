@@ -13,8 +13,8 @@ type Message = {
   projects?: unknown[]
 }
 
-async function open(page: Page) {
-  await page.addInitScript(() => {
+async function open(page: Page, firstConfig: "configLoaded" | "configUpdated" = "configLoaded") {
+  await page.addInitScript((firstConfig) => {
     const messages: Message[] = []
     Object.defineProperty(window, "__chipmateIndexingMessages", { configurable: true, value: messages })
     const send = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data }))
@@ -42,7 +42,7 @@ async function open(page: Page) {
             }
             if (message.type === "requestConfig") {
               send({
-                type: "configLoaded",
+                type: firstConfig,
                 config: {
                   plugin: ["@chipmate/chipmate-indexing"],
                   indexing: {
@@ -111,7 +111,7 @@ async function open(page: Page) {
         setState: () => {},
       }),
     })
-  })
+  }, firstConfig)
   await page.goto(STORY, { waitUntil: "load" })
   await page.waitForSelector("[data-ui='settings-shell']", { state: "visible" })
   await navigate(page, "Indexing")
@@ -131,6 +131,17 @@ async function navigate(page: Page, name: string) {
 async function messages(page: Page) {
   return page.evaluate(() => (window as unknown as { __chipmateIndexingMessages: Message[] }).__chipmateIndexingMessages)
 }
+
+test("首次收到完整配置更新后，宿主就绪不会重复读取配置", async ({ page }) => {
+  await open(page, "configUpdated")
+  const reads = async () => (await messages(page)).filter((item) => item.type === "requestConfig").length
+  const before = await reads()
+  expect(before).toBeGreaterThan(0)
+  await page.evaluate(() => {
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "extensionDataReady" } }))
+  })
+  expect(await reads()).toBe(before)
+})
 
 async function clear(page: Page) {
   await page.evaluate(() => {

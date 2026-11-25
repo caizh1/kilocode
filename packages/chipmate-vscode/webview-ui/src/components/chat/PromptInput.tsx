@@ -1,6 +1,8 @@
 import { createSideChatPrompt } from "./side-chat-prompt"
-import { measureWebviewStall } from "../../context/conversation-trace"
-import { sameSubmissionDraft } from "../../../../src/shared/session-surface"
+import { inputEventStart, measureWebviewStall } from "../../context/conversation-trace"
+import { waitForPreparedConnection } from "../../utils/prepared-connection"
+import { Identifier } from "../../utils/id"
+import { hasDraftContent, sameSubmissionDraft } from "../../../../src/shared/session-surface"
 import { useCommandIntroduction } from "../../hooks/useCommandIntroduction"
 /**
  * PromptInput component
@@ -8,12 +10,14 @@ import { useCommandIntroduction } from "../../hooks/useCommandIntroduction"
  */
 
 import {
+  batch,
   createSignal,
   createEffect,
   on,
   For,
   Index,
   onCleanup,
+  onMount,
   Show,
   untrack,
   type Accessor,
@@ -30,6 +34,7 @@ import { useI18n } from "@chipmate/chipmate-ui/context/i18n"
 import { useSession } from "../../context/session"
 import { useLocalTabs } from "../../context/local-tabs"
 import { useServer } from "../../context/server"
+import { useEnterprise } from "../../context/enterprise"
 import { indexingPipelineDescription, indexingPipelineTone, useIndexing } from "../../context/indexing"
 import { indexingButtonVisible } from "../../context/indexing-utils"
 import { useLanguage } from "../../context/language"
@@ -93,21 +98,7 @@ import {
   scopeDraftKey,
   sessionDraftKey,
 } from "../../utils/prompt-drafts"
-import {
-  beginPendingSend,
-  clearPendingDraftDiscarded,
-  clearSessionDraftDiscarded,
-  drafts,
-  finishPendingSend,
-  imageDrafts,
-  isPendingDraftDiscarded,
-  isSessionDraftDiscarded,
-  reviewDrafts,
-  pastChatDrafts,
-  savePromptDraft,
-  scrollDrafts,
-  selectionDrafts,
-} from "../../utils/draft-store"
+import { useDraftStore } from "../../context/enterprise"
 import { ReviewComments } from "./ReviewComments"
 import { EmbeddedReviewBoundary } from "./EmbeddedReviewBoundary"
 import { isEmbeddedReviewPrompt } from "./embedded-review-boundary"
@@ -248,18 +239,6 @@ function mergeReviewComments(current: ReviewComment[], incoming: ReviewComment[]
   return [...map.values()]
 }
 
-function finishPending(id: string | undefined): boolean {
-  if (!id) return false
-  finishPendingSend(id)
-  if (!isPendingDraftDiscarded(id)) return false
-  clearPendingDraftDiscarded(id)
-  return true
-}
-
-function beginPending(id: string | undefined) {
-  if (id) beginPendingSend(id)
-}
-
 interface PromptInputProps {
   predictionEnabled?: boolean
   blocked?: () => boolean
@@ -282,6 +261,43 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const session = useSession()
   const tabs = useLocalTabs()
   const server = useServer()
+  const enterprise = useEnterprise()
+  const focusTrace = (stage: "mounted" | "unmounted" | "pointer" | "focus" | "blur", target?: EventTarget | null) => {
+    const requestId = enterprise().requestId
+    if (!requestId) return
+    vscode.trace({
+      stage: `ldap-input-${stage}`, requestId,
+      result: target instanceof HTMLElement ? target.tagName : document.activeElement?.tagName,
+    })
+  }
+  onMount(() => focusTrace("mounted"))
+  onCleanup(() => focusTrace("unmounted"))
+  const {
+    beginPendingSend,
+    clearPendingDraftDiscarded,
+    clearSessionDraftDiscarded,
+    drafts,
+    finishPendingSend,
+    imageDrafts,
+    isPendingDraftDiscarded,
+    isSessionDraftDiscarded,
+    reviewDrafts,
+    pastChatDrafts,
+    savePromptDraft,
+    scrollDrafts,
+    selectionDrafts,
+  } = useDraftStore()
+  function finishPending(id: string | undefined): boolean {
+    if (!id) return false
+    finishPendingSend(id)
+    if (!isPendingDraftDiscarded(id)) return false
+    clearPendingDraftDiscarded(id)
+    return true
+  }
+
+  function beginPending(id: string | undefined) {
+    if (id) beginPendingSend(id)
+  }
   const indexing = useIndexing()
   const { config, globalConfig, settings, features } = useConfig()
   const provider = useProvider()
@@ -418,6 +434,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     pendingDraftKey(props.pendingSessionID ?? session.draftSessionID()) ??
     "new"
   const draftKey = () => scopeDraftKey(boxKey(), rawKey())
+  const [workspaceFolders, setWorkspaceFolders] = createSignal<Partial<Record<string, string[]>>>({})
+  const draftFolders = () => workspaceFolders()[draftKey()]
   const saveDraft = (
     key: string,
     next: string,
@@ -590,6 +608,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   let hydratedSharedKey: string | undefined
   const sharedContent = new Map<string, string>()
   let pendingSharedClear: { messageID: string; key: string; draftID?: string; revision: number } | undefined
+  const [unmanagedPending, setUnmanagedPending] = createSignal(new Map<string, string>())
   const surfaceKey = () => {
     const key = surface.activeKey()
     return key ? `${key.kind}:${key.id}` : undefined
@@ -613,6 +632,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       reviewComments: reviewComments(),
       images: imageAttach.images(),
       references: sharedReferences(),
+      workspaceFolders: draftFolders(),
       pastChats: pastChats(),
       selections: selections(),
       inputScrollTop: textareaRef?.scrollTop ?? scrollDrafts.get(draftKey()) ?? 0,
@@ -632,6 +652,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     content: ReturnType<typeof sharedDraftContent>,
     operationId: string,
     stillCurrent: () => boolean,
+    confirmPrepared: (submissionId?: string) => Promise<boolean>,
+    submissionId?: string,
   ) => {
     if (!ownerKey) {
       vscode.trace({ stage: "draft-skipped", operationId, sessionID: sid() })
@@ -642,12 +664,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       return { ok: false as const }
     }
     try {
-      const committed = await surface.commitDraft(content, operationId, sharedDraftContent())
+      const committed = await surface.commitDraft(content, operationId, sharedDraftContent(), submissionId)
       if (surfaceKey() !== ownerKey || `${committed.key.kind}:${committed.key.id}` !== ownerKey) {
         throw new Error("会话已切换，请重试")
       }
+      if (!stillCurrent() && !await confirmPrepared(submissionId)) return { ok: false as const }
       return { ok: true as const, revision: committed.revision }
     } catch (error) {
+      if (submissionId && surfaceKey() === ownerKey) surface.resolveSubmission(submissionId, "abandon")
       if (stillCurrent()) showToast({
         variant: "error",
         title: language.t("common.requestFailed"),
@@ -710,6 +734,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         const serialized = JSON.stringify(content)
         if (!restoring && serialized === sharedContent.get(key)) return
         sharedContent.set(key, serialized)
+        setWorkspaceFolders((previous) => ({ ...previous, [draftKey()]: content.workspaceFolders }))
         const scope = sid()
         if (scope && content.selection && shared.key.kind === "draft") {
           session.setSessionAgent(scope, content.selection.agent ?? session.selectedAgent(scope))
@@ -1003,7 +1028,8 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   onCleanup(() => window.removeEventListener("exportSessionTranscript", onExport))
 
   const isBusy = () =>
-    isPromptBusy(session.status(), !!props.suggesting?.(), !!props.questioning?.(), session.submitting())
+    isPromptBusy(session.status(), !!props.suggesting?.(), !!props.questioning?.(), !!surface.pendingSubmission() || session.submitting(props.pendingSessionID))
+  const stopPrompt = () => session.abort(props.pendingSessionID, surface.pendingSubmission())
   const showIndexing = () =>
     indexingButtonVisible(
       features().indexing,
@@ -1011,7 +1037,15 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       config(),
       globalConfig(),
     )
-  const isDisabled = () => !server.isConnected()
+  const sendDisabledReason = () => {
+    if (!enterprise().authenticated || enterprise().phase === "recovering") return "登录状态正在恢复"
+    if (surface.recoveringSubmission()) return "原提交正在恢复"
+    if (!server.isConnected()) return "后端连接尚未恢复"
+  }
+  const isDisabled = () => !!sendDisabledReason()
+  const editBlocked = () => surface.recoveringSubmission() ||
+    (!enterprise().authenticated && !enterprise().accountScope) ||
+    (enterprise().phase === "recovering" && !surface.canMutate())
   const hasModel = () => !!session.selected(sid())
   const canUseSpeech = () => canUseSpeechToText(config(), provider.authStates())
   const speechModel = () => selectedSpeechToTextModel(config())
@@ -1271,6 +1305,26 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   window.addEventListener("chipmate:prepare-plantuml-repair", preparePlantUml)
   onCleanup(() => window.removeEventListener("chipmate:prepare-plantuml-repair", preparePlantUml))
 
+  const handleSubmissionResult = (message: ExtensionMessage) => {
+    if (message.type === "sessionSurface.submissionResolved" &&
+      (message.result === "legacy-stop" || message.result === "stop-unavailable")) return
+    if (message.type === "sendMessagePending" && message.sessionID && !surface.id()) {
+      setUnmanagedPending((previous) => new Map(previous).set(message.sessionID!, message.messageID))
+    }
+    if (message.type === "sendMessageFailed" || message.type === "sendMessageAccepted" || message.type === "sessionSurface.submissionResolved") {
+      if (pendingSharedClear?.messageID === message.messageID) pendingSharedClear = undefined
+      const id = message.type === "sessionSurface.submissionResolved" ? message.key.id : message.sessionID
+      if (id && unmanagedPending().get(id) === message.messageID) {
+        setUnmanagedPending((previous) => {
+          const next = new Map(previous)
+          next.delete(id)
+          return next
+        })
+      }
+    }
+    if (message.type === "sendMessageFailed") restoreFailed(message)
+  }
+
   const handleSideChat = createSideChatPrompt(sid, text, () => {
     setText("")
     drafts.delete(draftKey())
@@ -1280,6 +1334,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const unsubscribe = vscode.onMessage((message) => {
     if (handleSandboxMessage(message)) return
+    handleSubmissionResult(message)
 
     if (message.type === "setChatBoxMessage") {
       const value = message.text
@@ -1299,6 +1354,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
 
     if (message.type === "appendChatBoxMessage") {
+      const folder = message.workspaceFolder
+      if (folder && surface.activeKey()?.kind === "draft" && surface.canMutate()) {
+        const key = draftKey()
+        setWorkspaceFolders((previous) => ({ ...previous, [key]: [...new Set([...(previous[key] ?? []), folder])] }))
+      }
       appendPrompt(message.text)
     }
 
@@ -1323,14 +1383,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       session.sendMessage(message.text, sel.providerID, sel.modelID, undefined, undefined, ctx())
     }
 
-    if (message.type === "sendMessageFailed") {
-      if (pendingSharedClear?.messageID === message.messageID) pendingSharedClear = undefined
-      restoreFailed(message as SendMessageFailedMessage)
-    }
-
-    if (message.type === "sendMessageAccepted" && pendingSharedClear?.messageID === message.messageID) {
-      pendingSharedClear = undefined
-    }
 
     if (message.type === "sessionCreated") {
       if (pendingSharedClear?.draftID && pendingSharedClear.draftID === message.draftID) {
@@ -1469,6 +1521,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     return Math.max(0, Math.min(PROMPT_TEXT_LIMIT - reserved, PROMPT_DRAFT_LIMIT - used - reserved))
   }
   const handlePaste = (e: ClipboardEvent) => {
+    if (editBlocked()) { e.preventDefault(); return }
     const inserted = e.clipboardData?.getData("text/plain")
     if (
       inserted &&
@@ -1681,13 +1734,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     if (e.key === "Escape" && isBusy()) {
       e.preventDefault()
       e.stopPropagation()
-      session.abort()
+      stopPrompt()
       return
     }
     if (!isEnterKeyCommitNotIme(e)) return
     if (e.shiftKey) return handleListNewline(e)
     e.preventDefault()
-    void handleSend("enter")
+    void handleSend("enter", { queue: sendInputQueue(e) })
   }
 
   const canEnhance = () => !isBusy() && !isDisabled() && !enhancing()
@@ -1736,7 +1789,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     speech.start({ model: speechModel(), insert: insertSpeechText })
   }
 
-  const transcribeAndSend = () => {
+  const sendInputQueue = (event: Event) => {
+    const handled = performance.now()
+    const started = inputEventStart(event, handled)
+    return started === undefined ? undefined : handled - started
+  }
+
+  const transcribeAndSend = (queue?: number) => {
+    const started = performance.now()
     const key = draftKey()
     const id = sid()
     const context = ctx()
@@ -1744,7 +1804,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     const comments = reviewComments()
     const images = imageAttach.images()
     speech.stop({
-      done: () => void handleSend("voice"),
+      done: () => void handleSend("voice", { queue, transcription: performance.now() - started }),
       ready: () =>
         draftKey() === key &&
         sid() === id &&
@@ -1755,12 +1815,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     })
   }
 
-  const handleSendClick = () => {
+  const handleSendClick = (event: MouseEvent) => {
+    const queue = sendInputQueue(event)
     if (speech.state() !== "recording" || !canSend()) {
-      void handleSend("button")
+      void handleSend("button", { queue })
       return
     }
-    transcribeAndSend()
+    transcribeAndSend(queue)
   }
 
   const runMemory = (memory: NonNullable<ReturnType<typeof parseMemoryCommand>>) => {
@@ -1823,6 +1884,13 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const resetPrompt = () => {
     setText("")
+    const key = draftKey()
+    setWorkspaceFolders((previous) => {
+      if (!(key in previous)) return previous
+      const next = { ...previous }
+      delete next[key]
+      return next
+    })
     clearReviewComments()
     replaceSelections([])
     imageAttach.clear()
@@ -1845,9 +1913,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     )
   }
 
-  let closed = false
-  onCleanup(() => { closed = true })
-  const handleSend = async (trigger: "button" | "enter" | "voice" | "programmatic" = "programmatic") => {
+  const [closed, setClosed] = createSignal(false)
+  onCleanup(() => setClosed(true))
+  const [acceptedMissing, setAcceptedMissing] = createSignal<ReturnType<typeof surface.draft>>()
+  const missingAttachments = () => {
+    const draft = surface.draft()
+    return draft?.missingAttachments && acceptedMissing() !== draft ? draft : undefined
+  }
+
+  const handleSend = async (
+    trigger: "button" | "enter" | "voice" | "programmatic" = "programmatic",
+    input?: { queue?: number; transcription?: number },
+  ) => {
     const key = draftKey()
     const existing = submissions().get(key)
     if (existing) {
@@ -1855,26 +1932,54 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       return
     }
     if (imageAttach.reading()) return
+    if (missingAttachments()) {
+      showToast({ title: language.t("prompt.attachments.needsConfirmation") })
+      return
+    }
     const attempt = { duplicates: 0 }
     const operationId = crypto.randomUUID()
     const sessionID = sid()
     const owner = surface.state()?.token
-    const stillCurrent = () => {
+    const account = enterprise().accountScope
+    const interruption = () => {
+      if (closed()) return "输入页面已关闭"
+      if (enterprise().accountScope !== account) return "登录状态正在恢复"
+      if (draftKey() !== key || sid() !== sessionID) return "当前输入已切换会话"
       const token = surface.state()?.token
-      return !closed && draftKey() === key && sid() === sessionID &&
-        token?.generation === owner?.generation && token?.epoch === owner?.epoch &&
-        (surface.id() === undefined || surface.canMutate()) && !isDisabled()
+      if (token?.generation !== owner?.generation || token?.epoch !== owner?.epoch) return "会话写权已换代"
+      if (surface.id() !== undefined && !surface.canMutate()) return "当前页面未持有会话写权"
+      return sendDisabledReason()
+    }
+    let interrupted: ReturnType<typeof interruption>
+    const stillCurrent = () => {
+      interrupted = interruption()
+      return !interrupted
+    }
+    const confirmPrepared = async (submissionId?: string) => {
+      if (!submissionId || interruption() !== "后端连接尚未恢复") return false
+      const ready = await waitForPreparedConnection(interruption)
+      if (ready && stillCurrent()) return true
+      interrupted = interruption()
+      if (interrupted === "后端连接尚未恢复") {
+        surface.resolveSubmission(submissionId, "abandon")
+        showToast({ title: language.t("common.requestFailed"), description: "后端仍未连接，草稿已保留，请在恢复连接后发送。" })
+      }
+      return false
     }
     setSubmissions((previous) => new Map(previous).set(key, attempt))
     vscode.trace({ stage: "send-click", operationId, sessionID, trigger })
     const started = performance.now()
+    if (input?.queue !== undefined)
+      vscode.trace({ stage: "send-input-queue", operationId, sessionID, trigger, elapsed: input.queue })
+    if (input?.transcription !== undefined)
+      vscode.trace({ stage: "send-transcription", operationId, sessionID, elapsed: input.transcription })
     const stop = measureWebviewStall((elapsed) => vscode.trace({ stage: "webview-stall", operationId, elapsed }))
-    let posted = false
+    let outcome: Awaited<ReturnType<typeof submit>>
     try {
-      posted = await submit(operationId, stillCurrent, key) === true
+      outcome = await submit(operationId, stillCurrent, confirmPrepared, key, started)
     } finally {
       stop()
-      if (!posted) vscode.trace({ stage: "send-abandoned", operationId, sessionID, elapsed: performance.now() - started })
+      if (outcome !== true) vscode.trace({ stage: "send-abandoned", operationId, sessionID, result: typeof outcome === "string" ? outcome : interrupted, elapsed: performance.now() - started })
       if (attempt.duplicates) vscode.trace({ stage: "send-duplicates", operationId, sessionID, count: attempt.duplicates })
       setSubmissions((previous) => {
         const next = new Map(previous)
@@ -1884,7 +1989,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     }
   }
 
-  const submit = async (operationId: string, stillCurrent: () => boolean, key: string) => {
+  const submit = async (
+    operationId: string, stillCurrent: () => boolean,
+    confirmPrepared: (submissionId?: string) => Promise<boolean>,
+    key: string, started: number,
+  ) => {
     if (!stillCurrent()) return
     const draft = text().trim()
 
@@ -1943,47 +2052,72 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     const ownerKey = surfaceKey()
     const committedContent = sharedDraftContent()
 
-    const terminalFile = await terminal.resolveAttachment(draft, id).catch((err: Error) => {
-      showToast({ variant: "error", title: "Terminal context unavailable", description: err.message })
-      return undefined
-    })
-    if (hasTerminalMention(draft) && !terminalFile) {
-      finishPending(pendingId)
-      return
-    }
+    const readContextFiles = async () => {
+      if (hasTerminalMention(draft)) vscode.trace({ stage: "terminal-context-start", operationId, sessionID: id })
+      const terminalStarted = performance.now()
+      const terminalFile = await terminal.resolveAttachment(draft, id).catch((err: Error) => {
+        if (stillCurrent()) showToast({ variant: "error", title: "Terminal context unavailable", description: err.message })
+        return undefined
+      })
+      if (hasTerminalMention(draft) && (!stillCurrent() || !terminalFile)) vscode.trace({
+        stage: "terminal-context-ended", operationId, sessionID: id, elapsed: performance.now() - terminalStarted,
+        result: stillCurrent() ? "终端上下文读取失败" : "输入框已切换或关闭",
+      })
+      if (!stillCurrent()) return
+      if (terminalFile) vscode.trace({
+        stage: "terminal-context-read", operationId, sessionID: id, elapsed: performance.now() - terminalStarted,
+      })
+      if (hasTerminalMention(draft) && !terminalFile) {
+        return "终端上下文读取失败" as const
+      }
 
-    const gitFile = await git.resolveAttachment(draft, id, context).catch((err: Error) => {
-      showToast({ variant: "error", title: "Git changes unavailable", description: err.message })
-      return undefined
-    })
-    if (hasGit() && hasGitChangesMention(draft) && !gitFile) {
-      finishPending(pendingId)
-      return
+      if (hasGit() && hasGitChangesMention(draft)) vscode.trace({ stage: "git-context-start", operationId, sessionID: id })
+      const gitStarted = performance.now()
+      const gitFile = await git.resolveAttachment(draft, id, context).catch((err: Error) => {
+        if (stillCurrent()) showToast({ variant: "error", title: "Git changes unavailable", description: err.message })
+        return undefined
+      })
+      if (hasGit() && hasGitChangesMention(draft) && (!stillCurrent() || !gitFile)) vscode.trace({
+        stage: "git-context-ended", operationId, sessionID: id, elapsed: performance.now() - gitStarted,
+        result: stillCurrent() ? "Git 上下文读取失败" : "输入框已切换或关闭",
+      })
+      if (!stillCurrent()) return
+      if (gitFile) vscode.trace({
+        stage: "git-context-read", operationId, sessionID: id, elapsed: performance.now() - gitStarted,
+      })
+      if (hasGit() && hasGitChangesMention(draft) && !gitFile) {
+        return "Git 上下文读取失败" as const
+      }
+      return { terminalFile, gitFile }
     }
-    if (!stillCurrent()) {
+    const files = await readContextFiles()
+    if (!files || typeof files === "string") {
       finishPending(pendingId)
-      return
+      return files
     }
     if (finishPending(pendingId)) return
 
     const allFiles = [
       ...mentionFiles,
       ...imgFiles,
-      ...(terminalFile ? [terminalFile] : []),
-      ...(gitFile ? [gitFile] : []),
+      ...(files.terminalFile ? [files.terminalFile] : []),
+      ...(files.gitFile ? [files.gitFile] : []),
     ]
     const attachments = allFiles.length > 0 ? allFiles : undefined
 
-    const committed = await commitSharedDraft(ownerKey, committedContent, operationId, stillCurrent)
+    const command = matched && !data && selectedQuotes.length === 0
+    const submissionId = !command && !origin?.startsWith("cloud:") ? Identifier.ascending("message") : undefined
+    const committed = await commitSharedDraft(ownerKey, committedContent, operationId, stillCurrent, confirmPrepared, submissionId)
     if (!committed.ok || !stillCurrent()) {
       finishPending(pendingId)
       return
     }
+    vscode.trace({ stage: "send-prepared", operationId, sessionID: id, elapsed: performance.now() - started })
     const revision = committed.revision
 
     // Server-side slash command (cmdMatch/matched already computed above)
     let submitted: string | undefined
-    if (matched && !data && selectedQuotes.length === 0) {
+    if (command) {
       const args = draft.slice(cmdMatch![0].length).trim()
       submitted = session.sendCommand(
         matched.name,
@@ -2010,10 +2144,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         revision,
         selectedQuotes,
         operationId,
+        submissionId,
       )
     }
 
     if (!submitted) {
+      if (submissionId) surface.resolveSubmission(submissionId, "abandon")
       finishPending(pendingId)
       showToast({ variant: "error", title: language.t("common.requestFailed"), description: "消息未提交，请重试" })
       return
@@ -2031,14 +2167,17 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     scrollDrafts.delete(key)
     if (draftKey() !== key) return true
 
-    history.reset()
-    setText("")
-    clearReviewComments()
-    replaceSelections([])
-    imageAttach.clear()
-    mention.closeMention()
-    mention.seedSessions([], "", true)
-    slash.close()
+    // 正文和附件同时清空，避免共享草稿把清理中的半份内容当成新输入保存。
+    batch(() => {
+      history.reset()
+      setText("")
+      clearReviewComments()
+      replaceSelections([])
+      imageAttach.clear()
+      mention.closeMention()
+      mention.seedSessions([], "", true)
+      slash.close()
+    })
 
     if (textareaRef) textareaRef.style.height = "auto"
     return true
@@ -2098,6 +2237,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       ref={observeComposer}
       class="prompt-input-container"
       data-ui="qa-composer"
+      inert={surface.recoveringSubmission()}
       data-compact-tools={compactTools() ? "true" : "false"}
       data-state={collapsed() ? "collapsed" : "expanded"}
       classList={{
@@ -2112,7 +2252,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         if (!collapsed()) imageAttach.handleDragLeave(event)
       }}
       onDrop={(event) => {
-        if (!collapsed()) return imageAttach.handleDrop(event)
+        if (!collapsed() && !editBlocked()) return imageAttach.handleDrop(event)
         event.preventDefault()
       }}
     >
@@ -2131,7 +2271,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   <Button
                     variant="ghost"
                     size="small"
-                    onClick={() => session.abort()}
+                    onClick={stopPrompt}
                     aria-label={language.t("prompt.action.stop")}
                     class="prompt-stop-button"
                     data-ui="qa-action-submit"
@@ -2162,6 +2302,31 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
         }
       >
         <>
+          <Show when={!surface.id() && unmanagedPending().has(sid() ?? "")}>
+            <div class="prompt-submission-status" role="status">{language.t("prompt.submission.checking")}</div>
+          </Show>
+          <For each={surface.submissions()}>
+            {(entry) => (
+              <div class="prompt-submission-status" role="status">
+                <Show when={entry.state !== "recover"}>
+                  <span>{language.t(`prompt.submission.${entry.state}`)}</span>
+                </Show>
+                <Show when={entry.canRestore}>
+                  <Button variant="ghost" size="small"
+                    disabled={!surface.canMutate() || editBlocked() || submitting() || imageAttach.reading() || speech.active()}
+                    onClick={async () => {
+                      const key = surfaceKey()
+                      if (!(await surface.restoreSubmission(entry.messageID)) && key === surfaceKey())
+                        showToast({ variant: "error", title: language.t("prompt.submission.restoreFailed") })
+                    }}>
+                    {language.t(hasDraftContent(sharedDraftContent()) ? "prompt.submission.park" :
+                      entry.state === "parked" ? "prompt.submission.restoreParked" :
+                        entry.state === "checking" ? "prompt.submission.copyPending" : "prompt.submission.restore")}
+                  </Button>
+                </Show>
+              </div>
+            )}
+          </For>
           <TextSelectionAttachments
             selections={selections()}
             onNavigate={props.onNavigateSelection}
@@ -2367,9 +2532,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               <textarea
                 ref={textareaRef}
                 class="prompt-input"
-                classList={{ "prompt-input--disabled": isDisabled() }}
+                classList={{ "prompt-input--disabled": editBlocked() }}
                 placeholder={prediction.text() ? "" : placeholder()}
                 value={text()}
+                readOnly={editBlocked()}
                 onCompositionStart={() => prediction.setComposing(true)}
                 onCompositionEnd={() => prediction.setComposing(false)}
                 onInput={handleInput}
@@ -2381,14 +2547,21 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 onKeyUp={syncGhost}
                 onPaste={handlePaste}
                 onClick={syncGhost}
-                onFocus={syncGhost}
-                onBlur={syncGhost}
+                onPointerDown={(event) => focusTrace("pointer", event.target)}
+                onFocus={(event) => {
+                  syncGhost()
+                  focusTrace("focus", event.target)
+                }}
+                onBlur={(event) => {
+                  syncGhost()
+                  focusTrace("blur", event.relatedTarget)
+                }}
                 onSelect={() => {
                   syncGhost()
                   if (textareaRef) mention.snapSelection(textareaRef)
                 }}
                 onScroll={syncHighlightScroll}
-                aria-disabled={isDisabled()}
+                aria-disabled={editBlocked()}
                 aria-describedby={props.blockedReason?.() ? blockedHelpId() : undefined}
                 rows={1}
                 dir="auto"
@@ -2407,6 +2580,20 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 {reason}
               </span>
             )}
+          </Show>
+          <Show when={missingAttachments()} keyed>
+            {(draft) => (
+              <div role="status">
+                {language.t("prompt.attachments.missing")}
+                <Button size="small" variant="ghost" onClick={() => setAcceptedMissing(draft)}>{language.t("prompt.attachments.confirm")}</Button>
+              </div>
+            )}
+          </Show>
+          <Show when={surface.draft()?.legacyUnowned}>
+            <div role="status">{language.t("prompt.draft.legacyUnowned")}</div>
+          </Show>
+          <Show when={surface.saveFailed()}>
+            <div role="status">草稿未保存 <Button size="small" variant="ghost" disabled={!surface.canMutate()} onClick={surface.retrySave}>重试</Button></div>
           </Show>
           <div class="prompt-input-hint" data-ui="qa-composer-footer">
             <PromptReferenceActions references={references} disabled={isDisabled() || !!props.blocked?.()} />
@@ -2792,7 +2979,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     <Button
                       variant="ghost"
                       size="small"
-                      onClick={() => session.abort()}
+                      onClick={stopPrompt}
                       aria-label={language.t("prompt.action.stop")}
                       class="prompt-stop-button"
                       data-ui="qa-action-submit"

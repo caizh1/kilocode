@@ -40,7 +40,10 @@
   gap: 2px;
 }
 
-.marketplace-local-header__copy strong {
+.marketplace-local-header__copy h1 {
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
   color: var(--vscode-foreground, var(--text-base));
 }
 

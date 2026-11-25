@@ -1,7 +1,12 @@
+import { ColleagueChat } from "./components/chat/ColleagueChat"
+import { ColleagueShareDialog } from "./components/chat/ColleagueShareDialog"
+import { createColleagueClient } from "./components/chat/colleague-client"
+import { useEnterprise } from "./context/enterprise"
 import { EnterpriseLogin } from "./components/EnterpriseLogin"
-import { Component, createSignal, createMemo, Switch, Match, onMount, onCleanup, lazy } from "solid-js"
+import { Component, createEffect, createSignal, createMemo, ErrorBoundary, Show, Switch, Match, onMount, onCleanup, lazy } from "solid-js"
+import { Button } from "@chipmate/chipmate-ui/button"
 import { ThemeProvider } from "@chipmate/chipmate-ui/theme"
-import { DialogProvider } from "@chipmate/chipmate-ui/context/dialog"
+import { DialogProvider, useDialog } from "@chipmate/chipmate-ui/context/dialog"
 import { MarkedProvider } from "@chipmate/chipmate-ui/context/marked"
 import { CodeComponentProvider } from "@chipmate/chipmate-ui/context/code"
 import { DiffComponentProvider } from "@chipmate/chipmate-ui/context/diff"
@@ -28,6 +33,7 @@ import { LanguageBridge } from "./context/language-bridge"
 import { TurnChangesProvider } from "./context/turn-changes"
 import { ChatView } from "./components/chat"
 import { SidebarEmptyState } from "./components/chat/SidebarEmptyState"
+import HistoryView from "./components/history/HistoryView"
 import { registerExpandedTaskTool } from "./components/chat/TaskToolExpanded"
 import { registerVscodeToolOverrides } from "./components/chat/VscodeToolOverrides"
 import { registerUfsReviewTool } from "./components/chat/UfsReviewToolCard"
@@ -48,12 +54,11 @@ import type { Message as SDKMessage, Part as SDKPart } from "@chipmate/sdk/v2"
 import { gatewayTarget } from "./utils/internal-offline-ui"
 import "./styles/chat.css"
 
-// 聊天初始页不初始化设置页的索引 schema、模型编辑器和完整历史列表。
+// 设置和个人资料仍按需加载。历史入口随侧栏加载，避免首击依赖远端分块。
 const Settings = lazy(() => import("./components/settings/Settings"))
 const ProfileView = lazy(() => import("./components/profile/ProfileView"))
-const HistoryView = lazy(() => import("./components/history/HistoryView"))
 
-type ViewType = "newTask" | "history" | "profile" | "settings" | "subAgentViewer"
+type ViewType = "newTask" | "history" | "profile" | "settings" | "subAgentViewer" | "colleague"
 const VALID_VIEWS = new Set<string>(["newTask", "history", "profile", "settings", "subAgentViewer"])
 
 /**
@@ -276,13 +281,28 @@ export const PlantUmlBridge: Component = () => {
 
 // Inner app component that uses the contexts
 const AppContent: Component = () => {
-  const [currentView, setCurrentView] = createSignal<ViewType>("newTask")
-  const [settingsTab, setSettingsTab] = createSignal<string | undefined>()
+  const initial = (window as Window & { CHIPMATE_INITIAL_PANEL?: { view: "settings" | "profile"; tab?: string } })
+    .CHIPMATE_INITIAL_PANEL
+  const target = initial?.view === "profile" ? gatewayTarget() : initial
+  const [currentView, setCurrentView] = createSignal<ViewType>(target?.view ?? "newTask")
+  const [settingsTab, setSettingsTab] = createSignal<string | undefined>(target?.tab)
   const session = useSession()
   const tabs = useLocalTabs()
   const server = useServer()
   const vscode = useVSCode()
   const surface = useSessionSurface()
+
+  const enterprise = useEnterprise()
+  const dialog = useDialog()
+  const account = createMemo(() => enterprise().authenticated ? enterprise().accountScope : undefined)
+  const colleague = createColleagueClient(account)
+  const colleagueEvents = vscode.onMessage((message) => {
+    if (message.type === "colleagueOpen") {
+      setCurrentView("colleague")
+      session.loadSessions()
+    }
+  })
+  onCleanup(colleagueEvents)
 
   const handleViewAction = (action: string) => {
     switch (action) {
@@ -440,19 +460,39 @@ const AppContent: Component = () => {
           />
         }
       >
-        <Match when={currentView() === "newTask"}>
-          <ChatView
-            answerSelection
-            onSelectSession={handleSelectSession}
-            onForkMessage={handleForkMessage}
-            forkState={forkState()}
-            continueInWorktree
-            promptBoxId="sidebar:new-task"
-            emptyState={emptyState}
-          />
-        </Match>
-        <Match when={currentView() === "history"}>
-          <HistoryView onSelectSession={handleSelectSession} onBack={() => setCurrentView("newTask")} />
+        <Match when={currentView() === "newTask" || currentView() === "history" || currentView() === "colleague"}>
+          <div class="sidebar-chat-pane" hidden={currentView() !== "newTask"}>
+            <ChatView
+              active={currentView() === "newTask"}
+              answerSelection
+              onSelectSession={handleSelectSession}
+              onForkMessage={handleForkMessage}
+              forkState={forkState()}
+              continueInWorktree
+              promptBoxId="sidebar:new-task"
+              emptyState={emptyState}
+            />
+          </div>
+          <Show when={currentView() === "history"}>
+            <ErrorBoundary fallback={(_, reset) => (
+              <div role="alert">
+                <p>历史会话暂时无法显示</p>
+                <Button onClick={reset}>重试</Button>
+                <Button onClick={() => setCurrentView("newTask")}>返回聊天</Button>
+              </div>
+            )}>
+              <HistoryView onSelectSession={handleSelectSession} onBack={() => setCurrentView("newTask")}
+                onShare={colleague.ready() ? (id) => dialog.show(() => <ColleagueShareDialog client={colleague} sessionID={id} />) : undefined} />
+            </ErrorBoundary>
+          </Show>
+          <div class="sidebar-chat-pane" hidden={currentView() !== "colleague"}>
+            <Show when={colleague.account()} keyed>
+              <ColleagueChat client={colleague} sessions={session.sessions}
+                active={currentView() === "colleague"}
+                onExit={() => setCurrentView("newTask")}
+                onImport={(id) => { session.loadSessions(); handleSelectSession(id) }} />
+            </Show>
+          </div>
         </Match>
         <Match when={currentView() === "profile"}>
           <ProfileView
@@ -497,7 +537,8 @@ const App: Component = () => {
                             <SpeechToTextPrewarm />
                             <DisplayProvider>
                               <WorkStyleProvider>
-                                <IndexingProvider>
+                                <IndexingProvider onDemand={(window as Window & { CHIPMATE_INITIAL_PANEL?: { view: string } })
+                                  .CHIPMATE_INITIAL_PANEL?.view === "settings"}>
                                   <ChipMateEmbeddingModelsProvider>
                                     <ImageModelsProvider>
                                       <NotificationsProvider>

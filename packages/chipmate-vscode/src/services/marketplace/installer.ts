@@ -1,3 +1,4 @@
+import { installedSkillDigest } from "./skill-instances"
 import { diagnostic } from "../diagnostics/record"
 import * as fs from "fs/promises"
 import * as path from "path"
@@ -5,11 +6,15 @@ import * as os from "os"
 import { createHash, randomUUID } from "crypto"
 import { isSkillId, validateSkillIdentity } from "@opencode-ai/core/chipmate/skill-identity"
 import {
-  readPortableMetadata,
-  readSkillArchive,
-  validateSkillArchive,
-  type SkillInputFile,
-} from "@chipmate/skill-spec"
+  checkSkillWriteSnapshot,
+  recoverSkillWrites,
+  replaceSkillDirectory,
+  skillVersionConflict,
+  skillWriteSnapshot,
+  skillWriteVersion,
+  type SkillWriteVersion,
+} from "@opencode-ai/core/chipmate/skill-write"
+import { readPortableMetadata, readSkillArchive, validateSkillArchive, type SkillInputFile } from "@chipmate/skill-spec"
 import * as yaml from "yaml"
 import { exec } from "../../util/process"
 import type {
@@ -36,8 +41,16 @@ export interface MarketplaceInstallerOptions {
   platform?: NodeJS.Platform
   rename?: (source: string, target: string) => Promise<void>
   wait?: (milliseconds: number) => Promise<void>
+  removeArtifact?: SkillCopyCommitOptions["removeArtifact"]
   writeFile?: SkillCopyCommitOptions["writeFile"]
   onTransactionPhase?: SkillCopyCommitOptions["onPhase"]
+  recoverLegacy?: SkillCopyCommitOptions["recoverLegacy"]
+}
+
+type VerifiedSkillTarget = {
+  snapshot?: SkillWriteVersion
+  card?: { sha256: string; token?: string | null }
+  absent?: boolean
 }
 
 export class MarketplaceInstaller {
@@ -69,13 +82,21 @@ export class MarketplaceInstaller {
       ...(this.options.wait ? { wait: this.options.wait } : {}),
       ...(this.options.writeFile ? { writeFile: this.options.writeFile } : {}),
       ...(this.options.onTransactionPhase ? { onPhase: this.options.onTransactionPhase } : {}),
+      removeArtifact: this.options.removeArtifact,
+      recoverLegacy: this.options.recoverLegacy,
     }
   }
 
-  async recoverSkillTransactions(scope: "project" | "global", workspace?: string): Promise<void> {
-    if (!this.windows()) return
+  async recoverSkillTransactions(
+    scope: "project" | "global",
+    workspace?: string,
+    registry?: (id: string) => Promise<string | null>,
+  ): Promise<void> {
     if (scope === "project" && !workspace) return
-    await recoverWindowsSkillTransactions(this.paths.skillsDir(scope, workspace), this.copyOptions())
+    const base = this.paths.skillsDir(scope, workspace)
+    await recoverSkillWrites(base, path.dirname(this.paths.configPath("global")), registry)
+    if (this.windows())
+      await recoverWindowsSkillTransactions(base, path.dirname(this.paths.configPath("global")), this.copyOptions())
   }
 
   async install(
@@ -259,6 +280,9 @@ export class MarketplaceInstaller {
     let staging: string | undefined
 
     try {
+      const expected = await skillWriteSnapshot(base, item.id)
+      if (expected.digest !== null) throw new SkillAlreadyInstalledError()
+      const check = () => checkSkillWriteSnapshot(base, item.id, expected)
       const response = await fetch(item.content)
       if (!response.ok) {
         return { success: false, slug: item.id, error: `Download failed: ${response.status}` }
@@ -272,16 +296,19 @@ export class MarketplaceInstaller {
         return { success: false, slug: item.id, error: "Skill archive contains unsafe paths or an unexpected root" }
       }
       const prepared = prepareSkillArchive(buffer, item.id)
+      let receipt
       if (this.windows()) {
-        await commitWindowsSkillByCopy(
+        receipt = await commitWindowsSkillByCopy(
           {
             base,
+            recovery: path.dirname(this.paths.configPath("global")),
             id: item.id,
             scope,
             sourceSha256: prepared.sourceSha256,
             snapshotSha256: prepared.snapshotSha256,
             files: prepared.files,
             allowUpdate: false,
+            check,
           },
           this.copyOptions(),
         )
@@ -290,16 +317,28 @@ export class MarketplaceInstaller {
         staging = await fs.mkdtemp(path.join(base, `.staging-${item.id}-`))
         await writeSkillFiles(staging, prepared.files)
         await verifyInstalledSkillSnapshot(staging, item.id, prepared.snapshotSha256)
-        await this.rename(staging, dir)
+        receipt = await replaceSkillDirectory({
+          base,
+          id: item.id,
+          recovery: path.dirname(this.paths.configPath("global")),
+          stage: staging,
+          move: (from, to) => this.rename(from, to),
+          check,
+          verify: () => verifyInstalledSkillSnapshot(dir, item.id, prepared.snapshotSha256),
+        })
         staging = undefined
-        await verifyInstalledSkillSnapshot(dir, item.id, prepared.snapshotSha256)
       }
 
-      return { success: true, slug: item.id, filePath: path.join(dir, "SKILL.md"), line: 1 }
+      const location = path.join(dir, "SKILL.md")
+      return { success: true, slug: item.id, filePath: location, line: 1, skillWrite: { ...receipt, location } }
     } catch (err) {
       if (err instanceof SkillAlreadyInstalledError) return { success: false, slug: item.id, error: err.message }
       if (!this.windows() && (await exists(dir))) {
-        return { success: false, slug: item.id, error: "Skill already installed. Uninstall it before installing again." }
+        return {
+          success: false,
+          slug: item.id,
+          error: "Skill already installed. Uninstall it before installing again.",
+        }
       }
       const failure = knownInstallFailure(item.id, err)
       if (failure) return failure
@@ -325,10 +364,44 @@ export class MarketplaceInstaller {
     return exists(path.join(this.paths.skillsDir(scope, workspace), id))
   }
 
+  skillWriteSnapshot(id: string, scope: "project" | "global", workspace?: string) {
+    if (!isSkillId(id)) throw new Error("无效的 Skill ID")
+    return skillWriteSnapshot(this.paths.skillsDir(scope, workspace), id)
+  }
+
+  private async checkCard(
+    base: string,
+    id: string,
+    card: {
+      sha256: string
+      token?: string | null
+    },
+  ) {
+    const state = await skillWriteVersion(base, id)
+    const dir = path.join(base, id)
+    if (
+      state.pending ||
+      (card.token !== undefined && card.token !== (state.token ?? null)) ||
+      !(await exists(dir)) ||
+      (await installedSkillDigest(dir)) !== card.sha256
+    ) {
+      throw new Error(skillVersionConflict)
+    }
+  }
+
+  private async verifiedSkillCheck(base: string, id: string, target?: VerifiedSkillTarget) {
+    const card = target?.card
+    if (card) return () => this.checkCard(base, id, card)
+    const snapshot = target?.snapshot ?? (await skillWriteSnapshot(base, id))
+    if (target?.absent && snapshot.digest !== null) throw new SkillAlreadyInstalledError()
+    return () => checkSkillWriteSnapshot(base, id, snapshot)
+  }
+
   async installVerifiedSkill(
     item: { id: string; revision: number; sha256: string; url: string },
     scope: "project" | "global",
     workspace?: string,
+    target?: VerifiedSkillTarget,
   ): Promise<InstallResult> {
     if (scope === "project" && !workspace) {
       return { success: false, slug: item.id, error: "No workspace directory for project-scope install" }
@@ -347,11 +420,10 @@ export class MarketplaceInstaller {
     if (!contains(base, dir)) return { success: false, slug: item.id, error: "Invalid skill id" }
     await fs.mkdir(base, { recursive: true })
     let staging: string | undefined
-    const backup = path.join(base, `.backup-${item.id}-${randomUUID()}`)
     const tarball = path.join(os.tmpdir(), `chipmate-skill-${item.id}-${randomUUID()}.tar.gz`)
-    const state = { backedUp: false, installed: false }
 
     try {
+      const check = await this.verifiedSkillCheck(base, item.id, target)
       const buffer = await download(item.url, 50 * 1024 * 1024)
       const actual = createHash("sha256").update(buffer).digest("hex")
       if (actual !== item.sha256) return { success: false, slug: item.id, error: "Skill archive SHA-256 mismatch" }
@@ -362,44 +434,40 @@ export class MarketplaceInstaller {
         return { success: false, slug: item.id, error: "Skill archive contains unsafe paths or an unexpected root" }
       const prepared = prepareSkillArchive(buffer, item.id)
       if (this.windows()) {
-        await commitWindowsSkillByCopy(
+        const receipt = await commitWindowsSkillByCopy(
           {
             base,
+            recovery: path.dirname(this.paths.configPath("global")),
             id: item.id,
             scope,
             sourceSha256: item.sha256,
             snapshotSha256: prepared.snapshotSha256,
             files: prepared.files,
             allowUpdate: true,
+            check,
           },
           this.copyOptions(),
         )
-        return { success: true, slug: item.id, filePath: path.join(dir, "SKILL.md"), line: 1 }
+        const location = path.join(dir, "SKILL.md")
+        return { success: true, slug: item.id, filePath: location, line: 1, skillWrite: { ...receipt, location } }
       }
 
       staging = await fs.mkdtemp(path.join(base, `.staging-${item.id}-`))
       await writeSkillFiles(staging, prepared.files)
       await verifyInstalledSkillSnapshot(staging, item.id, prepared.snapshotSha256)
-      if (await exists(dir)) {
-        await this.rename(dir, backup)
-        state.backedUp = true
-      }
-      await this.rename(staging, dir)
+      const receipt = await replaceSkillDirectory({
+        base,
+        id: item.id,
+        recovery: path.dirname(this.paths.configPath("global")),
+        stage: staging,
+        check,
+        move: (from, to) => this.rename(from, to),
+        verify: () => verifyInstalledSkillSnapshot(dir, item.id, prepared.snapshotSha256),
+      })
       staging = undefined
-      state.installed = true
-      await verifyInstalledSkillSnapshot(dir, item.id, prepared.snapshotSha256)
-      if (state.backedUp) await this.removeDirectory(backup)
-      state.backedUp = false
-      return { success: true, slug: item.id, filePath: path.join(dir, "SKILL.md"), line: 1 }
+      const location = path.join(dir, "SKILL.md")
+      return { success: true, slug: item.id, filePath: location, line: 1, skillWrite: { ...receipt, location } }
     } catch (err) {
-      if (state.installed) {
-        await this.removeDirectory(dir)
-        state.installed = false
-      }
-      if (state.backedUp && !(await exists(dir))) {
-        await this.rename(backup, dir)
-        state.backedUp = false
-      }
       const failure = knownInstallFailure(item.id, err)
       if (failure) return failure
       diagnostic("已校验技能安装失败", { error: err }, "ERROR", "marketplace")
@@ -411,9 +479,6 @@ export class MarketplaceInstaller {
           ? this.removeDirectory(staging).catch((err) => console.warn(`Failed to clean ${staging}:`, err))
           : Promise.resolve(),
         fs.rm(tarball, { force: true }).catch((err) => console.warn(`Failed to clean ${tarball}:`, err)),
-        !state.backedUp
-          ? this.removeDirectory(backup).catch((err) => console.warn(`Failed to clean ${backup}:`, err))
-          : Promise.resolve(),
       ])
     }
   }
@@ -421,7 +486,7 @@ export class MarketplaceInstaller {
   // ── Remove ──────────────────────────────────────────────────────────
 
   async remove(
-    item: MarketplaceItemRef,
+    item: MarketplaceItemRef & Partial<Pick<SkillMarketplaceItem, "localSha256" | "localWriteToken">>,
     scope: "project" | "global",
     workspace?: string,
     location?: string,
@@ -454,7 +519,7 @@ export class MarketplaceInstaller {
   }
 
   async removeSkill(
-    item: Pick<SkillMarketplaceItem, "id">,
+    item: Pick<SkillMarketplaceItem, "id" | "localSha256" | "localWriteToken">,
     scope: "project" | "global",
     workspace?: string,
     location?: string,
@@ -474,32 +539,25 @@ export class MarketplaceInstaller {
     if (!location || !(await same(location, path.join(dir, "SKILL.md")))) {
       return { success: false, slug: item.id, error: "Skill discovery location does not match the selected scope" }
     }
-    const tomb = path.join(path.dirname(base), `.removing-skill-${item.id}-${randomUUID()}`)
     try {
       await validateRoot(base)
       await validateSkillDirectory(dir)
-      await validateSkillIdentityAt(dir, item.id)
-      await this.rename(dir, tomb)
-      try {
-        await this.removeDirectory(tomb, false)
-      } catch (err) {
-        try {
-          await this.rename(tomb, dir)
-        } catch (cause) {
-          console.warn(`Failed to remove skill ${item.id} and restore ${dir}:`, err, cause)
-          return {
-            success: false,
-            slug: item.id,
-            error: `Skill cleanup failed and rollback failed: ${String(err)}; ${String(cause)}`,
-          }
-        }
-        console.warn(`Failed to remove skill ${item.id}; restored original directory:`, err)
-        return { success: false, slug: item.id, error: `Skill cleanup failed: ${String(err)}` }
-      }
-      if ((await exists(dir)) || (await exists(tomb))) {
-        return { success: false, slug: item.id, error: "Skill directory still exists after removal" }
-      }
-      return { success: true, slug: item.id }
+      const expected = item.localSha256 ? undefined : await skillWriteSnapshot(base, item.id)
+      const receipt = await replaceSkillDirectory({
+        base,
+        id: item.id,
+        recovery: path.dirname(this.paths.configPath("global")),
+        move: (from, to) => this.rename(from, to),
+        check: async () => {
+          if (item.localSha256)
+            await this.checkCard(base, item.id, { sha256: item.localSha256, token: item.localWriteToken })
+          else await checkSkillWriteSnapshot(base, item.id, expected!)
+          await validateRoot(base)
+          await validateSkillDirectory(dir)
+          await validateSkillIdentityAt(dir, item.id)
+        },
+      })
+      return { success: true, slug: item.id, skillWrite: { ...receipt, location: path.join(dir, "SKILL.md") } }
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") {
         return { success: false, slug: item.id, error: "Skill is not installed in the selected scope" }
@@ -538,7 +596,10 @@ export class MarketplaceInstaller {
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
-function prepareSkillArchive(buffer: Buffer, expected: string): {
+function prepareSkillArchive(
+  buffer: Buffer,
+  expected: string,
+): {
   sourceSha256: string
   snapshotSha256: string
   files: SkillInputFile[]
@@ -588,7 +649,11 @@ function validateSkillIdentityFiles(files: SkillInputFile[], expected: string): 
     throw new SkillIdentityMismatchError(expected, id || metadata.name, identity.message)
   }
   if (identity.id !== expected) {
-    throw new SkillIdentityMismatchError(expected, identity.id, `Skill id "${identity.id}" does not match "${expected}"`)
+    throw new SkillIdentityMismatchError(
+      expected,
+      identity.id,
+      `Skill id "${identity.id}" does not match "${expected}"`,
+    )
   }
 }
 

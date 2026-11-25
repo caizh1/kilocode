@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test"
-import { mkdtemp, rm, readFile, readdir, symlink, utimes } from "node:fs/promises"
+import { mkdtemp, rm, readFile, readdir, symlink, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DiagnosticStore, snapshot, retention, RETENTION } from "@opencode-ai/core/chipmate/diagnostics/store"
@@ -87,6 +87,25 @@ test("取消不生成完整包，符号链接来源被拒绝；正常包可重�
     await expect(buildBundle({ ...input, root: join(root, "link") }, new AbortController().signal)).rejects.toThrow(
       "链接",
     )
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform !== "linux")("旧诊断写锁的编号已被工作线程复用时仍能写入", async () => {
+  const root = await mkdtemp(join(tmpdir(), "chipmate-diagnostics-thread-"))
+  try {
+    const tasks = await readdir("/proc/self/task")
+    const thread = tasks.find((id) => Number(id) !== process.pid)
+    expect(thread).toBeDefined()
+    const lock = join(root, ".write-lock")
+    await writeFile(lock, thread!)
+    const old = new Date(Date.now() - 60000)
+    await utimes(lock, old, old)
+    const store = new DiagnosticStore({ root, source: "extension", workspace: "/repo", salt: "qa" })
+    store.append("线程编号复用后的诊断")
+    expect((await store.flush()).dropped).toBe(0)
+    expect((await readdir(root)).some((file) => file.endsWith(".jsonl"))).toBe(true)
   } finally {
     await rm(root, { recursive: true, force: true })
   }

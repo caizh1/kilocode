@@ -82,6 +82,36 @@ test("用量浮层与精简确认", async ({ page }) => {
   await state(page, { readonly: true })
   await expect(page.getByRole("button", { name: "精简会话", exact: true })).toHaveCount(0)
 })
+
+test("窄栏离开会话时关闭用量浮层", async ({ page }) => {
+  await load(page, 256)
+  const more = page.locator('[data-slot="task-header-more"]')
+  const usage = page.locator('[data-slot="task-header-menu"]').getByRole("button", { name: "用量与时间线" })
+  const graph = page.locator('[data-component="task-header-graph"]')
+  await more.click()
+  await usage.click()
+  await expect(graph).toBeVisible()
+
+  await state(page, { active: false })
+  await expect(graph).toHaveCount(0)
+  await page.evaluate(() =>
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "timelineSettingLoaded", visible: true } })),
+  )
+  await expect(graph).toHaveCount(0)
+  await state(page, { active: true })
+  await expect(graph).toHaveCount(0)
+
+  const updates = await page.evaluate(() =>
+    (window as unknown as { headerRequests: { key?: string; value?: unknown }[] }).headerRequests
+      .filter((request) => request.key === "showTaskTimeline")
+      .map((request) => request.value),
+  )
+  expect(updates).toEqual([true])
+  await more.click()
+  await usage.click()
+  await expect(graph).toBeVisible()
+})
+
 test("导航、全文搜索与焦点恢复", async ({ page }) => {
   await load(page)
   await page.getByRole("button", { name: "对话导航", exact: true }).click()

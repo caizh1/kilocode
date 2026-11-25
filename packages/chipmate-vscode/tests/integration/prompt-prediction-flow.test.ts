@@ -418,6 +418,27 @@ test("QA 完成后显示预测，Tab 只填草稿，正式发送一次", async (
     } finally {
       await qa.close()
     }
+    const { data: snapshot } = await client.chipmate.colleagueSnapshot({ sessionID: seededID }, { throwOnError: true })
+    const { data: copy } = await client.chipmate.colleagueImport({
+      key: "8".repeat(64), snapshot,
+    }, { throwOnError: true })
+    const imported = await mountQa(browser, client, directory, copy.id, { providerID: "qa", modelID: "qa-model" },
+      () => undefined, { history: true })
+    try {
+      await imported.page.getByText("仅讨论，不发布。", { exact: true }).waitFor({ state: "visible" })
+      const ghost = imported.page.locator("[data-prediction-id]")
+      await ghost.waitFor({ state: "visible", timeout: 8000 })
+      expect(await ghost.textContent()).toBe("请验证这个修改在长对话中的表现。")
+      const draft = imported.page.locator("textarea.prompt-input")
+      expect(await draft.inputValue()).toBe("")
+      await draft.press("Tab")
+      expect(await draft.inputValue()).toBe("请验证这个修改在长对话中的表现。")
+      expect(imported.sends()).toBe(0)
+      expect(JSON.stringify(requests.at(-1)?.messages)).toContain("仅讨论，不发布")
+      expect(imported.errors).toEqual([])
+    } finally {
+      await imported.close()
+    }
     abort.abort()
     await events.catch(() => {})
   } finally {

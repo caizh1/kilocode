@@ -275,7 +275,9 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
 
   const auth = resolveAuth(props.existing, provider.authStates())
   const hiddenModels = partitionExistingModels(props.existing, internal).hidden
-  const [form, setForm] = createStore<FormState>(initForm(props.existing, auth, defaults, internal))
+  const initial = initForm(props.existing, auth, defaults, internal)
+  const original = structuredClone(initial)
+  const [form, setForm] = createStore<FormState>(initial)
 
   const [errors, setErrors] = createStore<FormErrors>({
     providerID: undefined,
@@ -667,9 +669,9 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
     setErrors("models", mi, "variants", (v) => (v ?? []).filter((_, i) => i !== vi))
   }
 
-  function validate() {
-    const output = validateCustomProvider({
-      form,
+  function validate(value = form, keyChanged = apiTouched()) {
+    return validateCustomProvider({
+      form: value,
       t: language.t,
       editing: editing(),
       disabledProviders: config().disabled_providers ?? [],
@@ -677,10 +679,8 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
       existingEnv: props.existing?.config?.env,
       existingBaseURL: (props.existing?.config?.options as { baseURL?: string } | undefined)?.baseURL,
       existingHasCredential: auth === "api" || !!props.existing?.config?.env?.length,
-      apiKeyChanged: apiTouched(),
+      apiKeyChanged: keyChanged,
     })
-    setErrors(reconcile(output.errors))
-    return output.result
   }
 
   function save(e: SubmitEvent) {
@@ -688,7 +688,9 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
     if (form.saving) return
     if (quick() && !quickModel()) return
 
-    const result = validate()
+    const checked = validate()
+    setErrors(reconcile(checked.errors))
+    const result = checked.result
     if (!result) return
     const active = quick() ? quickModel() : undefined
     const autocomplete = quick() ? quickAutocomplete() : undefined
@@ -696,6 +698,10 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
       ...result.config,
       models: restoreInternalHiddenModels(result.config.models, hiddenModels),
     }
+    const before = editing() ? validate(original, false).result?.config : undefined
+    const label = before && before.name === result.name ? "unchanged" :
+      before && !active && !apiTouched() &&
+      JSON.stringify({ ...before, name: result.name }) === JSON.stringify(result.config) ? "only" : undefined
 
     setForm("saving", true)
 
@@ -706,6 +712,8 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
         config: savedConfig,
         apiKey: apiTouched() ? result.key : undefined,
         apiKeyChanged: apiTouched(),
+        label,
+        ...(before ? { baseline: { ...before, models: restoreInternalHiddenModels(before.models, hiddenModels) } } : {}),
         ...(active ? { activateModelID: active.id } : {}),
       },
       {

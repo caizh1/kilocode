@@ -297,7 +297,12 @@ const AboutChipMateTab: Component<AboutChipMateTabProps> = (props) => {
           {language.t("settings.aboutChipMate.resetSettings.description")}
         </p>
         <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap" }}>
-          <Button variant="primary" size="small" onClick={() => vscode.postMessage({ type: "resetAllSettings" })}>
+          <Button
+            class="danger-btn"
+            variant="primary"
+            size="small"
+            onClick={() => vscode.postMessage({ type: "resetAllSettings" })}
+          >
             {language.t("settings.aboutChipMate.resetSettings.button")}
           </Button>
           <Button

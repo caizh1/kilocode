@@ -1,16 +1,12 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
-import path from "path"
 import { Effect, Layer, Record, Result, Schema, Context } from "effect"
 import { NonNegativeInt } from "@opencode-ai/core/schema"
-import { Global } from "@opencode-ai/core/global"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Telemetry } from "@chipmate/chipmate-telemetry" // chipmate_change
+import { readProviderAuth, updateProviderAuth } from "../chipmate/provider/auth-storage" // chipmate_change
+import { providerAuthFile, withProviderConfigState } from "../chipmate/provider/config-transaction" // chipmate_change
 
 export const OAUTH_DUMMY_KEY = "chipmate-oauth-dummy-key" // chipmate_change
-
-const file = path.join(Global.Path.data, "auth.json")
-
-const fail = (message: string) => (cause: unknown) => new AuthError({ message, cause })
 
 export class Oauth extends Schema.Class<Oauth>("OAuth")({
   type: Schema.Literal("oauth"),
@@ -53,40 +49,44 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Au
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
-    const fsys = yield* FSUtil.Service
     const decode = Schema.decodeUnknownOption(Info)
 
+    // chipmate_change start - 配置与凭据替换期间只读取完成恢复后的内容
     const all = Effect.fn("Auth.all")(function* () {
-      if (process.env.CHIPMATE_AUTH_CONTENT) {
-        try {
-          return JSON.parse(process.env.CHIPMATE_AUTH_CONTENT)
-        } catch (err) {}
-      }
-
-      const data = (yield* fsys.readJson(file).pipe(Effect.orElseSucceed(() => ({})))) as Record<string, unknown>
+      const data = yield* Effect.tryPromise({
+        try: (signal) => withProviderConfigState(() => readProviderAuth(), signal),
+        catch: () => new AuthError({ message: "Failed to read auth data" }),
+      })
       return Record.filterMap(data, (value) => Result.fromOption(decode(value), () => undefined))
     })
+    // chipmate_change end
 
     const get = Effect.fn("Auth.get")(function* (providerID: string) {
       return (yield* all())[providerID]
     })
 
+    // chipmate_change start - prevent partial credential documents and serialize writers
+    const update = (change: (data: Record<string, unknown>) => void) => Effect.tryPromise({
+      try: (signal) => updateProviderAuth(providerAuthFile(), change, signal),
+      // 解析错误可能含有原文件片段，不能透出到诊断或界面。
+      catch: () => new AuthError({ message: "Failed to write auth data" }),
+    })
     const set = Effect.fn("Auth.set")(function* (key: string, info: Info) {
       const norm = key.replace(/\/+$/, "")
-      const data = yield* all()
-      if (norm !== key) delete data[key]
-      delete data[norm + "/"]
-      yield* fsys
-        .writeJson(file, { ...data, [norm]: info }, 0o600)
-        .pipe(Effect.mapError(fail("Failed to write auth data")))
+      yield* update((data) => {
+        if (norm !== key) delete data[key]
+        delete data[norm + "/"]
+        Object.defineProperty(data, norm, { value: info, enumerable: true, configurable: true, writable: true })
+      })
     })
 
     const remove = Effect.fn("Auth.remove")(function* (key: string) {
       const norm = key.replace(/\/+$/, "")
-      const data = yield* all()
-      delete data[key]
-      delete data[norm]
-      yield* fsys.writeJson(file, data, 0o600).pipe(Effect.mapError(fail("Failed to write auth data")))
+      yield* update((data) => {
+        delete data[key]
+        delete data[norm]
+      })
+      // chipmate_change end
 
       // chipmate_change start - Track logout and reset telemetry identity for ChipMate
       if (key === "chipmate") {

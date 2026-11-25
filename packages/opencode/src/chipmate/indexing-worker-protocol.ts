@@ -43,13 +43,14 @@ export type Request =
       type: "request"
       id: number
       method: "search"
+      qaSession?: string | undefined
       input: { query: string; directoryPrefix?: string }
     }
-  | { type: "request"; id: number; method: "documentSearch"; input: DocumentSearchInput }
+  | { type: "request"; id: number; method: "documentSearch"; qaSession?: string | undefined; input: DocumentSearchInput }
   | { type: "request"; id: number; method: "rebuild"; input: undefined }
   | { type: "request"; id: number; method: "rebuildDocuments"; input: undefined }
   | { type: "request"; id: number; method: "documentDiagnostics"; input: { runId: string } }
-  | { type: "request"; id: number; method: "queryEvidence"; input: QueryEvidenceInput }
+  | { type: "request"; id: number; method: "queryEvidence"; qaSession?: string | undefined; input: QueryEvidenceInput }
   | { type: "request"; id: number; method: "codeGraphStatus"; input: undefined }
   | { type: "request"; id: number; method: "dispose"; input: undefined }
 

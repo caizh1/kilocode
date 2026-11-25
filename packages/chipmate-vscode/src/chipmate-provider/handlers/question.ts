@@ -82,13 +82,12 @@ export async function fetchAndSendPendingQuestions(
       const pending: Array<{ question: QuestionRequest; dir: string }> = []
       for (const dir of dirs) {
         const { data, error } = await ctx.client.question.list({ directory: dir })
-        if (error) {
+        if (error || !data) {
           failed.add(dir)
           console.error(`[ChipMate New] ChipMateProvider: Failed to fetch pending questions for ${dir}:`, error)
           continue
         }
         scanned.add(dir)
-        if (!data) continue
         for (const q of data) {
           if (seen.has(q.id)) continue
           seen.add(q.id)

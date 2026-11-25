@@ -2,11 +2,13 @@ import { Effect } from "effect"
 import { HttpServerRequest } from "effect/unstable/http"
 import { HttpApiError } from "effect/unstable/httpapi"
 import { GlobalBus, type GlobalEvent } from "../bus/global"
+import type { EditorClientDeparture } from "@opencode-ai/core/chipmate/editor-service"
+import { conversationDiagnostic } from "./session/conversation-diagnostics"
 
 type EditorClientService = {
   hasClient(client: string | undefined): boolean
   connected?(client: string | undefined): boolean
-  onClientLeft(listener: (client: string) => void): unknown
+  onClientLeft(listener: (client: string, reason: EditorClientDeparture) => void): unknown
 }
 let service: EditorClientService | undefined
 export function registerEditorClientService(value: EditorClientService | undefined) {
@@ -40,8 +42,12 @@ export class SessionOwnership {
     }
     return { release, cancelled: entry.gone.promise }
   }
-  cancelClient(client: string) {
-    for (const entry of this.roots.values()) if (entry.client === client) entry.gone.resolve()
+  cancelClient(client: string, cancelled?: (session: string) => void) {
+    for (const [session, entry] of this.roots) {
+      if (entry.client !== client) continue
+      entry.gone.resolve()
+      cancelled?.(session)
+    }
   }
   inherit(session: string, parent: string) {
     const root = this.children.get(parent) ?? parent
@@ -56,6 +62,13 @@ const ownership = new SessionOwnership()
 export function hasEditorExecutions() { return ownership.active }
 export function editorOwner(session: string) { return ownership.owner(session) }
 const watched = new WeakSet<object>()
+function watchClientDeparture(service: EditorClientService) {
+  if (watched.has(service)) return
+  watched.add(service)
+  service.onClientLeft((client, reason) => ownership.cancelClient(client, (sessionID) => {
+    conversationDiagnostic("editor-client-departed", { sessionID, result: reason })
+  }))
+}
 
 export const requireEditorClient = Effect.fn("EditorOwnership.requireClient")(function* () {
   const service = editorService()
@@ -83,10 +96,7 @@ GlobalBus.on("event", (event: GlobalEvent) => {
 export const runInEditor = (session: string, cancel: Effect.Effect<void>) => <A, E, R>(work: Effect.Effect<A, E, R>) => Effect.gen(function* () {
   const service = editorService()
   if (!service) return yield* work
-  if (!watched.has(service)) {
-    watched.add(service)
-    service.onClientLeft((client) => ownership.cancelClient(client))
-  }
+  watchClientDeparture(service)
   const request = yield* HttpServerRequest.HttpServerRequest
   const client = request.headers["x-chipmate-client-id"]
   if (!service.hasClient(client)) return yield* Effect.fail(new HttpApiError.BadRequest({}))
@@ -119,10 +129,7 @@ export function acquireEditorExecution(session: string, client: string, cancel: 
   const service = editorService()
   if (!service) return () => {}
   if (!service.hasClient(client)) throw new Error("维护执行窗口已断开")
-  if (!watched.has(service)) {
-    watched.add(service)
-    service.onClientLeft((owner) => ownership.cancelClient(owner))
-  }
+  watchClientDeparture(service)
   const lease = ownership.acquire(session, client)
   let released = false
   void lease.cancelled.then(() => { if (!released) cancel() })

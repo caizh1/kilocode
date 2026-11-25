@@ -100,8 +100,10 @@ async function setup(width = 420) {
         return Response.json({ data: ids.map((id) => ({ id, name: id })) })
       }
       // 使用 SDK 的实际 HTTP 协议；本地服务只代替配置持久化与外部模型目录。
-      if (path === "/global/config" && request.method === "PATCH") {
-        const patch = (await request.json()) as Config
+      if (path === "/global/provider" && request.method === "POST") {
+        const { config: patch, credential } = (await request.json()) as { config: Config; credential: { mode: string; key?: string } }
+        if (credential.mode === "set") key = credential.key ?? ""
+        if (credential.mode === "clear") key = ""
         writes.push(patch)
         const current = (await file.json()) as Config
         await Bun.write(file, JSON.stringify({ ...current, ...patch }))
@@ -122,13 +124,19 @@ async function setup(width = 420) {
     },
   })
   // 复用生产消息路由和 Provider 保存流程，不在夹具中补造成功事件。
-  const host = Object.setPrototypeOf(
+  const client = createChipMateClient({ baseUrl: server.url.origin })
+  const connection = {
+    getClient: () => client,
+    getConnectionState: () => "connected",
+    getConnectionError: () => null,
+    getServerInfo: () => undefined,
+    unregisterVisible() {},
+    unregisterAttached() {},
+  }
+  const host = Object.assign(
+    new ChipMateProvider(vscode.Uri.file(directory), connection as never),
     {
-      opts: {},
-      visibleTaskStreams: { handle() {} },
-      memory: { handle: async () => false },
-      client: createChipMateClient({ baseUrl: server.url.origin }),
-      storedProviderKeys: new Map(),
+      connectionState: "connected",
       getWorkspaceDirectory: () => directory,
       postMessage: (message: Record<string, unknown>) => {
         messages.push(message)
@@ -138,7 +146,6 @@ async function setup(width = 420) {
       onBeforeMessage: async (message: Record<string, unknown>) =>
         ["fetchCustomProviderModels", "saveCustomProvider"].includes(String(message.type)) ? message : null,
     },
-    ChipMateProvider.prototype,
   )
   const environment = vscode.env as typeof vscode.env & { onDidChangeTelemetryEnabled?: unknown }
   const disposable = vscode.Disposable as typeof vscode.Disposable & { from?: unknown }
@@ -147,7 +154,7 @@ async function setup(width = 420) {
   disposable.from = (...items: vscode.Disposable[]) =>
     new vscode.Disposable(() => items.forEach((item) => item?.dispose()))
   let receive: (message: Record<string, unknown>) => Promise<void>
-  host.setupWebviewMessageHandler({
+  Reflect.get(host, "setupWebviewMessageHandler").call(host, {
     onDidReceiveMessage(callback: typeof receive) {
       receive = callback
       return { dispose() {} }
@@ -179,8 +186,7 @@ async function setup(width = 420) {
     key: () => key,
     async close() {
       release.resolve()
-      for (const item of Object.values(host))
-        if (item && typeof item === "object" && "dispose" in item) (item as vscode.Disposable).dispose()
+      host.dispose()
       environment.onDidChangeTelemetryEnabled = previous.event
       disposable.from = previous.from
       await page.close()
@@ -209,7 +215,7 @@ for (const width of [420, 300]) {
       expect(app.key()).toBe("fallback")
       expect(app.catalogs).toEqual(["Bearer fallback"])
       expect(app.messages.filter((message) => message.type === "saveCustomProvider")).toHaveLength(1)
-      expect(app.writes).toHaveLength(2)
+      expect(app.writes).toHaveLength(1)
     } finally {
       await app.close()
     }

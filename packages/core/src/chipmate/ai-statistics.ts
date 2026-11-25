@@ -244,7 +244,7 @@ export class AiStatistics {
         redirect: "error",
         signal: AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])]),
         body: JSON.stringify({
-          schemaVersion: 1,
+          schemaVersion: batch.some(({ entry }) => entry.record.qaKind !== undefined) ? 2 : 1,
           installationId: this.installation,
           expectedUserId: actor.userId,
           records: batch.map((item) => item.entry.record),
@@ -332,7 +332,7 @@ export class AiStatistics {
     entry.record = {
       ...entry.record,
       outcome: "unknown",
-      finishedAt: Math.max(Date.now(),entry.record.startedAt),
+      finishedAt: Math.max(Date.now(), entry.record.limitedAt ?? entry.record.startedAt),
       durationMs: Math.max(0, Date.now() - entry.record.startedAt),
       unknownReason: "process_exit",
     }

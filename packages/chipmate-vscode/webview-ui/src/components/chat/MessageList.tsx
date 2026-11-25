@@ -21,6 +21,7 @@ import {
   on,
   onCleanup,
 } from "solid-js"
+import { Button } from "@chipmate/chipmate-ui/button"
 import type { TextSelection } from "../../../../src/shared/text-selections"
 import { AnswerSelectionMenu } from "./AnswerSelectionMenu"
 import { revealSelection } from "./text-selection-dom"
@@ -184,7 +185,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
       prev,
     ),
   )
-  const isEmpty = () => turns().length === 0 && !session.loading() && !revert()
+  const isEmpty = () => turns().length === 0 && !session.loading() && !session.messageLoadFailed?.() && !revert()
 
   const activeUserID = createMemo(() =>
     session.queue(session.currentSessionID())
@@ -1359,6 +1360,14 @@ export const MessageList: Component<MessageListProps> = (props) => {
             <div class="message-list-loading" role="status">
               <Spinner />
               <span>{language.t("session.messages.loading")}</span>
+            </div>
+          </Show>
+          <Show when={session.messageLoadFailed?.()}>
+            <div class="message-list-loading" role="status">
+              <span>{language.t("session.messages.loadFailed")}</span>
+              <Button size="small" disabled={!session.canReadSessions?.()} onClick={() => session.retryMessages?.()}>
+                {language.t("session.messages.retry")}
+              </Button>
             </div>
           </Show>
           <Show when={isEmpty() && props.readonly}>

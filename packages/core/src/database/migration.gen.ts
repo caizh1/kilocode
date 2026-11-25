@@ -44,5 +44,8 @@ export const migrations = (
     import("./migration/20261113005820_chipmate_scheduler"), // chipmate_change
     import("./migration/20261114090518_chipmate_pr_autopilot"), // chipmate_change
     import("./migration/20261120024226_chipmate_command_receipt"), // chipmate_change
+    import("./migration/20261120072409_chipmate_prompt_receipt"), // chipmate_change
+    import("./migration/20261123062143_chipmate_colleague_diff"), // chipmate_change
+    import("./migration/20261123084319_chipmate_prompt_dispatch"), // chipmate_change
   ])
 ).map((module) => module.default) satisfies DatabaseMigration.Migration[]

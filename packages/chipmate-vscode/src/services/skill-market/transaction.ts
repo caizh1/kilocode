@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
+import { beginSkillWrite } from "@opencode-ai/core/chipmate/skill-write"
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
 import { SKILL_LIMITS, validateSkillArchive } from "@chipmate/skill-spec"
@@ -313,39 +314,65 @@ export class MarketTransactionManager {
   }
 
   private async commit(id: string, workspace: string) {
-    const record = await this.load(id, workspace)
+    let record = await this.load(id, workspace)
     if (record.state === "COMMITTED") return result(record, "commit")
     if (record.state === "REMOTE_UNCERTAIN") return this.resume(record)
     if (record.state !== "PREPARED" || record.prepared.some((item) => !record.approved.includes(item))) {
       throw new MarketTransactionError("conflict", "Transaction is not fully prepared and approved", id)
     }
+    const writesLocally = record.prepared.some((item) => item === "create" || item === "install")
+    await using change = writesLocally ? await this.beginWrite(record) : undefined
     const lock = await this.lock(record)
-    record.state = "COMMITTING"
-    await this.save(record)
     try {
+      const latest = await this.load(id, workspace)
+      if (latest.state === "COMMITTED") {
+        await change?.complete()
+        return result(latest, "commit")
+      }
+      if (latest.state !== "PREPARED" || latest.prepared.some((item) => !latest.approved.includes(item))) {
+        throw new MarketTransactionError("conflict", "Transaction state changed", id)
+      }
+      record = latest
+      record.state = "COMMITTING"
+      await this.save(record)
       const current = (await exists(record.target)) ? await digest(record.target) : undefined
-      if (current !== record.beforeSha256) throw new MarketTransactionError("stale_target", "Skill changed after approval", id)
-      if (record.prepared.some((item) => item === "create" || item === "install")) {
+      if (current !== record.beforeSha256)
+        throw new MarketTransactionError("stale_target", "Skill changed after approval", id)
+      if (writesLocally) {
         await this.commitLocal(record, workspace)
       }
       if (record.prepared.includes("publish")) await this.commitPublish(record)
       record.state = "COMMITTED"
       record.undoUntil = new Date(Date.now() + UNDO_TTL).toISOString()
       await this.save(record)
-      await this.retain(record.root)
+      await change?.complete()
+      await this.retain(record.root).catch((error: unknown) => console.warn("无法清理已完成的市场事务", error))
       return result(record, "commit", { path: record.target, revision: record.revision })
     } catch (error) {
-      if (record.remoteStarted && !(error instanceof MarketTransactionError)) {
-        record.state = "REMOTE_UNCERTAIN"
-        record.error = error instanceof Error ? error.message : String(error)
-        await this.save(record)
-        throw new MarketTransactionError("remote_uncertain", "Publication outcome is not yet confirmed", record.id)
-      }
-      await this.rollback(record, error)
+      await this.failCommit(record, error, change)
       throw error
     } finally {
       await this.unlock(lock)
     }
+  }
+
+  private async failCommit(record: RecordFile, error: unknown, change?: Awaited<ReturnType<typeof beginSkillWrite>>) {
+    if (record.state === "COMMITTED") throw error
+    if (record.remoteStarted && !(error instanceof MarketTransactionError)) {
+      record.state = "REMOTE_UNCERTAIN"
+      record.error = error instanceof Error ? error.message : String(error)
+      await this.save(record)
+      throw new MarketTransactionError("remote_uncertain", "Publication outcome is not yet confirmed", record.id)
+    }
+    if (record.state !== "COMMITTING") {
+      await change?.complete()
+      throw error
+    }
+    await this.rollback(record, error).catch(async (cause: unknown) => {
+      await change?.needsRecovery()
+      throw cause
+    })
+    await change?.complete()
   }
 
   private async abort(id: string, workspace: string) {
@@ -371,10 +398,21 @@ export class MarketTransactionManager {
   private async undo(id: string, workspace: string) {
     const record = await this.load(id, workspace)
     if (record.state === "UNDONE") return result(record, "undo")
-    if (record.state !== "COMMITTED") throw new MarketTransactionError("conflict", "Only committed transactions can be undone", id)
+    if (record.state !== "COMMITTED")
+      throw new MarketTransactionError("conflict", "Only committed transactions can be undone", id)
+    await using change = record.localStarted ? await this.beginWrite(record) : undefined
     const lock = await this.lock(record)
     try {
-      return await this.undoRecord(record, workspace)
+      const current = await this.load(id, workspace)
+      if (current.state === "UNDONE") {
+        await change?.complete()
+        return result(current, "undo")
+      }
+      try {
+        return await this.undoRecord(current, workspace)
+      } finally {
+        if (current.state !== "UNDOING") await change?.complete()
+      }
     } finally {
       await this.unlock(lock)
     }
@@ -426,16 +464,18 @@ export class MarketTransactionManager {
     if (record.prepared.some((item) => item === "create" || item === "install")) {
       const before = await exists(this.before(record))
       if (record.localStarted) {
-        const known = current === record.afterSha256 || current === record.beforeSha256 || (!present && before)
+        const backupValid = before && (await digest(this.before(record))) === record.beforeSha256
+        const known =
+          current === record.beforeSha256 ||
+          ((!record.beforeExists || backupValid) && (current === record.afterSha256 || !present))
         if (!known) {
           record.state = "MANUAL_INTERVENTION"
           await this.save(record)
           throw new MarketTransactionError("manual_intervention", "Rollback would overwrite later changes", record.id)
         }
-        if (current === record.afterSha256) await fs.rm(record.target, { recursive: true, force: true })
-        if (record.beforeExists && before) {
-          if (await exists(record.target)) await fs.rm(record.target, { recursive: true, force: true })
-          await fs.rename(this.before(record), record.target)
+        if (current !== record.beforeSha256) {
+          if (present) await fs.rename(record.target, path.join(this.dir(record), "rollback-current"))
+          if (record.beforeExists && backupValid) await fs.rename(this.before(record), record.target)
         }
       }
       if (record.afterRegistry) {
@@ -447,49 +487,81 @@ export class MarketTransactionManager {
   }
 
   private async recover() {
-    const roots = [this.opts.global, ...(this.opts.workspaces?.() ?? []).map((workspace) => this.root("project", workspace))]
-    for (const root of [...new Set(roots)]) {
+    const roots = [
+      this.opts.global,
+      ...(this.opts.workspaces?.() ?? []).map((workspace) => this.root("project", workspace)),
+    ]
+    for (const root of new Set(roots)) {
       for (const record of await this.records(root)) {
-        const lock = await this.lock(record).catch((error: unknown) => {
-          if (error instanceof MarketTransactionError && error.code === "locked") return undefined
-          throw error
+        await this.recoverRecord(root, record).catch((error: unknown) => {
+          console.warn("暂时无法恢复 Skill 市场事务", { id: record.id, error })
         })
-        if (!lock) continue
-        try {
-          if (record.state === "COMMITTING" || record.state === "REMOTE_UNCERTAIN") {
-            const current = (await exists(record.target)) ? await digest(record.target) : undefined
-            if (record.prepared.includes("publish") && record.afterSha256 && current === record.afterSha256) {
-              await this.resume(record).catch(() => undefined)
-              continue
-            }
-          }
-          if (record.state === "UNDOING") {
-            await this.continueUndo(record, record.scope === "project" ? path.dirname(record.root) : "").catch(
-              async (error: unknown) => {
-                record.state = "MANUAL_INTERVENTION"
-                record.error = error instanceof Error ? error.message : String(error)
-                await this.save(record)
-              },
-            )
-            continue
-          }
-          if (record.state === "COMMITTING" || record.state === "ROLLING_BACK") {
-            await this.rollback(record, new Error("Recovered interrupted transaction")).catch(async (error: unknown) => {
-              record.state = "MANUAL_INTERVENTION"
-              record.error = error instanceof Error ? error.message : String(error)
-              await this.save(record)
-            })
-            continue
-          }
-          if (["OPEN", "PREPARING", "PREPARED"].includes(record.state) && Date.parse(record.expiresAt) < Date.now()) {
-            record.state = "ABORTED"
-            await this.save(record)
-            await fs.rm(this.stage(record), { recursive: true, force: true })
-          }
-        } finally {
-          await this.unlock(lock)
-        }
       }
+    }
+  }
+
+  async recoverPending(id: string, scope: Scope, workspace: string) {
+    await this.ready
+    const root = this.root(scope, workspace)
+    if (!/^[a-f0-9-]{36}$/.test(id)) return
+    const raw = await fs.readFile(path.join(root, ".marketplace-transactions", id, "record.json"), "utf8")
+    const record = JSON.parse(raw) as RecordFile
+    if (record.id === id && record.scope === scope) await this.recoverRecord(root, record, true)
+  }
+
+  private async recoverRecord(root: string, candidate: RecordFile, requested = false) {
+    if (
+      candidate.root !== root ||
+      candidate.target !== path.join(root, "skills", candidate.skillId) ||
+      !/^[a-f0-9-]{36}$/.test(candidate.id)
+    )
+      return
+    safeId(candidate.skillId)
+    const pending = ["COMMITTING", "ROLLING_BACK", "UNDOING", "REMOTE_UNCERTAIN"].includes(candidate.state)
+    const workspace = candidate.scope === "project" ? path.dirname(root) : ""
+    await using change =
+      (pending && candidate.localStarted) || requested
+        ? await beginSkillWrite(path.dirname(candidate.target), candidate.skillId, candidate.id, this.opts.global, 0)
+        : undefined
+    const lock = await this.lock(candidate)
+    try {
+      const record = await this.load(candidate.id, workspace)
+      await this.finishRecovery(record, workspace, change)
+      if (["COMMITTED", "ROLLED_BACK", "UNDONE", "PREPARED", "ABORTED"].includes(record.state)) await change?.complete()
+      if (record.state === "MANUAL_INTERVENTION") await change?.needsRecovery()
+    } finally {
+      await this.unlock(lock)
+    }
+  }
+
+  private async finishRecovery(
+    record: RecordFile,
+    workspace: string,
+    change?: Awaited<ReturnType<typeof beginSkillWrite>>,
+  ) {
+    if (["COMMITTING", "REMOTE_UNCERTAIN"].includes(record.state) && record.prepared.includes("publish")) {
+      const current = (await exists(record.target)) ? await digest(record.target) : undefined
+      if (record.afterSha256 && current === record.afterSha256) {
+        await this.resume(record, change).catch(() => undefined)
+        return
+      }
+    }
+    if (["UNDOING", "COMMITTING", "ROLLING_BACK"].includes(record.state)) {
+      const recover =
+        record.state === "UNDOING"
+          ? this.continueUndo(record, workspace)
+          : this.rollback(record, new Error("Recovered interrupted transaction"))
+      await recover.catch(async (error: unknown) => {
+        record.state = "MANUAL_INTERVENTION"
+        record.error = error instanceof Error ? error.message : String(error)
+        await this.save(record)
+      })
+      return
+    }
+    if (["OPEN", "PREPARING", "PREPARED"].includes(record.state) && Date.parse(record.expiresAt) < Date.now()) {
+      record.state = "ABORTED"
+      await this.save(record)
+      await fs.rm(this.stage(record), { recursive: true, force: true })
     }
   }
 
@@ -656,17 +728,26 @@ export class MarketTransactionManager {
     record.revision = run.release?.revision
   }
 
-  private async resume(record: RecordFile) {
+  private beginWrite(record: RecordFile) {
+    return beginSkillWrite(path.dirname(record.target), record.skillId, record.id, this.opts.global)
+  }
+
+  private async resume(record: RecordFile, existing?: Awaited<ReturnType<typeof beginSkillWrite>>) {
+    await using lease = !existing && record.localStarted ? await this.beginWrite(record) : undefined
+    const change = existing ?? lease
     try {
       await this.commitPublish(record)
       record.state = "COMMITTED"
       record.undoUntil = new Date(Date.now() + UNDO_TTL).toISOString()
       await this.save(record)
-      await this.retain(record.root)
+      await change?.complete()
+      await this.retain(record.root).catch((error: unknown) => console.warn("无法清理已完成的市场事务", error))
       return result(record, "commit", { path: record.target, revision: record.revision })
     } catch (error) {
+      if (record.state === "COMMITTED") throw error
       if (error instanceof MarketTransactionError && error.code !== "remote_uncertain") {
         await this.rollback(record, error)
+        await change?.complete()
         throw error
       }
       record.state = "REMOTE_UNCERTAIN"

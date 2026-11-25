@@ -12,6 +12,7 @@ import { resolveEventSessionId as resolveEventSessionIdPure } from "./connection
 import * as MemoryDebug from "../memory-debug"
 import { CrashRecovery, RESTART_MS, STABLE_MS } from "./recovery"
 import { SandboxPreference } from "../sandbox-preference"
+import type { SessionSurfaceCoordinator } from "../session-surface/coordinator"
 
 export type ConnectionState = "connecting" | "connected" | "disconnected" | "error"
 type SSEEventListener = (event: SSEPayload, directory?: string) => void
@@ -101,6 +102,7 @@ async function drainNetworkWaits(client: ChipMateClient, dir: string, signal?: A
 export class ChipMateConnectionService {
   private readonly schedulerClientID = randomUUID()
   readonly sandboxPreference: SandboxPreference
+  sessionSurfaces?: SessionSurfaceCoordinator
   private readonly serverManager: ServerManager
   private client: ChipMateClient | null = null
   private sseClient: SdkSSEAdapter | null = null
@@ -220,6 +222,7 @@ export class ChipMateConnectionService {
     // Publish the shared attempt before notifying synchronous state listeners.
     // Autocomplete may request the client again from a "connecting" listener;
     // without this ordering, that re-entry starts another attempt recursively.
+    const generation = this.loginGeneration
     const promise = Promise.resolve().then(() => this.doConnect(workspaceDir))
     this.connectPromise = promise
     this.setState("connecting")
@@ -227,7 +230,10 @@ export class ChipMateConnectionService {
       await promise
     } catch (error) {
       // If doConnect() fails before SSE can emit a state transition, avoid leaving consumers stuck in "connecting".
-      this.setState("error", this.error ?? (error instanceof Error ? error : new Error(String(error))))
+      if (generation === this.loginGeneration && !this.disposed && !this.maintaining) {
+        this.setState("error", this.error ?? (error instanceof Error ? error : new Error(String(error))))
+        this.scheduleRecovery()
+      }
       throw error
     } finally {
       this.connectPromise = null
@@ -1107,24 +1113,24 @@ export class ChipMateConnectionService {
     this.armStable()
   }
 
-  private scheduleRecovery(info: ServerExitInfo) {
+  private scheduleRecovery(info?: ServerExitInfo) {
     if (this.restartTimer || this.recovery.exhausted || !this.workspaceDir) return
     if (!this.recovery.failed()) {
       void MemoryDebug.append({
         event: "recovery.exhausted",
-        runId: info.runId,
+        runId: info?.runId,
         data: { failures: this.recovery.failures },
       })
       return
     }
     void MemoryDebug.append({
       event: "recovery.scheduled",
-      runId: info.runId,
-      data: { failures: this.recovery.failures, delayMs: RESTART_MS, signal: info.signal, code: info.code },
+      runId: info?.runId,
+      data: { failures: this.recovery.failures, delayMs: RESTART_MS, signal: info?.signal, code: info?.code },
     })
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
-      if (this.disposed || !this.workspaceDir || this.recovery.exhausted) return
+      if (this.disposed || this.maintaining || !this.workspaceDir || this.recovery.exhausted || this.getConnectionState() === "connected") return
       this.recovering = true
       void MemoryDebug.append({ event: "recovery.started", data: { failures: this.recovery.failures } })
       this.connect(this.workspaceDir)

@@ -284,6 +284,7 @@ export const ConfigProvider: ParentComponent = (props) => {
       }
       if (message.settings) mergeSettings(message.settings)
       setSaved(confirmed)
+      setLoading(false)
       return
     }
     if (message.type === "configUpdateFailed") {

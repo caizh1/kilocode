@@ -1773,6 +1773,21 @@ describe("CodeIndexManager", () => {
     expect(calls).toBe(1)
   })
 
+  test.each(["ENOSPC", "EDQUOT"])("索引写入遇到 %s 时保留当前可查询的服务", (code) => {
+    const manager = createManager()
+    const data = createData(manager)
+    data._stateManager.setSystemState("Error", code)
+    data.handleTelemetry({
+      ...createStartError(),
+      type: "error",
+      source: "scan",
+      location: "orchestrator:startIndexing",
+      error: code + ": write",
+    })
+    expect(data._retryTask).toBeUndefined()
+    expect(manager.getRecentErrors().rag?.[0]?.message).toContain(code)
+  })
+
   test.each([401, 403, 404])(
     "does not auto-recover non-retryable HTTP %d embedding validation failures",
     async (status) => {

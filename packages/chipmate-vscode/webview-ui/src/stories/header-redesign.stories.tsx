@@ -105,6 +105,7 @@ function Fixture() {
   const [current, setCurrent] = createSignal(sessionID)
   const [status, setStatus] = createSignal<"idle" | "busy">("idle")
   const [readonly, setReadonly] = createSignal(false)
+  const [active, setActive] = createSignal(true)
   const [empty, setEmpty] = createSignal(false)
   const [longTodos, setLongTodos] = createSignal(false)
   const [predict, setPredict] = createSignal(false)
@@ -193,6 +194,7 @@ function Fixture() {
     if (data.sessionID) setCurrent(data.sessionID)
     if (data.status) setStatus(data.status)
     if (typeof data.readonly === "boolean") setReadonly(data.readonly)
+    if (typeof data.active === "boolean") setActive(data.active)
     if (typeof data.empty === "boolean") setEmpty(data.empty)
     if (typeof data.completed === "boolean") setCompleted(data.completed)
   }
@@ -280,9 +282,10 @@ function Fixture() {
                 data-variant={variant()}
                 data-compact-count={compactCount()}
                 data-revert-count={revertCount()}
-                style={{ height: "100vh", display: "flex", "flex-direction": "column" }}
+                hidden={!active()}
+                style={{ height: "100vh", display: active() ? "flex" : "none", "flex-direction": "column" }}
               >
-                <ChatView readonly={readonly()} />
+                <ChatView readonly={readonly()} active={active()} />
               </div>
             </ManualCompactionProvider>
           </LocalTabsProvider>

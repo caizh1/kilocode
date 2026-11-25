@@ -17,7 +17,7 @@ export async function startEditorService() {
   const storage = process.env.CHIPMATE_VSCODE_GLOBAL_STORAGE
   if (!root || !scope || !account || !password || !storage) throw new Error("共享编辑器启动参数不完整")
   const service = new EditorService({
-    scope, account, password, statistics: path.join(storage, "ai-statistics", "v1"),
+    scope, account, password, loginStorage: storage, statistics: path.join(storage, "ai-statistics", "v1"),
     stop: ChipMateShutdown.stopSharedEditor,
   })
   try {

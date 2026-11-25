@@ -25,6 +25,12 @@ type Surface = { key?: object; directory: string; sessionID?: string; surfaceId?
 const diagnosticMessage = (message: DiagnosticRequest) =>
   typeof message?.type === "string" && message.type.startsWith("diagnostics.")
 
+function webviewErrorDetails(event: Extract<DiagnosticRequest, { type: "diagnostics.event" }>) {
+  const message = String(event.message ?? "").slice(0, 8192)
+  const basename = message.match(/(?:^|[\/\\])([A-Za-z][\w-]{0,79}-[A-Z0-9]{8}\.js)(?:[?#\s)]|$)/u)?.[1]
+  return { message, stack: String(event.stack ?? "").slice(0, 8192), ...(basename ? { detail: basename } : {}) }
+}
+
 function formatConversationTime(date: Date, timeZone = "UTC") {
   try {
     return date.toLocaleString(undefined, { timeZone, timeZoneName: "short" })
@@ -145,13 +151,17 @@ export class DiagnosticsService {
       )
     return true
   }
-  private async recordConversation(message: DiagnosticRequest, surface: Surface) {
+  private async recordConversation(message: DiagnosticRequest, surface: Surface): Promise<boolean> {
     const batch = validateTraceBatch(message)
     const store = conversationStore()
     if (!batch || !store) return true
     const inFlight = this.conversationInFlight.get(batch.runId)
     if (inFlight) {
       await inFlight
+      if (batch.records.some((record) => record.stage === "cancel-request" &&
+          record.sequence > (this.conversationBatches.get(batch.runId) ?? 0))) {
+        return this.recordConversation(message, surface)
+      }
       return true
     }
     if (this.conversationInFlight.size >= 128) return true
@@ -244,7 +254,7 @@ export class DiagnosticsService {
       if (++this.eventBudget.count <= 30 && ["error", "rejection", "message-error"].includes(message.event))
         diagnostic(
           `Webview ${message.event}`,
-          { message: String(message.message).slice(0, 8192), stack: String(message.stack ?? "").slice(0, 8192) },
+          webviewErrorDetails(message),
           "ERROR",
           "webview",
         )

@@ -1,4 +1,5 @@
-import * as path from "path"
+import path from "node:path"
+import { checkSkillWriteSnapshot, withSkillWriteSnapshot } from "@opencode-ai/core/chipmate/skill-write"
 import * as vscode from "vscode"
 import type { ChipMateConnectionService } from "../cli-backend"
 import { retry } from "../cli-backend/retry"
@@ -12,6 +13,7 @@ import type {
   MarketplaceItemRef,
   RemoveResult,
   SkillImportActivation,
+  SkillWriteProof,
 } from "./types"
 import { safeMarketplaceErrorText } from "./errors"
 import { normalizeSkillKey } from "./skills"
@@ -57,7 +59,7 @@ export async function installMarketplaceItem(
   try {
     const target = await instanceTarget(ctx, item, scope, project)
     if (target.error) return { success: false, slug: item.id, error: target.error }
-    const result = await ctx.marketplace.install(item, opts, project)
+    const result = await ctx.marketplace.install(withSelectedToken(item, target), opts, project)
     if (result.success && item.type === "skill") {
       const directory = scope === "project" ? project! : dir
       const activation = await activateMarketplaceSkills(
@@ -67,6 +69,7 @@ export async function installMarketplaceItem(
         [item.id],
         result.filePath ? { [normalizeSkillKey(item.id)]: result.filePath } : undefined,
       )
+      await confirmMarketplaceSkillWrite(item.id, result.skillWrite)
       const error = marketplaceActivationError(activation)
       if (error) return { success: false, slug: item.id, error }
     } else if (result.success) {
@@ -93,12 +96,22 @@ export async function removeMarketplaceItem(
     if (item.type === "mcp") await removeLegacyMcp(ctx, item.id, project, scope)
     const target = await removalTarget(ctx, item, scope, project, dir)
     if (target.error) return { success: false, slug: item.id, error: target.error }
-    const result = await ctx.marketplace.remove(item, scope, project, target.location)
-    if (result.success) await invalidate(ctx, item, scope, scope === "project" ? project! : dir)
+    const result = await ctx.marketplace.remove(withSelectedToken(item, target), scope, project, target.location)
+    if (result.success) {
+      await invalidate(ctx, item, scope, scope === "project" ? project! : dir)
+      await confirmMarketplaceSkillWrite(item.id, result.skillWrite)
+    }
     return result
   } catch (err) {
     return { success: false, slug: item.id, error: String(err) }
   }
+}
+
+type SelectedSkill = { location?: string; writeToken?: string | null; error?: string }
+
+function withSelectedToken(item: MarketplaceItem, target: SelectedSkill): MarketplaceItem {
+  if (item.type !== "skill" || item.localWriteToken !== undefined || target.writeToken === undefined) return item
+  return { ...item, localWriteToken: target.writeToken }
 }
 
 async function removalTarget(
@@ -107,7 +120,7 @@ async function removalTarget(
   scope: "project" | "global",
   project: string | undefined,
   dir: string,
-): Promise<{ location?: string; error?: string }> {
+): Promise<SelectedSkill> {
   if (item.type !== "skill") return {}
   if (!item.instanceId) {
     const location = await discoveredSkillLocation(ctx, item, dir)
@@ -121,7 +134,7 @@ async function instanceTarget(
   item: MarketplaceItem,
   scope: "project" | "global",
   project: string | undefined,
-): Promise<{ location?: string; error?: string }> {
+): Promise<SelectedSkill> {
   if (item.type !== "skill" || !item.instanceId) return {}
   if (item.localScope !== scope) return { error: "Skill scope does not match the selected instance" }
   const instance = await ctx.marketplace.skillInstance(item.instanceId, project)
@@ -129,10 +142,13 @@ async function instanceTarget(
   if (instance.id !== item.id || instance.scope !== scope) {
     return { error: "Skill instance identity does not match the request" }
   }
-  if (item.localSha256 !== instance.sha256) {
+  if (
+    item.localSha256 !== instance.sha256 ||
+    (item.localWriteToken !== undefined && item.localWriteToken !== (instance.writeToken ?? null))
+  ) {
     return { error: "Skill changed after the Marketplace list was loaded" }
   }
-  return { location: instance.location }
+  return { location: instance.location, writeToken: instance.writeToken ?? null }
 }
 
 async function discoveredSkillLocation(
@@ -224,6 +240,14 @@ export async function invalidateMarketplaceSkills(
   dir: string,
 ) {
   await refresh(ctx, scope, dir)
+}
+
+export async function confirmMarketplaceSkillWrite(id: string, proof?: SkillWriteProof) {
+  if (proof) await checkSkillWriteSnapshot(path.dirname(path.dirname(proof.location)), id, proof)
+}
+
+export function withVerifiedMarketplaceSkill<T>(id: string, proof: SkillWriteProof | undefined, run: () => Promise<T>) {
+  return proof ? withSkillWriteSnapshot(path.dirname(path.dirname(proof.location)), id, proof, run) : run()
 }
 
 export async function activateMarketplaceSkills(

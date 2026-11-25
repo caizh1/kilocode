@@ -1,3 +1,4 @@
+import { withQaModelCalls } from "@opencode-ai/core/chipmate/ai-relay"
 import {
   CodeIndexAnalysisService,
   CodeIndexManager,
@@ -226,7 +227,7 @@ export function createIndexingHost(send: (message: Result | Event) => void) {
 
       if (request.method === "search") {
         const current = manager
-        const value = current ? await readQuery(current, () => current.searchIndex(request.input.query, request.input.directoryPrefix)) : []
+        const value = current ? await readQuery(current, () => withQaModelCalls(request.qaSession, () => current.searchIndex(request.input.query, request.input.directoryPrefix))) : []
         send({ type: "result", id: request.id, method: "search", ok: true, value })
         return
       }
@@ -234,7 +235,7 @@ export function createIndexingHost(send: (message: Result | Event) => void) {
       if (request.method === "documentSearch") {
         const { query, ...options } = request.input
         const current = manager
-        const value = current ? await readQuery(current, () => current.searchDocuments(query, options)) : []
+        const value = current ? await readQuery(current, () => withQaModelCalls(request.qaSession, () => current.searchDocuments(query, options))) : []
         send({ type: "result", id: request.id, method: "documentSearch", ok: true, value })
         return
       }
@@ -295,7 +296,7 @@ export function createIndexingHost(send: (message: Result | Event) => void) {
         const { query, ...options } = request.input
         const current = manager
         const value = current
-          ? await readQuery(current, () => current.queryEvidence(query, options))
+          ? await readQuery(current, () => withQaModelCalls(request.qaSession, () => current.queryEvidence(query, options)))
           : await new CodeIndexAnalysisService().queryEvidence(query, options, { reason: "indexing-not-initialized" })
         send({ type: "result", id: request.id, method: "queryEvidence", ok: true, value })
         return

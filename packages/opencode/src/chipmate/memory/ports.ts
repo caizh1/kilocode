@@ -16,6 +16,7 @@ import type { Snapshot } from "@/snapshot"
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { SessionID } from "@/session/schema"
+import { colleagueSession } from "../session/colleague-history"
 
 const log = Log.create({ service: "memory.ports" })
 
@@ -246,7 +247,11 @@ export namespace MemorySession {
     return {
       readTurn: ({ sessionID, window }) =>
         Effect.gen(function* () {
-          const messages = yield* input.sessions.messages({ sessionID: SessionID.make(sessionID), limit: window })
+          const messages = yield* input.sessions.messages({
+            sessionID: SessionID.make(sessionID),
+            limit: window,
+            bodyLimit: colleagueSession(sessionID) ? 4 * 1024 : undefined,
+          })
           const turn = latest(messages)
           if (!turn) return undefined
           const diffs = yield* input.summary

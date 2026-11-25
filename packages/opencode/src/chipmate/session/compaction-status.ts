@@ -1,6 +1,7 @@
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Effect } from "effect"
 import { MessageID, PartID, SessionID } from "@/session/schema"
+import type { ColleagueEvidence } from "./colleague-context"
 
 export namespace ChipMateCompactionStatus {
   export const key = "chipmate.compaction"
@@ -26,6 +27,9 @@ export namespace ChipMateCompactionStatus {
     source: Source
     startedAt: number
     completedAt?: number
+    summaryID?: MessageID
+    colleagueCoverage?: { anchor: MessageID; included: MessageID[] }
+    colleagueReplay?: { original: MessageID; id: MessageID; evidence: ColleagueEvidence[] }
   }
 
   export type Part = SessionV1.TextPart
@@ -174,6 +178,9 @@ export namespace ChipMateCompactionStatus {
     state: Exclude<State, "running">
     store: Store
     now?: number
+    summaryID?: MessageID
+    coverage?: { anchor: MessageID; included: MessageID[] }
+    replay?: Value["colleagueReplay"]
   }) {
     if (!input.part) return undefined
     const current = yield* input.store.getPart({
@@ -192,6 +199,9 @@ export namespace ChipMateCompactionStatus {
           ...previous,
           state: input.state,
           completedAt: input.now ?? Date.now(),
+          ...(input.summaryID ? { summaryID: input.summaryID } : {}),
+          ...(input.coverage ? { colleagueCoverage: input.coverage } : {}),
+          ...(input.replay ? { colleagueReplay: input.replay } : {}),
         } satisfies Value,
       },
     })

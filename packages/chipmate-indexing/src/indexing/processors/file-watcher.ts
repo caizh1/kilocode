@@ -1,9 +1,7 @@
 import { watch as chokidarWatch, type FSWatcher as ChokidarFSWatcher } from "chokidar"
-import { stat, readFile } from "fs/promises"
-import { createHash } from "crypto"
 import path from "path"
 import { Emitter, type Disposable } from "../runtime"
-import { MAX_FILE_SIZE_BYTES, BATCH_SEGMENT_THRESHOLD, MAX_BATCH_RETRIES, INITIAL_RETRY_DELAY_MS } from "../constants"
+import { BATCH_SEGMENT_THRESHOLD, MAX_BATCH_RETRIES, INITIAL_RETRY_DELAY_MS } from "../constants"
 import { scannerExtensions } from "../shared/supported-extensions"
 import {
   type IFileWatcher,
@@ -36,12 +34,13 @@ import { fallbackCheckpointMeta, generationForFile, pointForBlock, vectorContext
 import { IndexingRunLock } from "../run-lock"
 import { constrained, type IndexingPressure } from "../memory"
 import type { IgnoreMatcher } from "../shared/load-ignore"
-import { isBinary } from "../shared/is-binary"
+import { readIndexableSource, type IndexableSource } from "../shared/indexable-file"
 import { NativeWatcher } from "./native-watcher"
 
 const log = Log.create({ service: "file-watcher" })
 const WATCHER_READY_TIMEOUT_MS = 30_000
 const GENERATION_FINALIZE_BATCH_SIZE = 64
+type PendingUpdate = { path: string; source: IndexableSource }
 
 /**
  * Implementation of the file watcher interface.
@@ -582,25 +581,19 @@ export class FileWatcher implements IFileWatcher {
   /**
    * Handles deletion phase of batch processing.
    *
-   * Deletes vector store points for explicitly deleted files and for files
-   * that changed (old points are cleared before re-upserting new ones).
+   * Clears the graph and vectors for deleted or no longer indexable files.
    */
   private async _handleBatchDeletions(
     batchResults: FileProcessingResult[],
     processedCountInBatch: number,
     totalFilesInBatch: number,
     pathsToExplicitlyDelete: string[],
-    filesToUpsertDetails: Array<{ path: string; originalType: "create" | "change" }>,
   ): Promise<{ overallBatchError?: Error; clearedPaths: Set<string>; processedCount: number }> {
     let overallBatchError: Error | undefined
     const allPathsToClearFromDB = new Set<string>(pathsToExplicitlyDelete)
 
     for (const filePath of pathsToExplicitlyDelete) {
       await this.removeFileGraph(filePath)
-    }
-
-    for (const fileDetail of filesToUpsertDetails) {
-      if (fileDetail.originalType === "change") continue
     }
 
     if (allPathsToClearFromDB.size > 0 && !this.vectorStore) {
@@ -670,7 +663,7 @@ export class FileWatcher implements IFileWatcher {
    * the resulting points for a later batch upsert.
    */
   private async _processFilesAndPrepareUpserts(
-    filesToUpsertDetails: Array<{ path: string; originalType: "create" | "change" }>,
+    filesToUpsertDetails: PendingUpdate[],
     batchResults: FileProcessingResult[],
     processedCountInBatch: number,
     totalFilesInBatch: number,
@@ -694,7 +687,7 @@ export class FileWatcher implements IFileWatcher {
           currentFile: fileDetail.path,
         })
         try {
-          const result = await this.processFile(fileDetail.path, target, true)
+          const result = await this.processFile(fileDetail.path, target, true, fileDetail.source)
           return { path: fileDetail.path, result: result, error: undefined }
         } catch (e) {
           const error = e as Error
@@ -776,7 +769,7 @@ export class FileWatcher implements IFileWatcher {
   }
 
   private async _processGraphUpdates(
-    filesToUpsertDetails: Array<{ path: string; originalType: "create" | "change" }>,
+    filesToUpsertDetails: PendingUpdate[],
     batchResults: FileProcessingResult[],
     processedCountInBatch: number,
     totalFilesInBatch: number,
@@ -786,7 +779,9 @@ export class FileWatcher implements IFileWatcher {
 
     for (let i = 0; i < filesToUpsertDetails.length; i += this.concurrency()) {
       const chunk = filesToUpsertDetails.slice(i, i + this.concurrency())
-      const settled = await Promise.allSettled(chunk.map((item) => this.processFile(item.path, "codeGraph")))
+      const settled = await Promise.allSettled(
+        chunk.map((item) => this.processFile(item.path, "codeGraph", false, item.source)),
+      )
 
       for (let index = 0; index < settled.length; index += 1) {
         const file = chunk[index]!.path
@@ -920,7 +915,7 @@ export class FileWatcher implements IFileWatcher {
 
     // Categorize events
     const pathsToExplicitlyDelete: string[] = []
-    const filesToUpsertDetails: Array<{ path: string; originalType: "create" | "change" }> = []
+    const filesToUpsertDetails: PendingUpdate[] = []
     const reverts = new Map<string, string>()
 
     for (const event of eventsToProcess.values()) {
@@ -929,31 +924,36 @@ export class FileWatcher implements IFileWatcher {
         continue
       }
 
+      const source = await readIndexableSource(event.path).catch((cause: unknown) =>
+        cause instanceof Error ? cause : new Error(String(cause)),
+      )
+      if (source instanceof Error) {
+        batchResults.push({ path: event.path, status: "local_error", error: source })
+        this.emitError("file-watcher:read", source, undefined, event.path)
+        processedCountInBatch++
+        continue
+      }
+      if ("reason" in source) {
+        pathsToExplicitlyDelete.push(event.path)
+        continue
+      }
       const cached = this.cacheManager.getHash(event.path)
-      const hash = await readFile(event.path, "utf-8")
-        .then((content) => createHash("sha256").update(content).digest("hex"))
-        .catch(() => undefined)
+      const { hash } = source
       if (cached && hash === cached) {
         batchResults.push({ path: event.path, status: "success", newHash: cached })
         processedCountInBatch++
         continue
       }
-      if (hash && hash === this.overlay?.baselineHash(event.path)) {
+      if (hash === this.overlay?.baselineHash(event.path)) {
         pathsToExplicitlyDelete.push(event.path)
         reverts.set(event.path, hash)
         if (this.graph) {
-          filesToUpsertDetails.push({
-            path: event.path,
-            originalType: event.type,
-          })
+          filesToUpsertDetails.push({ path: event.path, source })
         }
         continue
       }
 
-      filesToUpsertDetails.push({
-        path: event.path,
-        originalType: event.type,
-      })
+      filesToUpsertDetails.push({ path: event.path, source })
     }
 
     log.info("processing file watcher batch", {
@@ -969,7 +969,6 @@ export class FileWatcher implements IFileWatcher {
       processedCountInBatch,
       totalFilesInBatch,
       pathsToExplicitlyDelete,
-      filesToUpsertDetails,
     )
     overallBatchError = deletionError
     processedCountInBatch = deletionCount
@@ -1059,7 +1058,13 @@ export class FileWatcher implements IFileWatcher {
           await this.removeFileGraph(event.path)
           results.push({ path: event.path, status: "success" })
         } else {
-          results.push(await this.processFile(event.path, "codeGraph"))
+          const source = await readIndexableSource(event.path)
+          if ("reason" in source) {
+            await this.removeFileGraph(event.path)
+            results.push({ path: event.path, status: "success" })
+          } else {
+            results.push(await this.processFile(event.path, "codeGraph", false, source))
+          }
         }
       } catch (err) {
         results.push({
@@ -1091,6 +1096,7 @@ export class FileWatcher implements IFileWatcher {
     filePath: string,
     target: IndexingScanTarget = "all",
     stream = false,
+    prepared?: IndexableSource,
   ): Promise<FileProcessingResult> {
     try {
       const graphEnabled = target !== "rag"
@@ -1130,30 +1136,12 @@ export class FileWatcher implements IFileWatcher {
         }
       }
 
-      // Check file size
-      const fileStat = await stat(filePath)
-      if (fileStat.size > MAX_FILE_SIZE_BYTES) {
-        return {
-          path: filePath,
-          status: "skipped" as const,
-          reason: "File is too large",
-        }
+      const source = prepared ?? (await readIndexableSource(filePath))
+      if ("reason" in source) {
+        if (source.reason === "File is binary" && this.writeCache) this.cacheManager.deleteHash(filePath)
+        return { path: filePath, status: "skipped", reason: source.reason }
       }
-
-      // Read file content
-      const bytes = await readFile(filePath)
-      if (isBinary(bytes)) {
-        this.cacheManager.deleteHash(filePath)
-        return {
-          path: filePath,
-          status: "skipped" as const,
-          reason: "File is binary",
-        }
-      }
-      const content = bytes.toString("utf-8")
-
-      // Calculate hash
-      const newHash = createHash("sha256").update(content).digest("hex")
+      const { content, hash: newHash } = source
 
       // Check if file has changed
       if (this.cacheManager.getHash(filePath) === newHash) {

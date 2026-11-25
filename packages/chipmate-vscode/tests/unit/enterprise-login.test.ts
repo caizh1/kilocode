@@ -4,7 +4,130 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as vscode from "vscode"
+import { fingerprint, writeCheckpoint } from "@opencode-ai/core/chipmate/refresh-checkpoint"
 import { initializeEnterpriseLogin, registerEnterpriseCommand } from "../../src/services/enterprise-login"
+
+test("旧凭据过期、轮换回执丢失且存储暂不可读时，保留同账号的重新登录入口", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "chipmate-login-recover-action-"))
+  const origin = "https://recovery-action.example.test"
+  const key = `chipmate.v2.marketplace.ldap.${fingerprint(origin)}`
+  const family = fingerprint("模拟刷新")
+  const expiresAt = Date.now() + 120_000
+  const values = new Map([[key, JSON.stringify({
+    accessToken: "模拟访问", refreshToken: "模拟刷新", renewalId: family,
+    accessExpiresAt: expiresAt, refreshExpiresAt: expiresAt + 60_000,
+    user: { id: "alice", name: "测试账号" },
+  })], ["chipmate.v2.marketplace.ldap.active-origin", origin]])
+  let readable = true
+  const context = {
+    globalStorageUri: { fsPath: directory }, subscriptions: [],
+    secrets: {
+      get: async (name: string) => {
+        if (name === key && !readable) throw new Error("测试凭据暂不可读")
+        return values.get(name)
+      },
+      onDidChange: () => ({ dispose() {} }),
+    },
+  } as unknown as vscode.ExtensionContext
+  const config = spyOn(vscode.workspace, "getConfiguration").mockReturnValue({
+    inspect: () => ({ globalValue: origin }),
+  } as unknown as vscode.WorkspaceConfiguration)
+  const clock = Date.now
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    expect(url).toBe(`${origin}/api/v1/capabilities`)
+    return Response.json({ features: {} })
+  })
+  let login: Awaited<ReturnType<typeof initializeEnterpriseLogin>> | undefined
+  try {
+    login = await initializeEnterpriseLogin(context)
+    await login.require()
+    const account = login.snapshot().accountScope
+    await writeCheckpoint(directory, `${origin}:${family}`, {
+      access: fingerprint("模拟访问"), refresh: fingerprint("模拟刷新"), expiresAt, pending: true,
+    })
+    readable = false
+    Date.now = () => clock() + 121_000
+    void login.require().catch(() => undefined)
+    for (let attempt = 0; attempt < 30 && !login.snapshot().reauthenticate; attempt++) await Bun.sleep(10)
+    expect(login.snapshot()).toMatchObject({ accountScope: account, phase: "recovering", reauthenticate: true })
+  } finally {
+    Date.now = clock
+    login?.dispose()
+    fetcher.mockRestore()
+    config.mockRestore()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test.each([false, true])("主动登录从旧凭据恢复只申请一次授权，读取短暂失败：%s", async (transient) => {
+  const directory = await mkdtemp(join(tmpdir(), "chipmate-login-stale-checkpoint-"))
+  const origin = "https://stale-login.example.com"
+  const key = `chipmate.v2.marketplace.ldap.${fingerprint(origin)}`
+  const family = fingerprint("old-refresh")
+  const values = new Map([
+    ["chipmate.v2.marketplace.ldap.active-origin", origin],
+    [key, JSON.stringify({
+      accessToken: "old-access", refreshToken: "old-refresh", renewalId: family,
+      accessExpiresAt: Date.now() - 1, refreshExpiresAt: Date.now() + 60_000,
+      user: { id: "alice", name: "测试账号" },
+    })],
+  ])
+  await writeCheckpoint(directory, `${origin}:${family}`, {
+    access: fingerprint("already-renewed"), refresh: fingerprint("already-rotated"),
+    expiresAt: Date.now() + 900_000,
+  })
+  let fail = transient
+  const context = {
+    globalStorageUri: { fsPath: directory }, subscriptions: [],
+    secrets: {
+      get: async (name: string) => {
+        if (name === key && fail) {
+          fail = false
+          throw new Error("测试凭据暂时不可读")
+        }
+        return values.get(name)
+      },
+      store: async (key: string, value: string) => { values.set(key, value) },
+      delete: async (key: string) => { values.delete(key) },
+      onDidChange: () => ({ dispose() {} }),
+    },
+  } as unknown as vscode.ExtensionContext
+  const config = spyOn(vscode.workspace, "getConfiguration").mockReturnValue({
+    inspect: () => ({ globalValue: origin }),
+  } as unknown as vscode.WorkspaceConfiguration)
+  const timeout = AbortSignal.timeout
+  let originalBudget = 0
+  const clock = spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+    timeout(ms === 12_000 || (ms === 30_000 && ++originalBudget === 2) ? 100 : ms),
+  )
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(async (url) => {
+    if (url === `${origin}/api/v1/capabilities`) return Response.json({ features: {} })
+    expect(url).toBe(`${origin}/api/v1/auth/device/code`)
+    return Response.json({
+      deviceCode: "test-device", userCode: "TEST-CODE", expiresIn: 900, interval: 5,
+      verificationUriComplete: `${origin}/device`,
+    })
+  })
+  let login: Awaited<ReturnType<typeof initializeEnterpriseLogin>> | undefined
+  const external = spyOn(vscode.env, "openExternal").mockImplementation(async () => {
+    queueMicrotask(() => login?.cancelLogin())
+    return false
+  })
+  try {
+    login = await initializeEnterpriseLogin(context)
+    await Promise.all([login.login(), login.login()])
+    expect(fetcher.mock.calls.filter(([url]) => url === `${origin}/api/v1/auth/device/code`)).toHaveLength(1)
+    expect(external).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(values.get(key)!).accessToken).toBe("old-access")
+  } finally {
+    login?.dispose()
+    external.mockRestore()
+    fetcher.mockRestore()
+    clock.mockRestore()
+    config.mockRestore()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
 
 for (const base of ["http://192.0.2.10:6001", "https://login.example.com:6001", "ftp://login.example.com:6001"]) {
   test(`登录入口使用已配置的服务协议且保留失败反馈：${base}`, async () => {
@@ -61,11 +184,11 @@ test("共享登录门禁阻止命令、切换身份轮换本地能力、退出�
       get: async (key: string) => values.get(key),
       store: async (key: string, value: string) => {
         values.set(key, value)
-        for (const listener of listeners) listener({ key })
+        for (const listener of listeners) listener({ key: key.replace(/^chipmate\.v2\./, "") })
       },
       delete: async (key: string) => {
         values.delete(key)
-        for (const listener of listeners) listener({ key })
+        for (const listener of listeners) listener({ key: key.replace(/^chipmate\.v2\./, "") })
       },
       onDidChange: (callback: (event: { key: string }) => void) => {
         listeners.add(callback)

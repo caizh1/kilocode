@@ -29,6 +29,7 @@ import {
 } from "../errors"
 import { described } from "./metadata"
 import { QueryBoolean } from "./query"
+import { PromptSubmissionStatus } from "@/chipmate/session/prompt-submission" // chipmate_change
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
 import { CommandConflictError } from "@/chipmate/server/httpapi/command-error" // chipmate_change
@@ -124,6 +125,8 @@ export const SessionPaths = {
   summarize: `${root}/:sessionID/summarize`,
   prompt: `${root}/:sessionID/message`,
   promptAsync: `${root}/:sessionID/prompt_async`,
+  promptSubmission: `${root}/:sessionID/prompt_async/:messageID`, // chipmate_change
+  stopPromptSubmission: `${root}/:sessionID/prompt_async/:messageID/stop`, // chipmate_change
   command: `${root}/:sessionID/command`,
   shell: `${root}/:sessionID/shell`,
   revert: `${root}/:sessionID/revert`,
@@ -368,7 +371,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: PromptPayload,
           success: described(SessionV1.WithParts, "Created message"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, ConflictError], // chipmate_change
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.prompt",
@@ -390,6 +393,20 @@ export const SessionApi = HttpApi.make("session")
               "Create and send a new message to a session asynchronously, starting the session if needed and returning immediately.",
           }),
         ),
+        // chipmate_change start
+        HttpApiEndpoint.get("promptSubmission", SessionPaths.promptSubmission, {
+          params: { sessionID: SessionID, messageID: MessageID },
+          query: WorkspaceRoutingQuery,
+          success: PromptSubmissionStatus,
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(OpenApi.annotations({ summary: "Read the durable receipt of an editor prompt" })),
+        HttpApiEndpoint.post("stopPromptSubmission", SessionPaths.stopPromptSubmission, {
+          params: { sessionID: SessionID, messageID: MessageID },
+          query: WorkspaceRoutingQuery,
+          success: PromptSubmissionStatus,
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(OpenApi.annotations({ summary: "Stop the specified editor prompt" })),
+        // chipmate_change end
         HttpApiEndpoint.post("command", SessionPaths.command, {
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,

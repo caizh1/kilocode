@@ -26,6 +26,7 @@ import * as Truncate from "@/tool/truncate"
 import { hasIndexingPlugin } from "@chipmate/chipmate-indexing/detect"
 import { applyInternalIndexingDefaults, isInternalOffline } from "../internal-offline"
 import { InstanceState } from "@/effect/instance-state"
+import { Instance } from "@/chipmate/instance"
 import { ChipMateMemory } from "@chipmate/chipmate-memory/effect"
 import { MemoryPaths } from "@chipmate/chipmate-memory/effect/paths"
 import type { Parameters as TaskParameters } from "@/tool/task"
@@ -275,7 +276,8 @@ export namespace ChipMateToolRegistry {
           ? { analysis: true, semantic: true, document: true }
           : yield* indexingReady(loaders)
       const analysis = yield* analysisTool(deps, loaders, ready.analysis)
-      const semantic = yield* semanticTool(deps, loaders, ready.semantic)
+      // 工具定义跟随工程实例缓存。明确开启索引的工程要能在首轮扫描完成后使用同一个会话检索。
+      const semantic = yield* semanticTool(deps, loaders, ready.semantic || deps.indexing === true)
       const document = yield* documentTool(deps, loaders, true)
       const artifacts = yield* artifactTools(deps, loaders)
       const word = yield* wordTools(deps, loaders)
@@ -324,7 +326,7 @@ export namespace ChipMateToolRegistry {
   function indexingReady(loaders: Loaders) {
     return Effect.gen(function* () {
       const indexing = loaders.indexing ?? (() => import("@/chipmate/indexing"))
-      const ready = yield* Effect.tryPromise(() =>
+      const read = Instance.bind(() =>
         indexing().then(async (mod) => {
           const semantic = await Promise.resolve(mod.ChipMateIndexing.ready())
           const analysis = mod.ChipMateIndexing.analysisReady
@@ -335,7 +337,8 @@ export namespace ChipMateToolRegistry {
             : false
           return { analysis, semantic, document }
         }),
-      ).pipe(
+      )
+      const ready = yield* Effect.tryPromise(read).pipe(
         Effect.catch((err) =>
           Effect.sync(() => {
             log.warn("indexing tools unavailable", { err })
@@ -751,9 +754,13 @@ export namespace ChipMateToolRegistry {
         semantic_search: indexing?.enabled === true,
         document_search: indexing?.documents?.enabled === true,
       }
+      // 普通构建沿用索引就绪门槛，在每次模型取工具时重新检查当前工程。
+      if (!enabled && tools.some((tool) => tool.id === "semantic_search")) {
+        allow.semantic_search = indexing?.enabled !== false && (yield* indexingReady({})).semantic
+      }
       const filtered = tools.filter((tool) => {
         if (enabled && tool.id === "codebase_analysis") return allow.codebase_analysis
-        if (enabled && tool.id === "semantic_search") return allow.semantic_search
+        if (tool.id === "semantic_search") return allow.semantic_search
         if (tool.id === "document_search") return allow.document_search
         return true
       })

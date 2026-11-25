@@ -16,6 +16,7 @@ import type {
   SessionSurfaceDraftContent,
   SessionSurfaceKey,
   SessionSurfaceState,
+  SubmissionView,
 } from "../../../src/shared/session-surface"
 import { sameSessionSurfaceKey, sameSubmissionDraft, sessionSurfaceKey } from "../../../src/shared/session-surface"
 import { useVSCode } from "./vscode"
@@ -29,7 +30,11 @@ type SessionSurfaceContextValue = {
   activeKey: Accessor<SessionSurfaceKey | undefined>
   state: Accessor<SessionSurfaceState | undefined>
   draft: Accessor<SessionSurfaceDraft | undefined>
+  submissions: Accessor<SubmissionView[]>
+  pendingSubmission: Accessor<string | undefined>
   canMutate: Accessor<boolean>
+  saveFailed: Accessor<boolean>
+  retrySave: () => void
   setActive: (key: SessionSurfaceKey) => void
   switchActive: (key: SessionSurfaceKey, operationId?: string, current?: () => boolean, started?: number) => Promise<void>
   restoring: Accessor<boolean>
@@ -38,7 +43,10 @@ type SessionSurfaceContextValue = {
   traceInput: (stage: "input-ready" | "first-input") => void
   stageDraft: (content: SessionSurfaceDraftContent) => void
   updateDraft: (content: SessionSurfaceDraftContent) => number
-  commitDraft: (content: SessionSurfaceDraftContent, operationId?: string, latest?: SessionSurfaceDraftContent) => Promise<{ key: SessionSurfaceKey; revision: number }>
+  commitDraft: (content: SessionSurfaceDraftContent, operationId?: string, latest?: SessionSurfaceDraftContent, submissionId?: string) => Promise<{ key: SessionSurfaceKey; revision: number }>
+  resolveSubmission: (messageID: string, action: "restore" | "abandon") => void
+  restoreSubmission: (messageID: string) => Promise<boolean>
+  recoveringSubmission: Accessor<boolean>
   flushDraft: () => Promise<{ key: SessionSurfaceKey; clientSeq: number; revision: number }>
   openMain: () => void
   returnToSidebar: () => void
@@ -55,13 +63,16 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
   const [activeKey, setActiveKey] = createSignal<SessionSurfaceKey>()
   const [state, setState] = createSignal<SessionSurfaceState>()
   const [draft, setDraft] = createSignal<SessionSurfaceDraft>()
+  const [submissions, setSubmissions] = createSignal<{ key: SessionSurfaceKey; entries: SubmissionView[] }>()
   const [restoring, setRestoring] = createSignal(false)
+  const [recovering, setRecovering] = createSignal<SessionSurfaceKey>()
   const [bindingFailed, setBindingFailed] = createSignal(false)
   const snapshots = new Map<string, { generation: string; draft: SessionSurfaceDraft }>()
   let generation: string | undefined
   let binding: { id: string; key: SessionSurfaceKey; started: number; timeout: ReturnType<typeof setTimeout>; stop?: () => void } | undefined
   let inputOperation: { id: string; key: SessionSurfaceKey; started: number; ready?: boolean; typed?: boolean } | undefined
   let notice: ReturnType<typeof setTimeout> | undefined
+  let recovery: { operationId: string; finish: (restored: boolean) => void } | undefined
   const clearBindingWait = (keepPending = false) => {
     clearTimeout(notice)
     if (binding) {
@@ -86,6 +97,7 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     timeout: ReturnType<typeof setTimeout>
     operationId?: string
     started: number
+    queued?: boolean
     resolve: (value: { key: SessionSurfaceKey; clientSeq: number; revision: number }) => void
     reject: (reason: Error) => void
   }
@@ -93,10 +105,12 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     content: SessionSurfaceDraftContent
     serialized: string
     sentContent?: string
+    seenRestoreId?: string
     sentSeq: number
     ackedSeq: number
     revision: number
   }
+  const [failedSave, setFailedSave] = createSignal<{ key: string; sequence: number }>()
   const stagedDrafts = new Map<string, StagedDraft>()
   const terminalSequences = new Map<number, { key: SessionSurfaceKey; status: "acked" | "rejected" }>()
   const pendingAcks = new Map<number, Set<PendingAck>>()
@@ -148,7 +162,7 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
 
   const waitForAck = (key: SessionSurfaceKey, sequence: number, kind: DraftTraceKind, timeoutMessage: string, operationId?: string, timeoutMs = props.ackTimeoutMs ?? 5000) =>
     new Promise<{ key: SessionSurfaceKey; clientSeq: number; revision: number }>((resolve, reject) => {
-      const timeout = setTimeout(() => {
+      const expire = () => {
         const pending = pendingAcks.get(sequence)
         if (pending) {
           for (const waiter of pending) {
@@ -160,6 +174,11 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
         }
         if (operationId) vscode.trace({ stage: "draft-timeout", operationId, sessionID: key.id, draftKind: kind, clientSeq: sequence, elapsed: performance.now() - waiter.started })
         reject(new Error(timeoutMessage))
+      }
+      const timeout = setTimeout(() => {
+        // 已进入宿主写入队列的发送继续等原序号回执，仅延后一次。拒绝或换窗仍立即结束。
+        if (waiter.queued) waiter.timeout = setTimeout(expire, timeoutMs * 2)
+        else expire()
       }, timeoutMs)
       const waiter: PendingAck = { key, kind, timeout, operationId, started: performance.now(), resolve, reject }
       const pending = pendingAcks.get(sequence) ?? new Set<PendingAck>()
@@ -227,6 +246,7 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
       content: next.content,
       serialized,
       sentContent: serialized,
+      seenRestoreId: next.restoreId,
       sentSeq: staged?.sentSeq ?? 0,
       ackedSeq: staged?.sentSeq ?? 0,
       revision: next.revision,
@@ -260,7 +280,10 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
       if (terminal?.status === "acked" && sameSessionSurfaceKey(terminal.key, message.key)) return
       rememberTerminal(message.clientSeq, message.key, "rejected")
       const staged = stagedDrafts.get(sessionSurfaceKey(message.key))
-      if (staged?.sentSeq === message.clientSeq) staged.sentContent = undefined
+      if (staged?.sentSeq === message.clientSeq) {
+        staged.sentContent = undefined
+        setFailedSave({ key: sessionSurfaceKey(message.key), sequence: message.clientSeq })
+      }
     }
     if (message.operationId) vscode.trace({
       stage: "draft-consumed", operationId: message.operationId, sessionID: message.key.id,
@@ -290,12 +313,23 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
       }
       persistPanelState()
     }
+    const failed = failedSave()
+    if (message.draftKind !== "barrier" && failed?.key === sessionSurfaceKey(message.key) && message.clientSeq >= failed.sequence) {
+      setFailedSave(undefined)
+    }
     resolvePendingAcks(message)
   }
 
   const handleDraftMessage = (message: ExtensionMessage) => {
     if (message.type === "sessionSurface.draft.snapshot") {
       applyDraftSnapshot(message.draft)
+      return true
+    }
+    if (message.type === "sessionSurface.draft.saving") {
+      for (const waiter of pendingAcks.get(message.clientSeq) ?? []) {
+        if (waiter.kind === "write" && waiter.operationId === message.operationId && sameSessionSurfaceKey(waiter.key, message.key))
+          waiter.queued = true
+      }
       return true
     }
     if (message.type === "sessionSurface.draft.flushRequested") {
@@ -351,6 +385,14 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
   }
 
   const unsubscribe = vscode.onMessage((message) => {
+    if (message.type === "sessionSurface.submission.restored") {
+      if (recovery?.operationId === message.operationId) recovery.finish(message.restored)
+      return
+    }
+    if (message.type === "sessionSurface.submissions" && sameSessionSurfaceKey(activeKey(), message.key)) {
+      setSubmissions({ key: message.key, entries: message.entries })
+      return
+    }
     if (message.type === "sessionSurface.bootstrap") {
       clearBindingWait()
       snapshots.clear()
@@ -392,6 +434,7 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     }
   })
   onCleanup(() => {
+    recovery?.finish(false)
     clearBindingWait()
     rejectPendingAcks("会话界面已关闭")
     vscode.setSessionSurfaceCredential(undefined)
@@ -427,12 +470,12 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     persistPanelState()
   }
 
-  const retryBinding = (existing?: string) => {
+  const retryBinding = (existing?: string, started?: number) => {
     const key = activeKey()
     if (!key || !bindingFailed()) return
     const operationId = existing ?? crypto.randomUUID()
     if (!existing) vscode.trace({ stage: "switch-click", operationId, sessionID: key.id, targetSessionID: key.id })
-    setActive(key, operationId)
+    setActive(key, operationId, started)
   }
 
   const isDurable = () => {
@@ -443,17 +486,27 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     return !!staged && staged.ackedSeq === staged.sentSeq && staged.serialized === staged.sentContent
   }
 
+  const isCleanMirror = () => {
+    const key = activeKey()
+    const owner = state()
+    const snapshot = draft()
+    if (!key || owner?.phase !== "main" || owner.token || owner.storageMaintenance ||
+      !sameSessionSurfaceKey(key, owner.key) || !snapshot || !sameSessionSurfaceKey(key, snapshot.key)) return false
+    const staged = stagedDrafts.get(sessionSurfaceKey(key))
+    return !staged || (staged.ackedSeq === staged.sentSeq && sameSubmissionDraft(staged.content, snapshot.content))
+  }
+
   let switchQueue = Promise.resolve()
   const switchActive = (key: SessionSurfaceKey, operationId?: string, current = () => true, started?: number) => {
     const next = switchQueue.catch(() => undefined).then(async () => {
       if (!current()) return
       if (sameSessionSurfaceKey(activeKey(), key)) {
-        if (bindingFailed()) retryBinding(operationId)
+        if (bindingFailed()) retryBinding(operationId, started)
         else if (operationId) vscode.trace({ stage: "switch-skipped", operationId, sessionID: key.id })
         return
       }
       if (activeKey() && !binding && !bindingFailed()) {
-        if (!isDurable()) {
+        if (!isDurable() && !isCleanMirror()) {
           const deadline = performance.now() + (props.ackTimeoutMs ?? 5000)
           do {
             const remaining = deadline - performance.now()
@@ -490,13 +543,14 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
       content,
       serialized: JSON.stringify(content),
       sentContent: previous?.sentContent,
+      seenRestoreId: previous?.seenRestoreId,
       sentSeq: previous?.sentSeq ?? 0,
       ackedSeq: previous?.ackedSeq ?? 0,
       revision: Math.max(previous?.revision ?? 0, draft()?.revision ?? 0),
     })
   }
 
-  const updateDraft = (content: SessionSurfaceDraftContent, operationId?: string) => {
+  const updateDraft = (content: SessionSurfaceDraftContent, operationId?: string, submissionId?: string) => {
     stageDraft(content)
     const key = activeKey()
     const token = state()?.token
@@ -508,18 +562,19 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
       staged.sentContent = staged.serialized
     }
     if (operationId) vscode.trace({ stage: "draft-request", operationId, sessionID: key.id, draftKind: "write", clientSeq })
-    vscode.postMessage({ type: "sessionSurface.draft.update", key, clientSeq, token, content, operationId })
+    vscode.postMessage({ type: "sessionSurface.draft.update", key, clientSeq, token, content, operationId, submissionId,
+      seenRestoreId: staged?.seenRestoreId })
     return clientSeq
   }
 
-  const commitDraft = (content: SessionSurfaceDraftContent, operationId?: string, latest = content) => {
+  const commitDraft = (content: SessionSurfaceDraftContent, operationId?: string, latest = content, submissionId?: string) => {
     const key = activeKey()
     if (props.unmanaged && key) return Promise.resolve({ key, revision: draft()?.revision ?? 0 })
     const current = state()
     if (!key || !current?.token || !sameSessionSurfaceKey(key, current.key)) {
       return Promise.reject(new Error("当前会话尚未取得写入权限"))
     }
-    const sequence = updateDraft(content, operationId)
+    const sequence = updateDraft(content, operationId, submissionId)
     if (!sameSubmissionDraft(latest, content)) updateDraft(latest)
     return waitForAck(key, sequence, "write", "草稿提交超时，请重试", operationId).then(({ key: committedKey, revision }) => ({
       key: committedKey,
@@ -557,6 +612,34 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     return current.phase === "sidebar" || current.phase === "main"
   })
 
+  const restoreSubmission = async (messageID: string) => {
+    const key = activeKey()
+    const token = state()?.token
+    if (!key || !token || !canMutate() || recovering()) return false
+    const operationId = crypto.randomUUID()
+    setRecovering(key)
+    try {
+      const { revision } = await flushDraft(operationId)
+      const current = state()?.token
+      const staged = stagedDrafts.get(sessionSurfaceKey(key))
+      if (!sameSessionSurfaceKey(key, activeKey()) || current?.generation !== token.generation || current.epoch !== token.epoch ||
+        (staged && (staged.serialized !== staged.sentContent || staged.sentSeq > staged.ackedSeq))) return false
+      const result = new Promise<boolean>((resolve) => {
+        const timeout = setTimeout(() => recovery?.finish(false), 15_000)
+        recovery = { operationId, finish: (restored) => { clearTimeout(timeout); resolve(restored) } }
+      })
+      vscode.postMessage({ type: "sessionSurface.submission.restore", key, messageID, revision, operationId, token })
+      return await result
+    } catch {
+      // 保存失败时不发恢复请求，输入继续留在原界面。
+      return false
+    } finally {
+      recovery = undefined
+      setRecovering(undefined)
+    }
+  }
+
+  const currentSubmissions = () => sameSessionSurfaceKey(activeKey(), submissions()?.key) ? submissions()?.entries ?? [] : []
   const value: SessionSurfaceContextValue = {
     id,
     kind,
@@ -565,6 +648,16 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     state,
     draft,
     canMutate,
+    saveFailed: () => {
+      const key = activeKey()
+      return !!key && failedSave()?.key === sessionSurfaceKey(key)
+    },
+    retrySave: () => {
+      const key = activeKey()
+      if (!key || !canMutate()) return
+      const staged = stagedDrafts.get(sessionSurfaceKey(key))
+      if (staged) updateDraft(staged.content)
+    },
     setActive,
     switchActive,
     restoring,
@@ -574,6 +667,20 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     stageDraft,
     updateDraft,
     commitDraft,
+    restoreSubmission,
+    recoveringSubmission: () => !!recovering() && sameSessionSurfaceKey(recovering(), activeKey()),
+    submissions: currentSubmissions,
+    pendingSubmission: () => {
+      const pending = currentSubmissions().filter((item) => item.state === "sending")
+      return pending.length === 1 ? pending[0]?.messageID : undefined
+    },
+    resolveSubmission: (messageID, action) => {
+      if (action === "restore") { void restoreSubmission(messageID); return }
+      const key = activeKey()
+      const token = state()?.token
+      if (!key || !token) return
+      vscode.postMessage({ type: "sessionSurface.submission.abandon", key, messageID, token })
+    },
     flushDraft,
     openMain: () => {
       const key = activeKey()

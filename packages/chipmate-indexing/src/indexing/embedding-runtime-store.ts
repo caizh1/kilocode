@@ -1,7 +1,8 @@
 import { createHash } from "crypto"
-import { mkdir, readFile, rename, writeFile } from "fs/promises"
+import { mkdir, readFile } from "fs/promises"
 import path from "path"
 import type { EmbeddingRuntimeProfile } from "./interfaces/embedder"
+import { writeIndexMetadata } from "./write-index-metadata"
 
 export class EmbeddingRuntimeStore {
   private readonly file: string
@@ -22,9 +23,7 @@ export class EmbeddingRuntimeStore {
 
   async save(profile: EmbeddingRuntimeProfile): Promise<void> {
     await mkdir(path.dirname(this.file), { recursive: true })
-    const temp = `${this.file}.${globalThis.crypto.randomUUID()}.tmp`
-    await writeFile(temp, JSON.stringify(profile), "utf8")
-    await rename(temp, this.file)
+    await writeIndexMetadata(this.file, profile)
   }
 }
 

@@ -1,5 +1,5 @@
+import { enterpriseLogin, initializeEnterpriseLogin, registerEnterpriseCommand } from "./services/enterprise-login"
 import { sideChatMetadata } from "./shared/side-chat"
-import { initializeEnterpriseLogin, registerEnterpriseCommand } from "./services/enterprise-login"
 import { initializeDiagnostics, diagnostic } from "./services/diagnostics/record"
 import { initializeDiagnosticService } from "./services/diagnostics/service"
 import { disposeAppearance } from "./appearance"
@@ -53,6 +53,7 @@ import { registerStorageDiagnostics } from "./chipmate/storage-migration/diagnos
 import { migratePackagedModelState } from "./migration/packaged-model-state"
 import { registerChatHistoryMigration } from "./commands/chat-history-migration"
 import { SessionSurfaceCoordinator } from "./services/session-surface/coordinator"
+import { resolveMainEditorPanelState, restoreEditorPanel } from "./services/session-surface/restore-panel"
 import { SessionForkCoordinator } from "./services/session-fork/coordinator"
 import {
   sameSessionSurfaceKey,
@@ -64,6 +65,7 @@ import { registerScheduler } from "./services/scheduler"
 import { registerPrAutopilot } from "./services/pr-autopilot"
 import { registerPatentRadar } from "./patent-radar/register"
 import { registerEnterpriseAccountCommand } from "./chipmate-provider/enterprise-account-title"
+import { registerColleagueToolbar } from "./chipmate-provider/colleague-toolbar"
 
 let agentManager: AgentManagerProvider | undefined
 let connection: ChipMateConnectionService | undefined
@@ -151,10 +153,25 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
   const login = await initializeEnterpriseLogin(context)
   const connectionService = new ChipMateConnectionService(context)
   connection = connectionService
-  context.subscriptions.push(login.onDidChange(state => { if (!state.authenticated && !state.expired) void connectionService.suspendForLogin().catch(() => console.warn("[ChipMate New] 登录失效后的后台停止未完成；旧转发能力已撤销")) }))
+  context.subscriptions.push(
+    vscode.window.onDidChangeWindowState(state => { if (state.focused) login.checkRenewal() }),
+    { dispose: connectionService.onStateChange(state => { if (state === "connected") login.checkRenewal() }) },
+  )
+  context.subscriptions.push(login.onDidChange(state => {
+    if (state.phase === "required") void connectionService.suspendForLogin().catch(() =>
+      console.warn("[ChipMate New] 登录失效后的后台停止未完成；旧转发能力已撤销"))
+  }))
   initializeDiagnosticService(context, connectionService)
   context.subscriptions.push(registerTurnChangesEdits(connectionService))
   const sessionSurfaces = new SessionSurfaceCoordinator(context)
+  connectionService.sessionSurfaces = sessionSurfaces
+  const initialLogin = login.snapshot()
+  sessionSurfaces.setAccount(initialLogin.authenticated ? initialLogin.accountScope : undefined)
+  sessionSurfaces.connectSubmissions(connectionService)
+  context.subscriptions.push(login.onDidChange(state => {
+    if (state.loggedOut) sessionSurfaces.setAccount()
+    else if (state.authenticated && state.accountScope) sessionSurfaces.setAccount(state.accountScope)
+  }))
   const sessionForks = new SessionForkCoordinator(context, connectionService)
   context.subscriptions.push(sessionSurfaces, sessionForks)
   const notebookBridge = createNotebookBridge(connectionService)
@@ -382,27 +399,37 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
     vscode.window.registerWebviewPanelSerializer("chipmate.v2.TabPanel", {
       deserializeWebviewPanel(panel: vscode.WebviewPanel, state: unknown) {
         const saved = resolveMainEditorPanelState(state)
-        return attachMainEditorPanel({
+        restoreEditorPanel({
           panel,
-          key: saved.key,
           saved,
-          context,
-          connectionService,
-          agentManagerProvider,
-          tabPanels,
-          diffVirtualProvider,
-          remoteService,
-          autoApprove,
-          sessionSurfaces,
-          sessionForks,
-          sourceProvider: provider,
-          restored: true,
-        }).then(() => undefined)
+          login,
+          openLogin: async () => {
+            await vscode.commands.executeCommand("chipmate.v2.SidebarProvider.focus")
+            await login.login()
+          },
+          attach: (scope) => attachMainEditorPanel({
+            panel,
+            key: saved.key,
+            saved: { ...saved, enterpriseAccountScope: scope },
+            context,
+            connectionService,
+            agentManagerProvider,
+            tabPanels,
+            diffVirtualProvider,
+            remoteService,
+            autoApprove,
+            sessionSurfaces,
+            sessionForks,
+            sourceProvider: provider,
+            restored: true,
+          }).then(() => undefined),
+        })
+        return Promise.resolve()
       },
     }),
   )
 
-  const openMainEditor = (key: SessionSurfaceKey, options?: Pick<MainEditorDependencies, "beside" | "selection">) =>
+  const openMainEditor = (key: SessionSurfaceKey, options?: Pick<MainEditorDependencies, "beside" | "selection" | "session">) =>
     openChipMateInMainEditor({
       ...options,
       key,
@@ -542,6 +569,7 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
     registerEnterpriseCommand("chipmate.v2.sidebarTitle.plusButtonClicked", () => {
       track("new_task", "chipmate.v2.plusButtonClicked")
     }),
+    ...registerColleagueToolbar(() => provider.openColleagueChat()),
     registerEnterpriseCommand("chipmate.v2.sidebarTitle.historyButtonClicked", () => {
       track("history", "chipmate.v2.historyButtonClicked")
     }),
@@ -859,20 +887,21 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
 
 export async function deactivate() {
   shuttingDown = true
+  const presence = enterpriseLogin()?.shutdownPresence()
   try {
     await agentManager?.shutdown()
   } finally {
     // VS Code 只等待 deactivate 的 Promise；订阅中的异步注销可能被宿主退出打断。
-    await connection?.dispose()
+    await Promise.all([connection?.dispose(), presence])
     connection = undefined
     TelemetryProxy.getInstance().shutdown()
   }
 }
 
 type MainEditorDependencies = {
+  key: SessionSurfaceKey
   beside?: boolean
   selection?: string
-  key: SessionSurfaceKey
   context: vscode.ExtensionContext
   connectionService: ChipMateConnectionService
   agentManagerProvider: AgentManagerProvider
@@ -883,6 +912,7 @@ type MainEditorDependencies = {
   sessionSurfaces: SessionSurfaceCoordinator
   sessionForks: SessionForkCoordinator
   sourceProvider: ChipMateProvider
+  session?: Awaited<ReturnType<ChipMateProvider["getSessionInfo"]>>
 }
 
 type AttachMainEditorDependencies = MainEditorDependencies & {
@@ -891,13 +921,41 @@ type AttachMainEditorDependencies = MainEditorDependencies & {
   restored: boolean
 }
 
+function trackMainEditorTitle(panel: vscode.WebviewPanel, initialTitle?: string) {
+  const login = enterpriseLogin()
+  const scope = login?.snapshot().accountScope
+  const render = panelTitleHandler(panel, "ChipMate · ")
+  let title = initialTitle
+  const refresh = () => {
+    const auth = login?.snapshot()
+    if (auth && (!auth.authenticated || auth.accountScope !== scope)) {
+      panel.title = "ChipMate · 恢复会话"
+      return
+    }
+    if (title) render(title)
+  }
+  return {
+    update(value: string) {
+      title = value
+      refresh()
+    },
+    subscribe() {
+      refresh()
+      const subscription = login?.onDidChange(refresh)
+      return () => subscription?.dispose()
+    },
+  }
+}
+
 async function openChipMateInMainEditor(input: MainEditorDependencies): Promise<boolean> {
   const existing = input.sessionSurfaces.panel(input.key)
   if (existing) {
     existing.reveal(existing.viewColumn, false)
     return true
   }
+  const generation = input.sessionSurfaces.generation
   if (!(await flushSessionSurfaceOwner(input.sessionSurfaces, input.key, "无法在主编辑区打开该会话"))) return false
+  if (generation !== input.sessionSurfaces.generation) return false
   const sideColumn = input.beside
     ? [...input.tabPanels].find(([panel, provider]) => panel.viewColumn !== undefined && provider.isSideChat())?.[0].viewColumn
     : undefined
@@ -919,24 +977,34 @@ async function openChipMateInMainEditor(input: MainEditorDependencies): Promise<
   })
 }
 
+function seedSideChat(provider: ChipMateProvider, selection?: string) {
+  if (!selection) return
+  const quote = selection.split("\n").map((line) => `> ${line}`).join("\n")
+  provider.postMessage({ type: "setChatBoxMessage", text: `${quote}\n\n` })
+}
+
 async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promise<boolean> {
+  const generation = input.sessionSurfaces.generation
+  let closed = false
+  const ownershipChanged = () => closed || input.sessionSurfaces.generation !== generation
   const prior = input.sessionSurfaces.panel(input.key)
   if (prior && prior !== input.panel) {
     prior.reveal(prior.viewColumn, false)
     input.panel.dispose()
     return true
   }
-  if (input.restored) input.sessionSurfaces.prepareRestore(input.key)
+  const sidebar = input.sessionSurfaces.stateForSurface("sidebar")
+  if (input.restored && !sameSessionSurfaceKey(sidebar?.key, input.key)) input.sessionSurfaces.prepareRestore(input.key)
   const panel = input.panel
   panel.iconPath = {
     light: vscode.Uri.joinPath(input.context.extensionUri, "assets", "icons", "chipmate-light.svg"),
     dark: vscode.Uri.joinPath(input.context.extensionUri, "assets", "icons", "chipmate-dark.svg"),
   }
   const surfaceId = `main:${randomUUID()}`
+  const title = trackMainEditorTitle(panel, input.saved.title)
   let side = false
-  const title = panelTitleHandler(panel, "ChipMate · ")
   const tabProvider = new ChipMateProvider(input.context.extensionUri, input.connectionService, input.context, {
-    tabTitle: (value) => title(side ? "侧边对话" : value),
+    tabTitle: (value) => title.update(side ? "侧边对话" : value),
     projectDirectory: input.saved.directory,
     surface: {
       id: surfaceId,
@@ -965,58 +1033,82 @@ async function attachMainEditorPanel(input: AttachMainEditorDependencies): Promi
     panel.dispose()
     return false
   }
-  let session: Awaited<ReturnType<ChipMateProvider["getSessionInfo"]>>
-  if (input.key.kind === "session") {
-    const directory = input.saved.directory ?? input.sourceProvider.getSessionDirectories().get(input.key.id)
-    if (directory) tabProvider.setSessionDirectory(input.key.id, directory)
-    session = await input.sourceProvider.getSessionInfo(input.key.id)
-    if (!session) {
-      input.sessionSurfaces.releasePanel(input.key, panel)
-      input.sessionSurfaces.claimSidebar(input.key)
-      tabProvider.dispose()
-      panel.dispose()
-      void vscode.window.showErrorMessage("无法在主编辑区打开该会话：会话不存在或当前不可访问。")
-      return false
-    }
-    side = !!sideChatMetadata(session.metadata)
-    tabProvider.registerSession(session, true)
-    title(side ? "侧边对话" : session.title || "新会话")
-  }
-  tabProvider.resolveWebviewPanel(panel)
-  input.tabPanels.set(panel, tabProvider)
-  // 订阅由面板自己的 emitter 管理。放入扩展级 subscriptions 会让已关闭
-  // 面板的 disposable 闭包继续持有 provider，直到整个扩展宿主退出。
+  const stopTitle = title.subscribe()
   panel.onDidDispose(() => {
+    closed = true
+    stopTitle()
     input.sessionSurfaces.releasePanelFor(panel)
     input.tabPanels.delete(panel)
     tabProvider.dispose()
   })
+  const mount = () => {
+    tabProvider.resolveWebviewPanel(panel)
+    input.tabPanels.set(panel, tabProvider)
+  }
+  if (input.restored) mount()
+  let session: Awaited<ReturnType<ChipMateProvider["getSessionInfo"]>>
+  if (input.key.kind === "session") {
+    const directory = input.saved.directory ?? input.sourceProvider.getSessionDirectories().get(input.key.id)
+    if (directory) tabProvider.setSessionDirectory(input.key.id, directory)
+    session = input.session ?? await input.sourceProvider.getSessionInfo(input.key.id)
+    if (ownershipChanged()) return false
+    if (!session && !input.restored) {
+      input.sessionSurfaces.claimSidebar(input.key)
+      panel.dispose()
+      void vscode.window.showErrorMessage("无法在主编辑区打开该会话：会话不存在或当前不可访问。")
+      return false
+    }
+    if (session) {
+      side = !!sideChatMetadata(session.metadata)
+      tabProvider.registerSession(session, true)
+      if (side) title.update("侧边对话")
+    }
+  }
+  if (!input.restored) mount()
+  return finishMainEditorAttach(input, tabProvider, surfaceId, session, ownershipChanged)
+}
+
+async function finishMainEditorAttach(
+  input: AttachMainEditorDependencies,
+  tabProvider: ChipMateProvider,
+  surfaceId: string,
+  session: Awaited<ReturnType<ChipMateProvider["getSessionInfo"]>>,
+  ownershipChanged: () => boolean,
+) {
+  const panel = input.panel
   let key = input.sessionSurfaces.resolveKey(input.key)
   try {
     const draftRevision = await input.sessionSurfaces.loadDraftRevision(key)
-    await tabProvider.waitForReady()
+    if (key.kind === "session") await tabProvider.waitForReady()
+    if (ownershipChanged()) return false
     key = input.sessionSurfaces.resolveKey(key)
     await input.sessionSurfaces.waitForSurfaceReady(surfaceId, key, draftRevision)
     if (session) {
       tabProvider.registerSession(session, true)
       await tabProvider.loadMessages(session.id)
     }
+    if (ownershipChanged()) return false
     key = input.sessionSurfaces.resolveKey(key)
     input.sessionSurfaces.prepareMain(key)
     await input.sessionSurfaces.flushOwner(key)
+    if (ownershipChanged()) return false
     key = input.sessionSurfaces.resolveKey(key)
     const latestDraftRevision = await input.sessionSurfaces.loadDraftRevision(key)
     await input.sessionSurfaces.waitForSurfaceReady(surfaceId, key, latestDraftRevision)
+    if (ownershipChanged()) return false
     const claimed = input.sessionSurfaces.claimMain(key, surfaceId)
     await input.sessionSurfaces.waitForSurfaceReady(surfaceId, key, latestDraftRevision, claimed.token?.epoch)
-    if (input.selection) {
-      const quote = input.selection.split("\n").map((line) => `> ${line}`).join("\n")
-      tabProvider.postMessage({ type: "setChatBoxMessage", text: `${quote}\n\n` })
-    }
+    if (ownershipChanged()) return false
+    seedSideChat(tabProvider, input.selection)
     panel.reveal(panel.viewColumn, false)
     return true
   } catch (error) {
+    if (ownershipChanged()) return false
     console.error("[ChipMate New] 会话打开主编辑区失败", error)
+    if (input.restored) {
+      void vscode.window.showWarningMessage("会话恢复暂未完成，原标签和草稿已保留。")
+      return false
+    }
     input.sessionSurfaces.claimSidebar(key)
     input.sessionSurfaces.releasePanelFor(panel)
     panel.dispose()
@@ -1097,36 +1189,6 @@ async function flushSessionSurfaceOwner(
   }
 }
 
-function resolveMainEditorPanelState(value: unknown): MainEditorPanelStateV1 {
-  if (value && typeof value === "object") {
-    const state = value as Partial<MainEditorPanelStateV1> & { sidebarActiveSessionTabID?: unknown }
-    if (
-      state.sessionSurfaceVersion === 1 &&
-      state.key?.id &&
-      (state.key.kind === "session" || state.key.kind === "draft")
-    ) {
-      return {
-        sessionSurfaceVersion: 1,
-        key: state.key,
-        directory: typeof state.directory === "string" ? state.directory : undefined,
-        title: typeof state.title === "string" ? state.title : undefined,
-        draftRevision: typeof state.draftRevision === "number" ? state.draftRevision : 0,
-      }
-    }
-    if (typeof state.sidebarActiveSessionTabID === "string") {
-      return {
-        sessionSurfaceVersion: 1,
-        key: { kind: "session", id: state.sidebarActiveSessionTabID },
-        draftRevision: 0,
-      }
-    }
-  }
-  return {
-    sessionSurfaceVersion: 1,
-    key: { kind: "draft", id: `main-pending:${randomUUID()}` },
-    draftRevision: 0,
-  }
-}
 
 /**
  * Add extension commands to terminal.integrated.commandsToSkipShell so they

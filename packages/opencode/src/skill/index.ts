@@ -1,6 +1,7 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import path from "path"
+import { Bus } from "@/bus" // chipmate_change
 import { randomUUID } from "crypto" // chipmate_change
 import { pathToFileURL } from "url"
 import { Effect, Layer, Context, Schema } from "effect"
@@ -18,7 +19,8 @@ import { ConfigMarkdown } from "@/config/markdown"
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { Glob } from "@opencode-ai/core/util/glob"
 import { Discovery } from "./discovery"
-import { lstat, mkdir, rename, rm, writeFile } from "fs/promises" // chipmate_change
+import { lstat, rename, rm } from "fs/promises" // chipmate_change
+import { materializeBuiltinSkill } from "../chipmate/skills/materialize" // chipmate_change
 import { BUILTIN_SKILLS } from "../chipmate/skills/builtin" // chipmate_change
 import { primaryPaths } from "../chipmate/primary-worktree" // chipmate_change
 import { ProductProfile } from "../chipmate/product-profile" // chipmate_change
@@ -28,6 +30,8 @@ import { Flag } from "@opencode-ai/core/flag/flag" // chipmate_change
 import { validateInstalledSkill } from "@/chipmate/skill/identity" // chipmate_change
 import { escapeHtml } from "@/util/html"
 import { trustedInProject } from "../chipmate/skill/trust" // chipmate_change
+import { autoDiscoverProjectSkills, skillCatalog, skillMessage, SkillRecoveryRequested, waitForSkill, type SkillResolution } from "@/chipmate/skill/project-catalog" // chipmate_change
+import { checkSkillWriteSnapshot, replaceSkillDirectory, skillWriteSnapshot, type SkillWriteVersion } from "@opencode-ai/core/chipmate/skill-write" // chipmate_change
 
 const CLAUDE_EXTERNAL_DIR = ".claude"
 const AGENTS_EXTERNAL_DIR = ".agents"
@@ -96,6 +100,7 @@ type Match = {
   trusted: boolean
   root?: string
   sourceRoot?: string
+  skillReference?: (file: string) => void
 }
 
 type DiscoveryState = {
@@ -111,12 +116,13 @@ type ScanState = {
 
 export interface Interface {
   readonly get: (name: string) => Effect.Effect<Info | undefined>
+  readonly resolve: (name: string, deadline?: number) => Effect.Effect<SkillResolution<Info>> // chipmate_change
   readonly require: (name: string) => Effect.Effect<Info, NotFoundError>
   readonly all: () => Effect.Effect<Info[]>
   readonly dirs: () => Effect.Effect<string[]>
   readonly available: (agent?: Agent.Info) => Effect.Effect<Info[]>
   readonly refresh: (scope: "project" | "global") => Effect.Effect<void> // chipmate_change
-  readonly remove: (location: string, scope: "project" | "global") => Effect.Effect<void, Error> // chipmate_change
+  readonly remove: (location: string, scope: "project" | "global", expected?: SkillWriteVersion) => Effect.Effect<void, Error> // chipmate_change
 }
 
 // chipmate_change start
@@ -128,6 +134,7 @@ const add = Effect.fnUntraced(function* (state: State, match: Match, events: Eve
     try: () =>
       ConfigMarkdown.parse(match.path, {
         trusted: match.trusted,
+        skillReference: match.skillReference,
         fileScope: match.trusted || !match.root ? undefined : { root: match.root, source: match.path },
         sourceScope: match.trusted || !source ? undefined : { root: source, source: match.path },
       }),
@@ -137,8 +144,10 @@ const add = Effect.fnUntraced(function* (state: State, match: Match, events: Eve
     Effect.catch(
       Effect.fnUntraced(function* (err) {
         const message = FrontmatterError.isInstance(err) ? err.data.message : `Failed to parse skill ${match.path}` // chipmate_change
-        const { Session } = yield* Effect.promise(() => import("@/session/session"))
-        yield* events.publish(Session.Event.Error, { error: new NamedError.Unknown({ message }).toObject() })
+        if (!match.skillReference) { // chipmate_change
+          const { Session } = yield* Effect.promise(() => import("@/session/session"))
+          yield* events.publish(Session.Event.Error, { error: new NamedError.Unknown({ message }).toObject() })
+        } // chipmate_change
         yield* Effect.logError("failed to load skill", { skill: match.path, error: err }) // chipmate_change
         return undefined
       }),
@@ -156,15 +165,15 @@ const add = Effect.fnUntraced(function* (state: State, match: Match, events: Eve
       catch: (err) => err,
     }).pipe(
       Effect.catch((err) =>
-        Effect.logWarning("invalid ChipMate skill identity", { skill: match.path, err }).pipe(
-          Effect.as(undefined),
-        ),
+        Effect.logWarning("invalid ChipMate skill identity", { skill: match.path, err }).pipe(Effect.as(undefined)),
       ),
     )
     if (!identity?.valid) {
       const message = identity?.message ?? `Failed to validate Skill identity: ${match.path}`
-      const { Session } = yield* Effect.promise(() => import("@/session/session"))
-      yield* events.publish(Session.Event.Error, { error: new NamedError.Unknown({ message }).toObject() })
+      if (!match.skillReference) {
+        const { Session } = yield* Effect.promise(() => import("@/session/session"))
+        yield* events.publish(Session.Event.Error, { error: new NamedError.Unknown({ message }).toObject() })
+      }
       yield* Effect.logWarning("ignored invalid ChipMate skill", { skill: match.path, message })
       return
     }
@@ -243,21 +252,7 @@ const discoverSkills = Effect.fnUntraced(function* (
   const state: ScanState = { matches: new Map(), dirs: new Set() } // chipmate_change
   const projectRoot = worktree === "/" ? directory : worktree // chipmate_change - project substitution boundary
 
-  // chipmate_change start - ChipMate discovers only its fixed global and current-project Skill roots
-  if (ProductProfile.chipmate) {
-    const global = ProductProfile.config()!
-    yield* scan(state, global, "skills/*/SKILL.md", { scope: "global", trusted: true })
-    if (!Flag.CHIPMATE_DISABLE_PROJECT_CONFIG) {
-      const local = ProductProfile.project(projectRoot)
-      yield* scan(state, local, "skills/*/SKILL.md", {
-        scope: "project",
-        root: projectRoot,
-        sourceRoot: projectRoot,
-      })
-    }
-    return { matches: Array.from(state.matches.values()), dirs: Array.from(state.dirs) }
-  }
-  // chipmate_change end
+  if (ProductProfile.chipmate) return { matches: [], dirs: [] } // chipmate_change - fixed roots use the market-aware catalog
 
   const externalDirs: string[] = []
   if (!disableExternalSkills) {
@@ -351,7 +346,7 @@ const loadSkills = Effect.fnUntraced(function* (
 ) {
   // chipmate_change start - seed built-in skills before discovery so user skills can override
   for (const skill of BUILTIN_SKILLS) {
-    const location = yield* Effect.promise(() => materializeBuiltinSkill(skill))
+    const location = yield* Effect.promise(() => materializeBuiltinSkill(skill, Global.Path.cache))
     if (location !== BUILTIN_LOCATION) state.dirs.add(path.dirname(location))
     state.skills[skill.name] = {
       name: skill.name,
@@ -368,32 +363,6 @@ const loadSkills = Effect.fnUntraced(function* (
   yield* Effect.logInfo("init", { count: Object.keys(state.skills).length })
 })
 
-// chipmate_change start - materialize complex built-in skills so references/scripts/templates are readable offline
-async function materializeBuiltinSkill(skill: (typeof BUILTIN_SKILLS)[number]): Promise<string> {
-  if (!skill.files || Object.keys(skill.files).length === 0) return BUILTIN_LOCATION
-
-  const root = path.join(Global.Path.cache, "builtin-skills", skill.name)
-  await rm(root, { recursive: true, force: true })
-  await mkdir(root, { recursive: true })
-  await writeFile(path.join(root, "SKILL.md"), skill.content, "utf8")
-
-  for (const [relative, content] of Object.entries(skill.files)) {
-    if (!isSafeBuiltinSkillRelativePath(relative)) continue
-    const target = path.join(root, relative)
-    await mkdir(path.dirname(target), { recursive: true })
-    await writeFile(target, content, "utf8")
-  }
-
-  return path.join(root, "SKILL.md")
-}
-
-function isSafeBuiltinSkillRelativePath(relative: string): boolean {
-  if (!relative || path.isAbsolute(relative)) return false
-  const normalized = path.normalize(relative)
-  if (normalized.startsWith("..") || normalized.includes(`..${path.sep}`)) return false
-  return normalized === relative
-}
-// chipmate_change end
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Skill") {}
 
@@ -407,6 +376,7 @@ const layer = Layer.effect(
     const global = yield* Global.Service
     const flags = yield* RuntimeFlags.Service
     const git = yield* Git.Service // chipmate_change
+    const bus = yield* Bus.Service // chipmate_change
     const discovered = yield* InstanceState.make(
       Effect.fn("Skill.discovery")(function* (ctx) {
         return yield* discoverSkills(
@@ -429,30 +399,122 @@ const layer = Layer.effect(
       }),
     )
 
+    // chipmate_change start
+    const load = (root?: string) => (manifest: string, reference: (file: string) => void) =>
+      Effect.gen(function* () {
+        const entry: State = { skills: {}, dirs: new Set() }
+        yield* add(
+          entry,
+          {
+            path: manifest,
+            scanRoot: path.dirname(path.dirname(manifest)),
+            trusted: !root,
+            root,
+            sourceRoot: root,
+            skillReference: root ? reference : undefined,
+          },
+          events,
+        )
+        return Object.values(entry.skills)[0]
+      })
+    const catalog = (base: string, root?: string) => Effect.sync(() =>
+      skillCatalog(base, load(root), Boolean(root) && autoDiscoverProjectSkills(), ProductProfile.config()!, (id, owner) =>
+        bus.publish(SkillRecoveryRequested, { id, owner, scope: root ? "project" : "global" }),
+      ),
+    )
+    const installed = yield* InstanceState.make(() => catalog(path.join(ProductProfile.config()!, "skills")))
+    const local = yield* InstanceState.make((ctx) => {
+      const root = ctx.worktree === "/" ? ctx.directory : ctx.worktree
+      return catalog(ProductProfile.project(root, "skills"), root)
+    })
+    let globalGeneration = 0
+    const generation = yield* InstanceState.make(() => Effect.succeed({ value: 0 }))
+    const effective = Effect.fnUntraced(function* (name: string): Effect.fn.Return<SkillResolution<Info>> {
+      if (ProductProfile.chipmate) {
+        const project = Flag.CHIPMATE_DISABLE_PROJECT_CONFIG ? undefined : yield* InstanceState.get(local)
+        const current = yield* (project?.read(name) ?? Effect.succeed({ status: "missing" } as const))
+        if (current.status !== "missing") return current
+        const global = yield* InstanceState.get(installed)
+        const shared = yield* global.read(name)
+        if (project) {
+          const latest = yield* project.read(name)
+          if (latest.status !== "missing") return latest
+        }
+        if (shared.status !== "missing") return shared
+      }
+      const base = yield* InstanceState.get(state)
+      if (!Object.hasOwn(base.skills, name)) return { status: "missing" }
+      return { status: "ready", skill: base.skills[name] }
+    })
+    const read = Effect.fnUntraced(function* (name: string) {
+      if (!ProductProfile.chipmate) return yield* effective(name)
+      const state = yield* InstanceState.get(generation)
+      const project = state.value
+      const global = globalGeneration
+      const result = yield* effective(name)
+      if (state.value === project && globalGeneration === global) return result
+      const latestProject = state.value
+      const latestGlobal = globalGeneration
+      const latest = yield* effective(name)
+      if (state.value !== latestProject || globalGeneration !== latestGlobal) return { status: "unavailable" } as const
+      return latest
+    })
+    const resolve = (name: string, deadline?: number) =>
+      deadline === undefined ? read(name) : waitForSkill(read(name), deadline)
+
+    const named = Effect.fnUntraced(function* (name: string) {
+      const result = yield* resolve(name, performance.now() + 2_000)
+      if (result.status === "ready") return result.skill
+      if (result.status === "missing") return
+      return yield* Effect.die(new Error(skillMessage(name, result.status)))
+    })
+    // chipmate_change end
+
     const get = Effect.fn("Skill.get")(function* (name: string) {
-      const s = yield* InstanceState.get(state)
-      return s.skills[name]
+      return yield* named(name) // chipmate_change
     })
 
     const require = Effect.fn("Skill.require")(function* (name: string) {
-      const s = yield* InstanceState.get(state)
-      const info = s.skills[name]
+      const info = yield* named(name) // chipmate_change
       if (info) return info
-      return yield* new NotFoundError({ name, available: Object.keys(s.skills).toSorted() })
+      return yield* new NotFoundError({ name, available: (yield* all()).map((skill) => skill.name).toSorted() })
     })
 
+    // chipmate_change start - enumerate against the same refresh generation
+    const enumerate = Effect.fnUntraced(function* () {
+      const base = yield* InstanceState.get(state)
+      if (!ProductProfile.chipmate) return Object.values(base.skills)
+      const global = yield* InstanceState.get(installed)
+      const project = Flag.CHIPMATE_DISABLE_PROJECT_CONFIG ? undefined : yield* InstanceState.get(local)
+      const names = new Set([
+        ...Object.keys(base.skills),
+        ...(yield* global.names.pipe(Effect.orDie)),
+        ...(project ? yield* project.names.pipe(Effect.orDie) : []),
+      ])
+      const results = yield* Effect.forEach(names, read, { concurrency: 16 })
+      return results.flatMap((result) => result.status === "ready" ? [result.skill] : [])
+    })
+    // chipmate_change end
     const all = Effect.fn("Skill.all")(function* () {
-      const s = yield* InstanceState.get(state)
-      return Object.values(s.skills)
+      // chipmate_change start
+      const state = yield* InstanceState.get(generation)
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const project = state.value
+        const global = globalGeneration
+        const found = yield* enumerate()
+        if (state.value === project && globalGeneration === global) return found
+      }
+      return yield* Effect.die(new Error("Skill 列表已变更，请重试"))
+      // chipmate_change end
     })
 
     const dirs = Effect.fn("Skill.dirs")(function* () {
+      if (ProductProfile.chipmate) return (yield* all()).filter((skill) => skill.location !== BUILTIN_LOCATION).map((skill) => path.dirname(skill.location)) // chipmate_change
       return (yield* InstanceState.get(discovered)).dirs
     })
 
     const available = Effect.fn("Skill.available")(function* (agent?: Agent.Info) {
-      const s = yield* InstanceState.get(state)
-      const list = Object.values(s.skills).toSorted((a, b) => a.name.localeCompare(b.name))
+      const list = (yield* all()).toSorted((a, b) => a.name.localeCompare(b.name)) // chipmate_change
       if (!agent) return list
       return list.filter((skill) => Permission.evaluate("skill", skill.name, agent.permission).action !== "deny")
     })
@@ -460,19 +522,26 @@ const layer = Layer.effect(
     // chipmate_change start - refresh only Skill discovery/state without disposing the workspace instance
     const refresh = Effect.fn("Skill.refresh")(function* (scope: "project" | "global") {
       if (scope === "global") {
+        globalGeneration++
+        yield* ScopedCache.invalidateAll(installed.cache)
+        yield* ScopedCache.invalidateAll(local.cache)
         yield* ScopedCache.invalidateAll(discovered.cache)
         yield* ScopedCache.invalidateAll(state.cache)
         return
       }
+      const current = yield* InstanceState.get(generation)
+      current.value++
+      yield* InstanceState.invalidate(local)
+      yield* InstanceState.invalidate(installed)
       yield* InstanceState.invalidate(discovered)
       yield* InstanceState.invalidate(state)
     })
 
     // remove only a currently discovered user skill and refresh both caches atomically
-    const remove = Effect.fn("Skill.remove")(function* (location: string, scope: "project" | "global") {
+    const remove = Effect.fn("Skill.remove")(function* (location: string, scope: "project" | "global", expected?: SkillWriteVersion) {
       const resolved = path.resolve(location)
-      const current = yield* InstanceState.get(state)
-      const item = Object.values(current.skills).find(
+      const current = yield* all()
+      const item = current.find(
         (skill) => skill.location !== BUILTIN_LOCATION && path.resolve(skill.location) === resolved,
       )
       if (!item) return yield* Effect.fail(new Error("skill is not currently discovered or is not removable"))
@@ -501,7 +570,12 @@ const layer = Layer.effect(
         return yield* Effect.fail(new Error("skill directory must match the skill name"))
       }
       const matches = (yield* InstanceState.get(discovered)).matches
-      const match = matches.find((match) => path.resolve(match.path) === resolved)
+      const fixed = ProductProfile.chipmate
+        ? [ProductProfile.project(ctx.worktree === "/" ? ctx.directory : ctx.worktree), ProductProfile.config()!].find(
+            (root) => path.join(root, "skills", item.name, "SKILL.md") === resolved,
+          )
+        : undefined
+      const match = fixed ? { scanRoot: fixed } : matches.find((match) => path.resolve(match.path) === resolved)
       if (!match) return yield* Effect.fail(new Error("skill is not present in the current discovery snapshot"))
       const nested = matches.some((match) => {
         if (path.resolve(match.path) === resolved) return false
@@ -540,61 +614,84 @@ const layer = Layer.effect(
         return yield* Effect.fail(new Error("cannot remove a skill through a symbolic link"))
       }
 
-      const tomb = path.join(dir, `.SKILL.md.removing-${randomUUID()}`)
-      yield* Effect.tryPromise({
-        try: () => rename(resolved, tomb),
-        catch: (err) => (err instanceof Error ? err : new Error(String(err))),
-      })
-
-      yield* Effect.gen(function* () {
+      if (fixed) {
+        yield* Effect.tryPromise({
+          try: async () => {
+            const base = path.dirname(dir)
+            const selected = expected ?? await skillWriteSnapshot(base, item.name)
+            await replaceSkillDirectory({
+              base, id: item.name, recovery: ProductProfile.config()!,
+              check: () => checkSkillWriteSnapshot(base, item.name, selected),
+            })
+          },
+          catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+        }).pipe(Effect.uninterruptible)
         yield* refresh(scope)
-        const fresh = yield* InstanceState.get(state)
-        if (Object.values(fresh.skills).some((skill) => path.resolve(skill.location) === resolved)) {
-          return yield* Effect.fail(new Error("skill remained discoverable after removal"))
-        }
-      }).pipe(
-        Effect.catch((err) =>
-          Effect.gen(function* () {
-            yield* Effect.tryPromise({
-              try: () => rename(tomb, resolved),
-              catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
-            })
-            yield* refresh(scope)
-            return yield* Effect.fail(err)
-          }),
-        ),
-      )
+        return
+      }
+      yield* removeDiscoveredSkill().pipe(Effect.uninterruptible)
 
-      yield* Effect.tryPromise({
-        try: async () => {
-          await rm(dir, { recursive: true, force: false })
-          await lstat(dir).then(
-            () => Promise.reject(new Error("skill directory still exists after removal")),
-            (err: NodeJS.ErrnoException) => {
-              if (err.code !== "ENOENT") return Promise.reject(err)
-            },
-          )
-        },
-        catch: (err) => (err instanceof Error ? err : new Error(String(err))),
-      }).pipe(
-        Effect.catch((err) =>
-          Effect.gen(function* () {
-            yield* Effect.tryPromise({
-              try: () => rename(tomb, resolved),
-              catch: (cause) =>
-                new Error(
-                  `failed to remove skill directory: ${err.message}; rollback failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-                ),
-            })
+      function removeDiscoveredSkill() {
+        return Effect.gen(function* () {
+          const tomb = path.join(dir, `.SKILL.md.removing-${randomUUID()}`)
+          yield* Effect.tryPromise({
+            try: () => rename(resolved, tomb),
+            catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+          })
+
+          yield* Effect.gen(function* () {
             yield* refresh(scope)
-            return yield* Effect.fail(new Error(`failed to remove skill directory: ${err.message}`))
-          }),
-        ),
-      )
+            const present = Object.values((yield* InstanceState.get(state)).skills).some(
+              (skill) => path.resolve(skill.location) === resolved,
+            )
+            if (present) {
+              return yield* Effect.fail(new Error("skill remained discoverable after removal"))
+            }
+          }).pipe(
+            Effect.catch((err) =>
+              Effect.gen(function* () {
+                yield* Effect.tryPromise({
+                  try: () => rename(tomb, resolved),
+                  catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+                })
+                yield* refresh(scope)
+                return yield* Effect.fail(err)
+              }),
+            ),
+          )
+
+          yield* Effect.tryPromise({
+            try: async () => {
+              await rm(dir, { recursive: true, force: false })
+              await lstat(dir).then(
+                () => Promise.reject(new Error("skill directory still exists after removal")),
+                (err: NodeJS.ErrnoException) => {
+                  if (err.code !== "ENOENT") return Promise.reject(err)
+                },
+              )
+            },
+            catch: (err) => (err instanceof Error ? err : new Error(String(err))),
+          }).pipe(
+            Effect.catch((err) =>
+              Effect.gen(function* () {
+                yield* Effect.tryPromise({
+                  try: () => rename(tomb, resolved),
+                  catch: (cause) =>
+                    new Error(
+                      `failed to remove skill directory: ${err.message}; rollback failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+                    ),
+                })
+                yield* refresh(scope)
+                return yield* Effect.fail(new Error(`failed to remove skill directory: ${err.message}`))
+              }),
+            ),
+          )
+        })
+      }
     })
     // chipmate_change end
 
-    return Service.of({ get, require, all, dirs, available, refresh, remove }) // chipmate_change
+    return Service.of({ get, resolve, require, all, dirs, available, refresh, remove }) // chipmate_change
   }),
 )
 
@@ -628,7 +725,7 @@ export function fmt(list: Info[], opts: { verbose: boolean }) {
 export const node = LayerNode.make({
   service: Service,
   layer: layer,
-  deps: [Discovery.node, Config.node, EventV2Bridge.node, FSUtil.node, Global.node, RuntimeFlags.node, Git.node], // chipmate_change
+  deps: [Discovery.node, Config.node, EventV2Bridge.node, FSUtil.node, Global.node, RuntimeFlags.node, Git.node, Bus.node], // chipmate_change
 })
 export const defaultLayer = Layer.suspend(() => AppNodeBuilder.build(node))
 

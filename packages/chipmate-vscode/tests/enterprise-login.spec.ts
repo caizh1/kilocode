@@ -9,7 +9,7 @@ test("manual-authorization-layout", async ({ page }) => {
   await page.evaluate(() => window.postMessage({
     type: "enterpriseAuthState",
     state: {
-      authenticated: false, authenticating: true,
+      authenticated: false, authenticating: true, phase: "recovering", reauthenticate: true,
       device: { url: `https://login.example.com/device?user_code=${"A".repeat(120)}`, userCode: "TEST-CODE", browser: "failed" },
     },
   }, "*"))
@@ -70,7 +70,7 @@ test("preserves login messages, pending state and error recovery", async ({ page
   const login = page.getByRole("button", { name: "LDAP 登录" })
   await login.focus()
   await page.keyboard.press("Enter")
-  await expect(page.getByRole("button", { name: "等待浏览器授权…" })).toBeDisabled()
+  await expect(page.getByRole("button", { name: "正在检查 LDAP 登录…" })).toBeDisabled()
   await page.keyboard.press("Enter")
   expect((await messages()).filter((item) => item === "enterpriseAuthLogin")).toHaveLength(1)
 
@@ -115,6 +115,35 @@ test("keeps keyboard access and long errors usable when zoomed", async ({ page }
     expect(bounds!.x).toBeGreaterThanOrEqual(0)
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320)
   }
+})
+
+test("LDAP 恢复时保持工作界面挂载，切换账号时丢弃旧界面状态", async ({ page }) => {
+  await page.addInitScript(() => {
+    let saved: unknown
+    Object.assign(window, { acquireVsCodeApi: () => ({
+      postMessage: () => {},
+      getState: () => saved,
+      setState: (next: unknown) => { saved = next },
+    }) })
+  })
+  await page.goto(story)
+  await expect(page.getByRole("button", { name: "LDAP 登录", exact: true })).toBeVisible()
+  const show = (state: Record<string, unknown>) =>
+    page.evaluate((value) => window.postMessage({ type: "enterpriseAuthState", state: value }, "*"), state)
+
+  await show({ authenticated: true, phase: "ready", accountScope: "A", name: "账号甲" })
+  const workspace = page.getByText("登录成功")
+  await expect(workspace).toBeVisible()
+  await workspace.evaluate(element => element.setAttribute("data-previous-view", "true"))
+  await show({ authenticated: false, phase: "recovering", accountScope: "A", name: "账号甲", expired: true })
+  await expect(page.getByText("正在恢复 LDAP 登录…")).toBeVisible()
+  await expect(workspace).toHaveAttribute("data-previous-view", "true")
+  await expect(page.getByRole("button", { name: "LDAP 登录", exact: true })).toHaveCount(0)
+  await show({ authenticated: true, phase: "ready", accountScope: "A", name: "账号甲" })
+  await expect(workspace).toHaveAttribute("data-previous-view", "true")
+  await show({ authenticated: true, phase: "ready", accountScope: "B", name: "账号乙" })
+  await expect(page.getByText("账号乙")).toBeVisible()
+  await expect(workspace).not.toHaveAttribute("data-previous-view", "true")
 })
 
 for (const theme of ["dark-modern", "light-modern", "hc-black"]) {

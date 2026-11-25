@@ -75,7 +75,7 @@ export const DocumentSearchTool = Tool.define(
           ChipMateIndexing.searchDocuments(params.query, {
             ...(prefix ? { directoryPrefix: prefix } : {}),
             maxResults,
-          }, signal),
+          }, signal, ctx.sessionID),
         )
         if (!ChipMateIndexing.documentReady()) return unavailable(maxPackChars, undefined, ctx.agent)
         const state = (yield* Effect.promise(() => ChipMateIndexing.current())).pipelines?.documents.state

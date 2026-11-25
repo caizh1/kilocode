@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  on,
   onCleanup,
   onMount,
   type Accessor,
@@ -12,7 +13,7 @@ import {
 import { useServer } from "./server"
 import { useSession } from "./session"
 import { useVSCode } from "./vscode"
-import { measureWebviewStall } from "./conversation-trace"
+import { inputEventStart, measureWebviewStall } from "./conversation-trace"
 import {
   PENDING_TAB_PREFIX,
   addPendingTab,
@@ -27,12 +28,7 @@ import {
   tabsForCreatedSession,
   type LocalTabState,
 } from "../utils/local-tabs"
-import {
-  deletePendingDraft,
-  discardPendingDraft,
-  isPendingSend,
-  promotePendingDraftDiscard,
-} from "../utils/draft-store"
+import { useDraftStore } from "./enterprise"
 import { moveTab, reorderTabs } from "../utils/tab-order"
 import { useSessionSurface } from "./session-surface"
 import { sameSessionSurfaceKey, type SessionSurfaceKey } from "../../../src/shared/session-surface"
@@ -41,18 +37,20 @@ import { showToast } from "@chipmate/chipmate-ui/toast"
 interface LocalTabsState extends Record<string, unknown> {
   sidebarSessionTabIDs?: string[]
   sidebarActiveSessionTabID?: string
+  sidebarSessionTitles?: Record<string, string>
 }
 
 interface LocalTabsValue {
   ids: Accessor<string[]>
   active: Accessor<string | undefined>
+  knownTitle: (id: string) => string | undefined
   selecting: Accessor<string | undefined>
   waitingForSelection: Accessor<boolean>
   pending: Accessor<string | undefined>
   add: () => Promise<string | undefined>
   open: (id: string) => Promise<boolean>
   openAfter: (source: string, id: string) => Promise<boolean>
-  select: (id: string) => Promise<boolean>
+  select: (id: string, event?: MouseEvent | KeyboardEvent) => Promise<boolean>
   close: (id: string) => Promise<boolean>
   closeOthers: (id: string) => Promise<boolean>
   previewCloud: (id: string) => void
@@ -66,6 +64,12 @@ const LocalTabsContext = createContext<LocalTabsValue>()
 const same = (left: string[], right: string[]) => left.length === right.length && left.every((id, i) => right[i] === id)
 
 export const LocalTabsProvider: ParentComponent = (props) => {
+  const {
+    deletePendingDraft,
+    discardPendingDraft,
+    isPendingSend,
+    promotePendingDraftDiscard,
+  } = useDraftStore()
   const vscode = useVSCode()
   const server = useServer()
   const session = useSession()
@@ -75,6 +79,7 @@ export const LocalTabsProvider: ParentComponent = (props) => {
   const init = restoreTabs(saved?.sidebarSessionTabIDs, saved?.sidebarActiveSessionTabID, pending)
   const [ids, setIds] = createSignal(init.ids)
   const [active, setActive] = createSignal(init.active)
+  const [titles, setTitles] = createSignal(saved?.sidebarSessionTitles ?? {})
   const [selecting, setSelecting] = createSignal<string>()
   const [waitingForSelection, setWaitingForSelection] = createSignal(false)
   let selection = 0
@@ -144,10 +149,12 @@ export const LocalTabsProvider: ParentComponent = (props) => {
     return id && isDraftTab(id) ? id : undefined
   })
 
-  const select = (id: string) => {
+  const select = (id: string, event?: MouseEvent | KeyboardEvent) => {
+    const handled = performance.now()
+    const input = inputEventStart(event, handled)
+    const started = input ?? handled
     const operationId = crypto.randomUUID()
     const selected = ++selection
-    const started = performance.now()
     const currentSelection = () => selected === selection
     const stop = measureWebviewStall((elapsed) => vscode.trace({ stage: "webview-stall", operationId, elapsed }))
     setSelecting(id)
@@ -156,6 +163,10 @@ export const LocalTabsProvider: ParentComponent = (props) => {
       if (currentSelection()) setWaitingForSelection(true)
     }, 200)
     vscode.trace({ stage: "switch-click", operationId, sessionID: active(), targetSessionID: id })
+    if (input !== undefined) vscode.trace({
+      stage: "switch-input-queue", operationId, targetSessionID: id, elapsed: handled - input,
+      result: event?.type === "keydown" ? "键盘切换" : "鼠标切换",
+    })
     return enqueue(async () => {
       try {
         if (!currentSelection() || !ids().includes(id)) {
@@ -283,7 +294,7 @@ export const LocalTabsProvider: ParentComponent = (props) => {
 
   let restored = false
   createEffect(() => {
-    if (restored || !server.isConnected()) return
+    if (restored || !(session.canReadSessions ?? server.isConnected)()) return
     restored = true
     if (real().length > 0) session.loadSessions()
     const id = active()
@@ -307,15 +318,28 @@ export const LocalTabsProvider: ParentComponent = (props) => {
   })
 
   let timer: ReturnType<typeof setTimeout> | undefined
+  createEffect(() => {
+    const sessions = new Map(session.sessions().map(item => [item.id, item.title]))
+    const tabs = ids()
+    setTitles(previous => {
+      const next = Object.fromEntries(tabs.flatMap(id => {
+        const title = sessions.get(id) ?? previous[id]
+        return title === undefined ? [] : [[id, title]]
+      }))
+      return Object.keys(previous).length === Object.keys(next).length &&
+        Object.entries(next).every(([id, title]) => previous[id] === title) ? previous : next
+    })
+  })
   const persist = () => {
     const tabs = ids()
     const selected = active()
     const prev = vscode.getState<LocalTabsState>() ?? {}
-    vscode.setState({ ...prev, sidebarSessionTabIDs: tabs, sidebarActiveSessionTabID: selected })
+    vscode.setState({ ...prev, sidebarSessionTabIDs: tabs, sidebarActiveSessionTabID: selected, sidebarSessionTitles: titles() })
   }
   createEffect(() => {
     ids()
     active()
+    titles()
     clearTimeout(timer)
     timer = setTimeout(persist, 300)
   })
@@ -324,6 +348,26 @@ export const LocalTabsProvider: ParentComponent = (props) => {
   createEffect(() => {
     vscode.postMessage({ type: "sidebar.openSessions", sessionIDs: real() })
   })
+
+  createEffect(on(() => session.sessionInventory?.(), (listed) => {
+    if (!listed) return
+    const pinned = surface.pinnedKey()
+    if (surface.kind() === "main-editor" && pinned) {
+      apply({ ids: [pinned.id], active: pinned.id })
+      focusBound(pinned.id)
+      return
+    }
+    const before = active()
+    for (const id of listed) fresh.delete(id)
+    const next = reconcileTabs(
+      current(),
+      [...listed, ...fresh],
+      pending,
+      isDraftTab,
+    )
+    apply(next)
+    if (before !== next.active) focusDirect(next.active)
+  }))
 
   onMount(() => {
     const cleanup = vscode.onMessage((message) => {
@@ -359,26 +403,6 @@ export const LocalTabsProvider: ParentComponent = (props) => {
         if (activate) setCloud(undefined)
         return
       }
-      if (message.type === "sessionsLoaded") {
-        const pinned = surface.pinnedKey()
-        if (surface.kind() === "main-editor" && pinned) {
-          apply({ ids: [pinned.id], active: pinned.id })
-          focusBound(pinned.id)
-          return
-        }
-        const before = active()
-        const listed = message.sessions.map((item) => item.id)
-        for (const id of listed) fresh.delete(id)
-        const next = reconcileTabs(
-          current(),
-          [...listed, ...(message.preserveSessionIds ?? []), ...fresh],
-          pending,
-          isDraftTab,
-        )
-        apply(next)
-        if (before !== next.active) focusDirect(next.active)
-        return
-      }
       if (message.type === "sessionDeleted") {
         fresh.delete(message.sessionID)
         const before = active()
@@ -395,6 +419,7 @@ export const LocalTabsProvider: ParentComponent = (props) => {
       value={{
         ids,
         active,
+        knownTitle: id => titles()[id],
         pending: activePending,
         selecting,
         waitingForSelection,

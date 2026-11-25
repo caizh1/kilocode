@@ -18,7 +18,7 @@ import CustomProviderDialog from "./CustomProviderDialog"
 import ProviderConnectDialog from "./ProviderConnectDialog"
 import ProviderSelectDialog from "./ProviderSelectDialog"
 import { isPopularProvider, providerIcon, providerNoteKey, sortProviders } from "./provider-catalog"
-import { disabledProviderOptions, providersWithChipMateFallback, visibleConnectedIds } from "./provider-visibility"
+import { configuredProviderRows, disabledProviderOptions, providersWithChipMateFallback, visibleConnectedIds } from "./provider-visibility"
 import { isCustomProviderPackage, CHIPMATE_PROVIDER_ID } from "../../../../src/shared/provider-model"
 import {
   internalOfflineProviderDefaults,
@@ -91,6 +91,10 @@ const ProvidersTab: Component<ProvidersTabProps> = (props) => {
   })
   const hasConnectedProviders = createMemo(() => !!connectedChipMate() || connectedProviders().length > 0)
 
+  const savedProviders = createMemo(() =>
+    configuredProviderRows(config().provider, connectedProviders().map((item) => item.id), config().disabled_providers),
+  )
+
   const popularProviders = createMemo(() => {
     if (internal) return []
     const connected = new Set(provider.connected())
@@ -145,7 +149,7 @@ const ProvidersTab: Component<ProvidersTabProps> = (props) => {
   function editProvider(item: Provider) {
     const cfg = config().provider?.[item.id]
     if (!cfg) return
-    dialog.show(() => <CustomProviderDialog existing={{ providerID: item.id, name: item.name, config: cfg }} />)
+    dialog.show(() => <CustomProviderDialog existing={{ providerID: item.id, name: cfg.name || item.name, config: cfg }} />)
   }
 
   function editInternalProvider() {
@@ -203,9 +207,15 @@ const ProvidersTab: Component<ProvidersTabProps> = (props) => {
     updateConfig({ disabled_providers: next })
   }
 
+  function configuredName(item: Provider) {
+    const saved = config().provider?.[item.id]
+    return isCustomProviderPackage(saved?.npm) && saved?.name ? saved.name : item.name
+  }
+
   function displayName(item: Provider) {
-    const duplicate = Object.values(providers()).some((other) => other.id !== item.id && other.name === item.name)
-    return duplicate ? `${item.name}（${item.id}）` : item.name
+    const name = configuredName(item)
+    const duplicate = Object.values(providers()).some((other) => other.id !== item.id && configuredName(other) === name)
+    return duplicate ? `${name}（${item.id}）` : name
   }
 
   function disabledName(id: string) {
@@ -371,6 +381,28 @@ const ProvidersTab: Component<ProvidersTabProps> = (props) => {
 
       <Show when={!connectedChipMate() && internalChipMate()}>
         {(item) => <Card>{internalChipMateEntry(item())}</Card>}
+      </Show>
+
+      <Show when={savedProviders().length > 0}>
+        <h4 style={{ "margin-top": "16px", "margin-bottom": "8px" }}>{language.t("settings.providers.section.configured")}</h4>
+        <Card>
+          <For each={savedProviders()}>
+            {([id, saved]) => (
+              <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px", "min-width": "0" }}>
+                <span>{saved.name || id}</span>
+                <Show when={providers()[id]}>
+                  {(item) => (
+                    <Show when={canDisconnect(item())}>
+                      <Button size="large" variant="ghost" onClick={() => editProvider(item())}>
+                        {language.t("provider.custom.edit.title")}
+                      </Button>
+                    </Show>
+                  )}
+                </Show>
+              </div>
+            )}
+          </For>
+        </Card>
       </Show>
 
       {/* Connected providers, with ChipMate first when it is actually connected. */}

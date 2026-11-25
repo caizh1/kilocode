@@ -8,6 +8,16 @@ export function registerEnterpriseAccountCommand(open: () => void) {
   return vscode.commands.registerCommand(ENTERPRISE_ACCOUNT_COMMAND, open)
 }
 
+function statisticsBadge(state: LoginState): vscode.ViewBadge {
+  const statistics = state.authenticated ? state.statistics : undefined
+  const count = statistics?.pending || statistics?.lost || 0
+  if (!count) return { value: 0, tooltip: "" }
+  return {
+    value: count,
+    tooltip: `待上报 ${statistics?.pending ?? 0}，记录缺失 ${statistics?.lost ?? 0}${statistics?.error ? `，${statistics.error}` : ""}`,
+  }
+}
+
 export function bindEnterpriseAccountTitle(
   view: Pick<vscode.WebviewView, "title" | "description" | "badge" | "onDidDispose" | "show">,
   login: { snapshot: () => LoginState; onDidChange: vscode.Event<LoginState> } | undefined,
@@ -19,18 +29,11 @@ export function bindEnterpriseAccountTitle(
   const update = (state: LoginState) => {
     if (disposed) return
     // 单视图容器隐藏 description，并自动在 title 前添加产品名，避免重复品牌。
-    view.title = state.authenticated ? state.name?.trim() || "企业账户" : label
+    const name = state.name?.trim() || (state.authenticated ? "企业账户" : label)
+    view.title = name
     view.description = undefined
-    const statistics = state.authenticated ? state.statistics : undefined
-    const count = statistics?.pending || statistics?.lost || 0
     // 旧版 VS Code 对 undefined 会保留旧角标，显式零值会替换旧角标且不显示数字。
-    view.badge =
-      count > 0
-        ? {
-            value: count,
-            tooltip: `待上报 ${statistics?.pending ?? 0}，记录缺失 ${statistics?.lost ?? 0}${statistics?.error ? `，${statistics.error}` : ""}`,
-          }
-        : { value: 0, tooltip: "" }
+    view.badge = statisticsBadge(state)
   }
   const flush = () => {
     if (disposed || !pending) return

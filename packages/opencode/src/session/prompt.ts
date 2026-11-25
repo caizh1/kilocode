@@ -1,3 +1,5 @@
+import { colleagueSession } from "@/chipmate/session/colleague-history" // chipmate_change
+import { colleagueAnchor, colleagueReplayProof, withColleagueContext, withColleagueEvidence, type ColleagueContextInput } from "@/chipmate/session/colleague-context" // chipmate_change
 import { conversationDiagnostic } from "@/chipmate/session/conversation-diagnostics" // chipmate_change
 import { isScheduledTurn } from "@/chipmate/scheduler/execution" // chipmate_change
 import { takeRateLimitOptIn } from "@/chipmate/session/rate-limit" // chipmate_change
@@ -109,6 +111,7 @@ import { UltraVerify } from "@/chipmate/agent/ultra-verify" // chipmate_change
 import { DocumentAgentScope } from "@/chipmate/document-agent/scope" // chipmate_change
 import { RepositoryCache } from "@opencode-ai/core/repository-cache" // chipmate_change
 import { SessionResume } from "@/chipmate/session-resume" // chipmate_change
+import type { PromptSubmission } from "@/chipmate/session/prompt-submission" // chipmate_change
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -161,6 +164,7 @@ export interface Interface {
   // chipmate_change start - prompt can fail on unmet agent requirements
   readonly prompt: (
     input: PromptInput,
+    submission?: PromptSubmission,
   ) => Effect.Effect<SessionV1.WithParts, Image.Error | Agent.RequirementBlockedError>
   // chipmate_change end
   readonly loop: (input: LoopInput) => Effect.Effect<SessionV1.WithParts>
@@ -840,7 +844,7 @@ export const layer = Layer.effect(
       return yield* provider.defaultModel().pipe(Effect.orDie)
     })
 
-    const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (input: PromptInput) {
+    const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (input: PromptInput, submission?: PromptSubmission) { // chipmate_change
       const agentName = input.agent
       const ag = agentName ? yield* agents.get(agentName) : yield* agents.defaultInfo()
       if (!ag) {
@@ -1442,14 +1446,29 @@ export const layer = Layer.effect(
         })
       }
 
-      yield* sessions.updateMessage(info)
-      for (const part of parts) yield* sessions.updatePart(part)
+      // chipmate_change start - use the same history events for a complete prompt receipt
+      const write = Effect.gen(function* () {
+        yield* sessions.updateMessage(info)
+        for (const part of parts) yield* sessions.updatePart(part)
+      })
+      if (submission) {
+        yield* submission.commit(write.pipe(Effect.andThen(Effect.gen(function* () {
+          const saved = yield* MessageV2.get({ sessionID: info.sessionID, messageID: info.id }).pipe(
+            Effect.provideService(Database.Service, database),
+            Effect.orDie,
+          )
+          const ids = new Set(saved.parts.map((part) => part.id))
+          if (saved.info.role !== "user" || parts.some((part) => !ids.has(part.id)))
+            return yield* Effect.die("用户消息的持久化部件不完整")
+        }))))
+      } else yield* write
+      // chipmate_change end
 
       return { info, parts }
     }, Effect.scoped)
 
     const prompt: Interface["prompt"] = Effect.fn("SessionPrompt.prompt")(
-      function* (input: PromptInput) {
+      function* (input: PromptInput, submission?: PromptSubmission) { // chipmate_change
         conversationDiagnostic("cli-received", { sessionID: input.sessionID, messageID: input.messageID }) // chipmate_change
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
@@ -1468,13 +1487,30 @@ export const layer = Layer.effect(
               return undefined
             }
           }
-          return yield* createUserMessage({ ...input, parts: rateLimit.parts })
+          return yield* (
+            submission?.resumed
+              ? MessageV2.get({ sessionID: input.sessionID, messageID: input.messageID! }).pipe(
+                Effect.provideService(Database.Service, database),
+                Effect.orDie,
+                Effect.flatMap((saved) => saved.info.role === "user"
+                  ? Effect.succeed({ info: saved.info, parts: saved.parts })
+                  : Effect.die("已保存的提问记录无法继续执行")),
+              )
+              : createUserMessage({ ...input, parts: rateLimit.parts }, submission)
+          )
         }))
         if (!message) return yield* lastAssistant(input.sessionID)
         conversationDiagnostic("user-created", { sessionID: input.sessionID, messageID: message.info.id, role: "user" }) // chipmate_change
         const rateLimitRetryFor = rateLimit.enabled && !session.parentID ? message.info.id : undefined
         // chipmate_change end
         yield* sessions.touch(input.sessionID)
+
+        // chipmate_change start - a stopped submission is kept in history without starting work
+        if (submission && (yield* submission.stopRequested)) {
+          yield* submission.stopped
+          return message
+        }
+        // chipmate_change end
 
         const permissions: PermissionV1.Rule[] = []
         for (const [t, enabled] of Object.entries(input.tools ?? {})) {
@@ -1508,15 +1544,22 @@ export const layer = Layer.effect(
           input.sessionID,
           message.info.id,
           bridge.run(
-            dismiss.pipe(
-              Effect.andThen(
-                loop({ sessionID: input.sessionID, snapshotInitialization: input.snapshotInitialization, rateLimitRetryFor }),
-              ),
-              Effect.orDie,
-            ),
+            Effect.gen(function* () {
+              yield* dismiss
+              if (submission && !(yield* submission.claimDispatch)) {
+                if (yield* submission.stopRequested) yield* submission.stopped
+                return message
+              }
+              return yield* loop({ sessionID: input.sessionID, snapshotInitialization: input.snapshotInitialization, rateLimitRetryFor })
+            }).pipe(Effect.orDie),
           ), // chipmate_change
-          bridge.run(lastAssistant(input.sessionID)),
+          submission ? Effect.succeed(message) : bridge.run(lastAssistant(input.sessionID)),
           input.sideDelivery ? Deferred.succeed(input.sideDelivery.accepted, true).pipe(Effect.asVoid) : Effect.void,
+          {
+            stopRequested: submission?.stopRequested ?? Effect.succeed(false),
+            stopped: submission?.stopped ?? Effect.void,
+            stop: bridge.run(state.cancel(input.sessionID, false)),
+          },
           input.sideDelivery?.expected && !isScheduledTurn(input.sessionID, input.sideDelivery.expected)
             ? input.sideDelivery.expected
             : undefined,
@@ -1685,7 +1728,11 @@ export const layer = Layer.effect(
           }).pipe(Effect.ignore, Effect.forkIn(scope))
 
         const model = yield* getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID)
-        const task = tasks.pop()
+        // chipmate_change start - 精简中断后，旧标记不应占用当前分享副本的新提问。
+        const task = colleagueSession(sessionID)
+          ? tasks.findLast((item) => item.type !== "compaction" || item.messageID === lastUser.id)
+          : tasks.pop()
+        // chipmate_change end
 
         if (task?.type === "subtask") {
           yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs })
@@ -1711,24 +1758,24 @@ export const layer = Layer.effect(
         }
 
         // chipmate_change start - record the reported-usage decision without changing its inputs or threshold
-        const finished = lastFinished
+        const previousFinished = lastFinished && !colleagueAnchor([{ info: lastFinished }]) ? lastFinished : undefined
         const reportedTriggered =
-          finished && finished.summary !== true
+          previousFinished && previousFinished.summary !== true
             ? yield* Effect.gen(function* () {
                 const cfg = yield* config.get()
                 const usableTokens = usable({ cfg, model, outputTokenMax: flags.outputTokenMax })
-                const triggered = yield* compaction.isOverflow({ tokens: finished.tokens, model })
+                const triggered = yield* compaction.isOverflow({ tokens: previousFinished.tokens, model })
                 yield* Effect.logInfo(
                   "compaction_diag",
                   ChipMateCompactionDiagnostics.reportedUsage({
                     sessionID,
-                    messageID: finished.id,
-                    previousProviderID: finished.providerID,
-                    previousModelID: finished.modelID,
+                    messageID: previousFinished.id,
+                    previousProviderID: previousFinished.providerID,
+                    previousModelID: previousFinished.modelID,
                     currentProviderID: model.providerID,
                     currentModelID: model.id,
-                    tokens: finished.tokens,
-                    evaluatedTokens: ChipMateSessionOverflow.count(finished.tokens),
+                    tokens: previousFinished.tokens,
+                    evaluatedTokens: ChipMateSessionOverflow.count(previousFinished.tokens),
                     contextLimit: model.limit.context,
                     inputLimit: model.limit.input,
                     outputLimit: model.limit.output,
@@ -1929,6 +1976,9 @@ export const layer = Layer.effect(
             system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
           }
           if (council) system.push(UltraVerify.reminder(council)) // chipmate_change
+          const anchor = colleagueAnchor(msgs) // chipmate_change
+          const question = anchor ? msgs.find((message) => message.info.id === lastUser.id) : undefined // chipmate_change
+          const evidence = colleagueReplayProof(msgs, sessionID, lastUser.id) // chipmate_change
           const result = yield* handle.process({
             // chipmate_change start - keep Ask/Plan tool filtering hardened against session allows
             user: lastUser,
@@ -1937,6 +1987,17 @@ export const layer = Layer.effect(
             // chipmate_change end
             sessionID,
             parentSessionID: session.parentID,
+            // chipmate_change start - measure after provider and permission tool filtering
+            ...(evidence?.length ? { colleagueReplay: true } : {}),
+            ...(anchor || evidence ? {
+              colleagueContext: (input: ColleagueContextInput) => (evidence
+                ? withColleagueEvidence({ ...input, sessionID, evidence })
+                : withColleagueContext({
+                    ...input, sessionID, anchor: anchor!,
+                    query: question?.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n") ?? "",
+                  })).pipe(Effect.provideService(Database.Service, database)),
+            } : {}),
+            // chipmate_change end
             system,
             messages: [
               ...modelMsgs,
@@ -1957,8 +2018,8 @@ export const layer = Layer.effect(
             // are skipped like in the isOverflow check above: their reported input reflects the
             // pre-compaction history, not the trimmed context of the next request.
             reportedContextTokens:
-              lastFinished && lastFinished.summary !== true
-                ? ChipMateSessionOverflow.count(lastFinished.tokens)
+              previousFinished && previousFinished.summary !== true
+                ? ChipMateSessionOverflow.count(previousFinished.tokens)
                 : undefined,
             // chipmate_change end
           })

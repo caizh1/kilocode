@@ -5,7 +5,7 @@ import { encodeImageSide, imageMime } from "../shared/image"
 import type { DiffFile } from "../types"
 import type { DiffSource, DiffSourceDescriptor, DiffSourceFetch } from "./types"
 
-export type SessionDiffFetch = (params: { sessionID: string; directory?: string }) => Promise<SnapshotFileDiff[]>
+export type SessionDiffFetch = (params: { sessionID: string; directory?: string; file?: string; full?: boolean }) => Promise<SnapshotFileDiff[]>
 
 export type SnapshotEnabledCheck = (directory?: string) => Promise<boolean>
 
@@ -39,6 +39,7 @@ export function createSessionDiffSource(
   // Cached across fetches so subsequent polling ticks skip the config lookup.
   let snapshotsDisabled = false
   let cache: { key: string; diffs: DiffFile[] } | undefined
+  const shared = sessionId.startsWith("ses_colleague_")
 
   return {
     descriptor: sessionDescriptor(sessionId),
@@ -48,7 +49,7 @@ export function createSessionDiffSource(
         return { diffs: [], notice: "snapshots-disabled", stopPolling: true }
       }
 
-      if (checkSnapshotsEnabled) {
+      if (checkSnapshotsEnabled && !shared) {
         const enabled = await checkSnapshotsEnabled(workspaceRoot)
         if (!enabled) {
           snapshotsDisabled = true
@@ -59,9 +60,17 @@ export function createSessionDiffSource(
       const raw = await fetch({ sessionID: sessionId, directory: workspaceRoot })
       const key = raw.map(fingerprint).join("|")
       if (cache?.key === key) return { diffs: cache.diffs }
-      const diffs = raw.map(toSessionDiffFile)
+      const diffs = raw.map((entry) => {
+        const value = toSessionDiffFile(entry)
+        return shared && entry.patch === "" && !value.kind ? { ...value, summarized: true } : value
+      })
       cache = { key, diffs }
       return { diffs }
+    },
+    async fetchFile(file) {
+      const entries = await fetch({ sessionID: sessionId, directory: workspaceRoot, file, full: true })
+      const entry = entries.find((value) => value.file === file)
+      return entry ? toSessionDiffFile(entry) : null
     },
   }
 }
@@ -84,8 +93,8 @@ export function toSessionDiffFile(raw: SnapshotFileDiff): DiffFile {
   // parse it, so short-circuit to empty strings. Binary snapshot images do
   // not retain their sides, while text-backed SVG patches can be rebuilt.
   const view = raw.patch === "" || (mime && mime !== "image/svg+xml") ? null : normalize(raw)
-  const before = view ? text(view, "deletions") : ""
-  const after = view ? text(view, "additions") : ""
+  const before = raw.before ?? (view ? text(view, "deletions") : "")
+  const after = raw.after ?? (view ? text(view, "additions") : "")
   const image = (() => {
     if (mime === "image/svg+xml" && view) {
       return {
@@ -108,7 +117,7 @@ export function toSessionDiffFile(raw: SnapshotFileDiff): DiffFile {
     generatedLike: false,
     // A zero-stat empty patch has no text body to fetch; nonzero stats
     // indicate a deferred large-file summary.
-    summarized: !mime && raw.patch === "" && (raw.additions !== 0 || raw.deletions !== 0),
+    summarized: !mime && raw.patch === "" && raw.before === undefined && raw.after === undefined && (raw.additions !== 0 || raw.deletions !== 0),
     kind: mime ? "image" : undefined,
     image,
     stamp: mime ? fingerprint(raw) : undefined,

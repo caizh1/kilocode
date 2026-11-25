@@ -66,6 +66,12 @@ import type {
   ChipmateCloudSessionImportResponses,
   ChipmateCloudSessionsErrors,
   ChipmateCloudSessionsResponses,
+  ChipmateColleagueArchiveErrors,
+  ChipmateColleagueArchiveResponses,
+  ChipmateColleagueImportErrors,
+  ChipmateColleagueImportResponses,
+  ChipmateColleagueSnapshotErrors,
+  ChipmateColleagueSnapshotResponses,
   ChipmateCommandFilesErrors,
   ChipmateCommandFilesResponses,
   ChipmateEditErrors,
@@ -241,6 +247,8 @@ import type {
   GlobalEventResponses,
   GlobalHealthErrors,
   GlobalHealthResponses,
+  GlobalProviderSaveErrors,
+  GlobalProviderSaveResponses,
   GlobalUpgradeErrors,
   GlobalUpgradeResponses,
   IndexingDocumentsDiagnosticsErrors,
@@ -473,6 +481,8 @@ import type {
   SessionPromptAsyncResponses,
   SessionPromptErrors,
   SessionPromptResponses,
+  SessionPromptSubmissionErrors,
+  SessionPromptSubmissionResponses,
   SessionRevertErrors,
   SessionRevertResponses,
   SessionShareErrors,
@@ -483,6 +493,8 @@ import type {
   SessionSideChatResponses,
   SessionStatusErrors,
   SessionStatusResponses,
+  SessionStopPromptSubmissionErrors,
+  SessionStopPromptSubmissionResponses,
   SessionSummarizeErrors,
   SessionSummarizeResponses,
   SessionTodoErrors,
@@ -1650,6 +1662,58 @@ export class Config extends HeyApiClient {
   }
 }
 
+export class Provider extends HeyApiClient {
+  /**
+   * Save provider configuration and credentials
+   */
+  public save<ThrowOnError extends boolean = false>(
+    parameters?: {
+      operation?: string
+      providerID?: string
+      config?: Config4
+      enable?: boolean
+      credential?:
+        | {
+            mode: "preserve"
+          }
+        | {
+            mode: "clear"
+          }
+        | {
+            mode: "set"
+            key: string
+            origin: string
+          }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "operation" },
+            { in: "body", key: "providerID" },
+            { in: "body", key: "config" },
+            { in: "body", key: "enable" },
+            { in: "body", key: "credential" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalProviderSaveResponses, GlobalProviderSaveErrors, ThrowOnError>({
+      url: "/global/provider",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Global extends HeyApiClient {
   /**
    * Get health
@@ -1714,6 +1778,11 @@ export class Global extends HeyApiClient {
   private _config?: Config
   get config(): Config {
     return (this._config ??= new Config({ client: this.client }))
+  }
+
+  private _provider?: Provider
+  get provider(): Provider {
+    return (this._provider ??= new Provider({ client: this.client }))
   }
 }
 
@@ -4171,7 +4240,7 @@ export class Oauth extends HeyApiClient {
   }
 }
 
-export class Provider extends HeyApiClient {
+export class Provider2 extends HeyApiClient {
   /**
    * List providers
    *
@@ -5136,6 +5205,78 @@ export class Session2 extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * Read the durable receipt of an editor prompt
+   */
+  public promptSubmission<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      messageID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "messageID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      SessionPromptSubmissionResponses,
+      SessionPromptSubmissionErrors,
+      ThrowOnError
+    >({
+      url: "/session/{sessionID}/prompt_async/{messageID}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Stop the specified editor prompt
+   */
+  public stopPromptSubmission<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      messageID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "messageID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      SessionStopPromptSubmissionResponses,
+      SessionStopPromptSubmissionErrors,
+      ThrowOnError
+    >({
+      url: "/session/{sessionID}/prompt_async/{messageID}/stop",
+      ...options,
+      ...params,
     })
   }
 
@@ -9532,6 +9673,10 @@ export class Chipmate extends HeyApiClient {
       workspace?: string
       location?: string
       scope?: "project" | "global"
+      expected?: {
+        token?: string
+        digest: string
+      }
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -9544,6 +9689,7 @@ export class Chipmate extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "location" },
             { in: "body", key: "scope" },
+            { in: "body", key: "expected" },
           ],
         },
       ],
@@ -9675,6 +9821,182 @@ export class Chipmate extends HeyApiClient {
       url: "/session/{sessionID}/model-usage",
       ...options,
       ...params,
+    })
+  }
+
+  public colleagueSnapshot<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      ChipmateColleagueSnapshotResponses,
+      ChipmateColleagueSnapshotErrors,
+      ThrowOnError
+    >({
+      url: "/chipmate/session/{sessionID}/colleague-share",
+      ...options,
+      ...params,
+    })
+  }
+
+  public colleagueImport<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      key?: string
+      snapshot?: unknown
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "key" },
+            { in: "body", key: "snapshot" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ChipmateColleagueImportResponses,
+      ChipmateColleagueImportErrors,
+      ThrowOnError
+    >({
+      url: "/chipmate/session/colleague-import",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public colleagueArchive<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      body?:
+        | {
+            action: "prepare"
+            owner: string
+            sessionID: string
+          }
+        | {
+            action: "prepare-start"
+            owner: string
+            id: string
+            sessionID: string
+          }
+        | {
+            action: "prepare-status" | "prepare-cancel" | "prepare-ack"
+            owner: string
+            id: string
+          }
+        | {
+            action: "receive"
+            owner: string
+            key: string
+            manifest: {
+              title: string
+              bytes: number
+              chunks: number
+              digest: string
+            }
+            consumer?: string
+          }
+        | {
+            action: "append"
+            owner: string
+            id: string
+            index: number
+            data: string
+          }
+        | {
+            action: "chunk"
+            owner: string
+            id: string
+            index: number
+            volume?: number
+          }
+        | {
+            action: "volume"
+            owner: string
+            id: string
+            index: number
+          }
+        | {
+            action: "page"
+            owner: string
+            id: string
+            cursor: {
+              offset: number
+              skip: number
+            }
+            mode?: "sections" | "last"
+          }
+        | {
+            action:
+              | "seal"
+              | "import"
+              | "import-start"
+              | "import-status"
+              | "import-cancel"
+              | "import-commit"
+              | "drop"
+              | "detach"
+            owner: string
+            id: string
+          }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "body", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ChipmateColleagueArchiveResponses,
+      ChipmateColleagueArchiveErrors,
+      ThrowOnError
+    >({
+      url: "/chipmate/colleague-archive",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 
@@ -12120,7 +12442,7 @@ export class Model extends HeyApiClient {
   }
 }
 
-export class Provider2 extends HeyApiClient {
+export class Provider3 extends HeyApiClient {
   /**
    * List providers
    *
@@ -13254,9 +13576,9 @@ export class V2 extends HeyApiClient {
     return (this._model ??= new Model({ client: this.client }))
   }
 
-  private _provider?: Provider2
-  get provider(): Provider2 {
-    return (this._provider ??= new Provider2({ client: this.client }))
+  private _provider?: Provider3
+  get provider(): Provider3 {
+    return (this._provider ??= new Provider3({ client: this.client }))
   }
 
   private _integration?: Integration
@@ -13428,9 +13750,9 @@ export class ChipMateClient extends HeyApiClient {
     return (this._permission ??= new Permission({ client: this.client }))
   }
 
-  private _provider?: Provider
-  get provider(): Provider {
-    return (this._provider ??= new Provider({ client: this.client }))
+  private _provider?: Provider2
+  get provider(): Provider2 {
+    return (this._provider ??= new Provider2({ client: this.client }))
   }
 
   private _session?: Session2

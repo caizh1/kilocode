@@ -95,6 +95,9 @@ const WithSessions: ParentComponent<{ sessions?: typeof mockSessions }> = (props
     createSession: noop,
     clearCurrentSession: noop,
     loadSessions: noop,
+    canReadSessions: () => true,
+    sessionListLoading: () => false,
+    sessionListFailed: () => false,
     historyWindowed: () => false,
     loadRecentMessages: () => {},
     releaseSessionCache: () => {},
@@ -108,13 +111,13 @@ const WithSessions: ParentComponent<{ sessions?: typeof mockSessions }> = (props
 
   return (
     <VSCodeProvider>
+      <LanguageContext.Provider
+        value={{ locale, setLocale: noop, userOverride: () => "" as any, t, text: (_locale, key) => t(key) }}
+      >
       <ServerProvider>
         <ConfigProvider>
           <ProviderProvider>
             <DialogProvider>
-              <LanguageContext.Provider
-                value={{ locale, setLocale: noop, userOverride: () => "" as any, t, text: (_locale, key) => t(key) }}
-              >
                 <I18nProvider value={{ locale: () => "en", t }}>
                   <SessionContext.Provider value={session as any}>
                     <DataProvider
@@ -144,11 +147,11 @@ const WithSessions: ParentComponent<{ sessions?: typeof mockSessions }> = (props
                     </DataProvider>
                   </SessionContext.Provider>
                 </I18nProvider>
-              </LanguageContext.Provider>
             </DialogProvider>
           </ProviderProvider>
         </ConfigProvider>
       </ServerProvider>
+      </LanguageContext.Provider>
     </VSCodeProvider>
   )
 }

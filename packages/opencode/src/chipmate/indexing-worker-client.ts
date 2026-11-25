@@ -51,12 +51,12 @@ export namespace IndexingWorker {
   export type Driver = {
     init(input: IndexingConfigInput, baselineDirectory?: string): Promise<IndexingStatus>
     updateConfig(input: IndexingConfigInput): Promise<IndexingStatus>
-    search(query: string, directoryPrefix?: string, signal?: AbortSignal): Promise<VectorStoreSearchResult[]>
-    documentSearch(query: string, options?: Omit<DocumentSearchInput, "query">, signal?: AbortSignal): Promise<DocumentSearchResult[]>
+    search(query: string, directoryPrefix?: string, signal?: AbortSignal, qaSession?: string): Promise<VectorStoreSearchResult[]>
+    documentSearch(query: string, options?: Omit<DocumentSearchInput, "query">, signal?: AbortSignal, qaSession?: string): Promise<DocumentSearchResult[]>
     rebuild(): Promise<IndexingStatus>
     rebuildDocuments(): Promise<IndexingStatus>
     documentDiagnostics(runId: string): Promise<DocumentDiagnosticReport | undefined>
-    queryEvidence(query: string, options?: Omit<QueryEvidenceInput, "query">, signal?: AbortSignal): Promise<QueryEvidenceResult>
+    queryEvidence(query: string, options?: Omit<QueryEvidenceInput, "query">, signal?: AbortSignal, qaSession?: string): Promise<QueryEvidenceResult>
     codeGraphStatus(): Promise<CodeGraphSidecarStatus>
     dispose(): Promise<void>
   }
@@ -235,18 +235,19 @@ export namespace IndexingWorker {
           throw new Error("Unexpected indexing process updateConfig response.")
         })
       },
-      search(query, directoryPrefix) {
-        const request: Request = { type: "request", id: id++, method: "search", input: { query, directoryPrefix } }
+      search(query, directoryPrefix, _signal, qaSession) {
+        const request: Request = { type: "request", id: id++, method: "search", qaSession, input: { query, directoryPrefix } }
         return call(request, (result) => {
           if (result.ok && result.method === "search") return result.value
           throw new Error("Unexpected indexing process search response.")
         })
       },
-      documentSearch(query, options = {}) {
+      documentSearch(query, options = {}, _signal, qaSession) {
         const request: Request = {
           type: "request",
           id: id++,
           method: "documentSearch",
+          qaSession,
           input: { query, ...options },
         }
         return call(request, (result) => {
@@ -275,11 +276,12 @@ export namespace IndexingWorker {
           throw new Error("Unexpected indexing process documentDiagnostics response.")
         })
       },
-      queryEvidence(query, options = {}) {
+      queryEvidence(query, options = {}, _signal, qaSession) {
         const request: Request = {
           type: "request",
           id: id++,
           method: "queryEvidence",
+          qaSession,
           input: { query, ...options },
         }
         return call(request, (result) => {

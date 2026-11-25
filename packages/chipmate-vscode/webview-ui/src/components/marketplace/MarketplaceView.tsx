@@ -34,6 +34,7 @@ import { LocalSkillImportDialog } from "./LocalSkillImportDialog"
 import { MarketplaceDiagnostics } from "./MarketplaceDiagnostics"
 import { MarketplaceRuntimeCard } from "./MarketplaceRuntimeCard"
 import "./marketplace.css"
+import "./marketplace-indigo.css"
 
 const EMPTY_METADATA: MarketplaceInstalledMetadata = { project: {}, global: {} }
 
@@ -360,7 +361,7 @@ export const MarketplaceView = () => {
             <span class="codicon codicon-sparkle" />
           </span>
           <div>
-            <strong>{t("marketplace.local.header")}</strong>
+            <h1>{t(marketplaceSkillsOnly() === false ? "marketplace.title" : "marketplace.title.skills")}</h1>
             <span>{t("marketplace.local.headerDescription")}</span>
           </div>
         </div>

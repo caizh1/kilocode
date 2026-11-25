@@ -1,3 +1,4 @@
+import { Failure as AgentRequirementFailure } from "../chipmate/agent-requirements" // chipmate_change
 export * as SessionV1 from "./session"
 
 import { Effect, Schema, Types } from "effect"
@@ -737,7 +738,8 @@ export const Error = define({
   type: "session.error",
   schema: {
     sessionID: Schema.optional(SessionID),
-    error: Assistant.fields.error,
+    messageID: Schema.optional(MessageID), // chipmate_change - 关联原异步请求
+    error: Schema.optional(Schema.Union([Assistant.fields.error, AgentRequirementFailure])), // chipmate_change
   },
 })
 

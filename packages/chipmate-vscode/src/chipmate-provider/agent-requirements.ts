@@ -31,7 +31,7 @@ export type BackendAgentRequirementResult = {
   directory: string
   enabled: boolean
   state: RequirementState
-  skills: RequirementItem[]
+  skills: (RequirementItem & { reason?: "updating" | "incomplete" | "unavailable" | "recovery" })[]
   mcps: RequirementItem[]
   vscode_extensions: BackendVSCodeExtensionRequirement[]
   error?: {

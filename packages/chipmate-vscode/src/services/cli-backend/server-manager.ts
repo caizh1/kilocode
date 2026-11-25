@@ -215,6 +215,7 @@ export class ServerManager {
         return login.require()
       },
       onCredentialsChanged: (listener) => enterpriseLogin()!.onCredentialsChanged(listener),
+      onCredentialsAttached: (token) => enterpriseLogin()?.confirmCliCredentials(token),
       lost: () => {
         if (this.shared !== connection || this.disposed) return
         this.shared = undefined
@@ -482,7 +483,7 @@ export class ServerManager {
   async stopForMaintenance(reason: "maintenance" | "logout" | "storage" = "maintenance"): Promise<void> {
     if (this.startupPromise) await this.startupPromise.catch(() => undefined)
     if (this.shared) {
-      const action = reason === "maintenance" ? "maintenance" : reason === "storage" || enterpriseLogin()?.isDisposing() ? "detach" : "revoke"
+      const action = reason === "maintenance" ? "maintenance" : "detach"
       await this.shared.close(action)
       this.shared = undefined
       this.instance = null

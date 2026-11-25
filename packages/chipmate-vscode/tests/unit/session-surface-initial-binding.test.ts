@@ -39,6 +39,9 @@ describe("SessionSurface 初始绑定", () => {
 
     try {
       for (const scenario of [
+        "stable-login-snapshot",
+        "offline-selected-session",
+        "slow-session-reads",
         "bootstrap-first",
         "ready-first",
         "restored",
@@ -46,10 +49,13 @@ describe("SessionSurface 初始绑定", () => {
         "main-session",
         "main-draft",
         "sidebar-explicit-draft",
+        "commit-queued",
+        "commit-unconfirmed",
         "commit-ack",
         "commit-rejected",
         "old-key-rejection",
         "draft-switch-ack",
+        "draft-switch-clean-mirror",
         "draft-switch-rejected",
         "draft-switch-timeout",
         "draft-switch-late-ack",

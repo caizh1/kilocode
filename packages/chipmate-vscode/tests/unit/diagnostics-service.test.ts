@@ -323,3 +323,23 @@ test("宿主在收到请求前被阻塞也会保留同期停顿证据", async ()
     await f.close()
   }
 })
+
+test("界面中断时只保留已知的发送原因", async () => {
+  const f = await fixture()
+  try {
+    const reasons = ["后端连接尚未恢复", "登录状态正在恢复", "原提交正在恢复", "输入页面已关闭", "当前输入已切换会话", "会话写权已换代", "当前页面未持有会话写权"]
+    const time = new Date().toISOString()
+    await f.service.handle({
+      type: "diagnostics.conversation", runId: "send-interrupted", timeZone: "Asia/Shanghai",
+      records: [...reasons, "用户输入的任意正文"].map((result, index) => ({
+        stage: "send-abandoned", sequence: index + 1, time, operationId: "interrupted", result,
+      })),
+    }, f.surface)
+    const traces = await readConversation(f.surface.directory, 0, Date.now(), AbortSignal.timeout(5000))
+    const events = traces.records.filter(record => record.data.stage === "send-abandoned")
+    expect(events).toHaveLength(reasons.length + 1)
+    expect(events.map(record => record.data.result).filter(Boolean).sort()).toEqual([...reasons].sort())
+  } finally {
+    await f.close()
+  }
+})

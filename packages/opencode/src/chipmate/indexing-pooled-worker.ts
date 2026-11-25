@@ -68,12 +68,12 @@ export function pooledIndexingWorker(create: (hooks: IndexingWorker.Hooks) => In
     updateConfig(input) {
       return invoke((current, restored) => restored ? Promise.resolve(latest!) : current.updateConfig(input), () => { config = input })
     },
-    search: (query, prefix, signal) => invoke((current) => current.search(query, prefix), undefined, signal),
-    documentSearch: (query, options, signal) => invoke((current) => current.documentSearch(query, options), undefined, signal),
+    search: (query, prefix, signal, qaSession) => invoke((current) => current.search(query, prefix, signal, qaSession), undefined, signal),
+    documentSearch: (query, options, signal, qaSession) => invoke((current) => current.documentSearch(query, options, signal, qaSession), undefined, signal),
     rebuild: () => invoke((current) => current.rebuild()),
     rebuildDocuments: () => invoke((current) => current.rebuildDocuments()),
     documentDiagnostics: (id) => invoke((current) => current.documentDiagnostics(id)),
-    queryEvidence: (query, options, signal) => invoke((current) => current.queryEvidence(query, options), undefined, signal),
+    queryEvidence: (query, options, signal, qaSession) => invoke((current) => current.queryEvidence(query, options, signal, qaSession), undefined, signal),
     codeGraphStatus: () => config ? invoke((current) => current.codeGraphStatus()) : Promise.resolve(disabledCodeGraphSidecarStatus({ reason: "indexing-not-initialized" })),
     dispose() {
       return disposal ??= (async () => {

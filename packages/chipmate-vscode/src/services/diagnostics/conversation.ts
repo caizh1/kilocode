@@ -1,10 +1,16 @@
 import { anonymous } from "@opencode-ai/core/chipmate/diagnostics/redact"
 import { realpath } from "node:fs/promises"
 import { retention, snapshot, type DiagnosticRecord } from "@opencode-ai/core/chipmate/diagnostics/store"
-import { conversationStages, type ConversationTrace, type WebviewTraceBatch } from "../../shared/conversation-trace"
+import { conversationStages, conversationTracePendingLimit, type ConversationTrace, type WebviewTraceBatch } from "../../shared/conversation-trace"
 import { conversationStore } from "./record"
 
 const stages = new Set<string>(conversationStages)
+const webviewResults = new Set([
+  "输入框已切换或关闭", "终端上下文读取失败", "Git 上下文读取失败", "超时", "只读", "可写", "拒绝",
+  "输入页面已关闭", "当前输入已切换会话", "会话写权已换代", "当前页面未持有会话写权",
+  "后端连接尚未恢复", "登录状态正在恢复", "原提交正在恢复",
+  "已忽略过期回执", "界面已处理历史快照", "普通消息", "键盘切换", "鼠标切换",
+])
 const ident = (value: unknown) =>
   typeof value === "string" && /^[a-zA-Z0-9_:-]{1,100}$/.test(value) ? value : undefined
 const amount = (value: unknown) =>
@@ -56,11 +62,7 @@ export function conversationDiagnostic(
       count: amount(event.count),
       attempt: amount(event.attempt),
       role: event.role === "user" || event.role === "assistant" ? event.role : undefined,
-      result:
-        source === "conversation.webview" &&
-        !["超时", "只读", "可写", "拒绝", "已忽略过期回执", "界面已处理历史快照"].includes(event.result ?? "")
-          ? undefined
-          : event.result,
+      result: source !== "conversation.webview" || webviewResults.has(event.result ?? "") ? event.result : undefined,
       ...webviewMetadata(stamp, hash),
     },
     "INFO",
@@ -91,7 +93,7 @@ export function validateTraceBatch(input: unknown): WebviewTraceBatch | undefine
     !ident(batch.runId) ||
     !Array.isArray(batch.records) ||
     batch.records.length === 0 ||
-    batch.records.length > 64
+    batch.records.length > conversationTracePendingLimit
   )
     return
   let last = 0
@@ -127,6 +129,7 @@ type Row = ConversationTrace & {
 
 const names: Partial<Record<ConversationTrace["stage"], string>> = {
   "switch-click": "点击标签",
+  "switch-input-queue": "界面事件排队",
   "switch-save-skipped": "旧草稿已确认",
   "switch-skipped": "所选标签已是当前标签",
   "switch-save-failed": "旧草稿保存失败",
@@ -142,6 +145,8 @@ const names: Partial<Record<ConversationTrace["stage"], string>> = {
   "first-input": "收到首次输入",
   "switch-superseded": "已被新切换替代",
   "send-click": "触发发送",
+  "send-input-queue": "发送输入事件排队",
+  "send-transcription": "语音转写",
   "send-duplicates": "拦截重复操作",
   "draft-skipped": "此输入框无需共享草稿",
   "draft-request": "请求保存草稿",
@@ -154,13 +159,41 @@ const names: Partial<Record<ConversationTrace["stage"], string>> = {
   "draft-delivery": "宿主投递回执",
   "draft-consumed": "界面消费草稿回执",
   "draft-timeout": "草稿等待超时",
+  "send-outcome": "界面收到业务结果",
+  "send-outcome-wait": "界面仍在等待业务结果",
+  "send-receipt-delivery": "宿主投递收件回执",
+  "send-receipt": "宿主收件确认往返",
+  "send-pending": "界面等待宿主收件确认",
+  "send-prepared": "界面发送前准备",
+  "host-preparation": "宿主提交准备",
+  "checkpoint-wait": "等待会话检查点",
+  "session-prepare": "准备会话",
+  "sandbox-wait": "等待沙箱",
+  "before-prompt": "提交前检查",
+  "requirements-wait": "检查能力要求",
+  "editor-context": "读取编辑器上下文",
+  "terminal-context-ended": "终端附件读取结束",
+  "git-context-ended": "Git 附件读取结束",
+  "terminal-context-start": "开始读取终端上下文",
+  "git-context-start": "开始读取 Git 变更",
   "send-posted": "界面发出消息",
+  "terminal-context-read": "读取终端上下文",
+  "git-context-read": "读取 Git 变更",
   "send-abandoned": "界面结束提交",
   "send-received": "宿主收到提交",
   "send-accepted": "宿主确认发送",
   "send-failed": "发送失败",
   "send-cli-start": "扩展提交给 CLI",
+  "prompt-http-received": "CLI 收到 HTTP 请求",
+  "prompt-http-handled": "CLI HTTP 入口处理",
+  "prompt-http-wait": "宿主等待 CLI HTTP 响应",
+  "prompt-http-result": "宿主与 CLI 提交往返",
+  "prompt-user-observed": "宿主观察到用户消息",
   "send-cli-retry": "扩展等待传输重试",
+  "send-cli-backoff": "实际重试退避",
+  "prompt-intake": "CLI 收件到完整入库",
+  "prompt-confirmation-wait": "宿主重查入库回执",
+  "prompt-stopped": "指定的用户消息已停止执行",
   "command-received": "CLI 接收命令",
   "command-replay": "CLI 收到同号命令重试",
   "command-result": "CLI 命令结果",
@@ -260,6 +293,11 @@ function checkSwitch(rows: Row[], seen: Set<Stage>, check: Coverage) {
 }
 
 function checkPromptQueue(rows: Row[], seen: Set<Stage>, check: Coverage) {
+  if (seen.has("prompt-stopped") && !seen.has("provider-start")) {
+    check.need(seen, ["user-created"])
+    check.skipped.add("已停止目标执行，无需启动模型请求")
+    return
+  }
   check.need(seen, ["user-created", "queue-enter"])
   if (rows.some((row) => row.stage === "queue-finished" && row.result === "排队时取消")) {
     check.skipped.add("排队时取消，无需启动模型请求")
@@ -271,7 +309,7 @@ function checkPromptQueue(rows: Row[], seen: Set<Stage>, check: Coverage) {
 
 function checkSubmission(rows: Row[], seen: Set<Stage>, check: Coverage) {
   check.need(seen, ["send-click"])
-  const cliReceived = ["cli-received", "command-received", "user-created"].some((stage) => seen.has(stage as Stage))
+  const cliReceived = ["prompt-http-received", "cli-received", "command-received", "user-created"].some((stage) => seen.has(stage as Stage))
   const sent = cliReceived || ["send-posted", "send-received", "send-cli-start"].some((stage) => seen.has(stage as Stage))
   if (!sent) {
     check.need(seen, ["send-abandoned"])
@@ -364,6 +402,7 @@ function checkStages(root: Row, rows: Row[], related: Row[]) {
   if (isSwitchStage(root.stage)) checkSwitch(rows, seen, check)
   else if (isCancelStage(root.stage))
     check.need(seen, ["cancel-request", "cancel-received", "cli-cancel-received", "cli-cancel-result", "cancel-result"])
+  else if (root.stage.startsWith("draft-")) check.missing.add("界面操作起点，无法区分发送或切换")
   else checkSubmission(rows, seen, check)
 
   const drafts = groupRows(rows, (row) => row.stage.startsWith("draft-") && row.clientSeq !== undefined
@@ -445,11 +484,13 @@ const switchPhases: Stage[] = [
   "binding-cache-hit", "binding-loaded", "binding-queue", "binding-received", "switch-request", "switch-save-failed",
 ]
 const sendPhases: Stage[] = [
-  "command-result", "queue-finished", "provider-finished", "provider-failed", "provider-first-content",
+  "command-result", "prompt-stopped", "queue-finished", "provider-finished", "provider-failed", "provider-first-content",
   "provider-first-byte", "provider-headers", "provider-start", "queue-start", "queue-enter", "user-created",
-  "cli-received", "command-received", "send-failed", "send-accepted", "send-cli-start", "send-received", "send-posted",
-  "draft-timeout", "draft-consumed", "draft-ack", "draft-write", "draft-queue", "draft-request", "send-abandoned",
+  "prompt-intake", "cli-received", "command-received", "send-failed", "send-accepted", "prompt-http-result", "prompt-http-handled",
+  "prompt-http-received", "prompt-http-wait", "send-cli-start", "send-received", "send-posted",
+  "draft-timeout", "draft-consumed", "draft-ack", "draft-write", "draft-queue", "draft-request", "send-abandoned", "git-context-read", "terminal-context-read",
 ]
+const draftPhases: Stage[] = ["draft-consumed", "draft-delivery", "draft-rejected", "draft-ack", "draft-write", "draft-linked-write", "draft-queue", "draft-received", "draft-request"]
 const cancelPhases: Stage[] = ["cancel-result", "cli-cancel-result", "cli-cancel-received", "cancel-received", "cancel-request"]
 const streamPhases: Stage[] = ["stream-finished", "stream-interrupted", "stream-rendered", "stream-received"]
 const providerPhases: Stage[] = [
@@ -467,8 +508,11 @@ const inOrder = (a: Row, b: Row) => {
   return first !== undefined && second !== undefined ? first - second : a.observedAt.localeCompare(b.observedAt)
 }
 const measurable = new Set<Stage>([
+  "send-input-queue", "send-transcription", "send-cli-backoff", "prompt-intake", "prompt-confirmation-wait",
+  "send-receipt", "send-pending", "send-prepared", "host-preparation", "checkpoint-wait", "session-prepare", "sandbox-wait", "before-prompt", "requirements-wait", "editor-context",
+  "send-abandoned", "draft-consumed", "terminal-context-read", "git-context-read",
   "draft-queue", "draft-write", "draft-linked-write", "draft-timeout", "binding-loaded", "binding-queue",
-  "webview-stall", "host-stall", "queue-start", "provider-headers", "provider-first-byte", "provider-first-content",
+  "switch-input-queue", "webview-stall", "host-stall", "queue-start", "provider-headers", "provider-first-byte", "provider-first-content",
 ])
 const interruptions = new Set<Stage>([
   "binding-failed", "switch-save-failed", "draft-timeout", "draft-rejected", "send-failed",
@@ -481,7 +525,7 @@ const rootOrder: Stage[] = [
   "switch-click", "send-click", "cancel-request", "switch-request", "send-posted", "send-received",
   "cancel-received", "binding-received", "cli-cancel-received", "binding-applied", "input-ready",
 ]
-const orphanOrder: Stage[] = ["send-cli-start", "command-received", "cli-received", "user-created"]
+const orphanOrder: Stage[] = ["send-cli-start", "prompt-http-received", "command-received", "cli-received", "user-created"]
 const commandStates: Record<string, string> = {
   running: "原命令仍在执行", completed: "已完成", failed: "执行失败", unknown: "命令结果未确认",
 }
@@ -509,10 +553,10 @@ function findOperations(rows: Row[], byMessage: Map<string, Row[]>, links: Row[]
   const known = new Set<string>()
   for (const [id, own] of groupRows(rows, (row) => row.operationId)) {
     const stage = lastPhase(own, rootOrder)
-    const root = stage && own.find((row) => row.stage === stage)
+    const root = stage ? own.find((row) => row.stage === stage) : own.find((row) => row.stage.startsWith("draft-"))
     if (!root) continue
     operations.push({ id, root, own })
-    if (stage.startsWith("send")) for (const row of own) if (row.messageID) known.add(row.messageID)
+    if (root.stage.startsWith("send")) for (const row of own) if (row.messageID) known.add(row.messageID)
   }
   const childIds = new Set(links.map((row) => row.targetSessionID))
   for (const [id, own] of byMessage) {
@@ -550,18 +594,119 @@ function operationEvents(
   return { main, related, linked, count }
 }
 
-function operationTiming(main: Row[], root: Row) {
-  const observations = main.filter((row) => measurable.has(row.stage) && row.elapsed !== undefined)
-    .sort((a, b) => b.elapsed! - a.elapsed!)
-  const inputReady = main.find((row) => row.stage === "input-ready")?.elapsed
+function httpDelay(result: Row, handled?: Row, user?: Row) {
+  if ((result.elapsed ?? 0) < 1000) return
+  if ((handled?.elapsed ?? 0) >= 1000) return "观察到 CLI 入口处理耗时较长"
+  if (result.attempt === 1 && user?.runId === result.runId && user.messageID === result.messageID &&
+      user.sessionID === result.sessionID && user.elapsed !== undefined && result.result?.startsWith("HTTP ") &&
+      handled?.elapsed !== undefined && result.elapsed! - user.elapsed >= 1000) {
+    return "宿主已观察到用户消息，HTTP 响应随后到达"
+  }
+  return "等待位于宿主与 CLI 的交接区间，无法细分去程和回程"
+}
+
+function describePromptAttempt(rows: Row[], missing: Set<string>, user?: Row) {
+  const host = new Map(rows.filter((row) => row.source === "conversation.host").map((row) => [row.stage, row]))
+  const cli = new Map(rows.filter((row) => row.source === "conversation.cli").map((row) => [row.stage, row]))
+  const start = host.get("send-cli-start")
+  const received = cli.get("prompt-http-received")
+  const handled = cli.get("prompt-http-handled")
+  const result = host.get("prompt-http-result")
+  const finished = result ?? host.get("prompt-http-wait")
+  const number = start?.attempt ?? finished?.attempt
+  const label = number === undefined ? "编号未知的提交尝试" : `第 ${number} 次提交`
+  const receipt = received ? "CLI 已观察到请求入口" : "未观察到 CLI 请求入口"
+  const lines = [`${label}（${rows[0]!.requestId}） ${receipt}`]
+  if (!start) missing.add(label + "缺少宿主发起记录")
+  if (!received) missing.add(label + "缺少 CLI HTTP 入口记录，原因待确认")
+  if (received && !handled) missing.add(label + "未观察到 CLI HTTP 入口处理结果")
+  if (!result) missing.add(label + "未观察到宿主 HTTP 响应或错误")
+  if (handled?.elapsed !== undefined) lines.push(`CLI HTTP 入口处理 ${handled.elapsed} ms`)
+  if (result?.elapsed !== undefined) {
+    lines.push(`宿主与 CLI 提交往返 ${result.elapsed} ms（${result.result ?? "状态未知"}）`)
+    const delay = httpDelay(result, handled, user)
+    if (delay) lines.push(delay)
+  } else if (finished?.elapsed !== undefined) {
+    lines.push(`宿主已等待 CLI HTTP 响应至少 ${finished.elapsed} ms，未观察到该尝试的最终结果`)
+  }
+  return { lines, observations: [handled, finished].filter((row): row is Row => row?.elapsed !== undefined) }
+}
+
+function promptHttpTiming(main: Row[], missing: Set<string>) {
+  const attempts = groupRows(main, (row) => row.requestId && (row.stage === "send-cli-start" || row.stage.startsWith("prompt-http-"))
+    ? JSON.stringify([row.requestId, row.sessionID, row.messageID]) : undefined)
+  const user = main.find((row) => row.stage === "prompt-user-observed" && row.source === "conversation.host")
+  const intake = main.find((row) => row.stage === "prompt-intake" && row.source === "conversation.cli")
+  const reports = [...attempts.values()].map((rows) => describePromptAttempt(rows, missing, user))
+  const lines = reports.flatMap((report) => report.lines)
+  if (intake?.elapsed !== undefined) lines.push(`CLI 收件到完整入库 ${intake.elapsed} ms`)
+  if (user?.elapsed !== undefined) lines.push(`首次提交到宿主观察到用户消息 ${user.elapsed} ms`)
+  const observations = reports.flatMap((report) => report.observations)
+    .filter((row) => intake?.elapsed === undefined || intake.elapsed < 1000 || row.elapsed! - intake.elapsed >= 100)
+  if (intake?.elapsed === undefined && user?.elapsed !== undefined &&
+      user.elapsed - Math.max(0, ...observations.map((row) => row.elapsed ?? 0)) >= 1000) observations.push(user)
+  return { lines, observations }
+}
+
+function switchInputTiming(main: Row[], operationId?: string) {
+  const ready = main.find((row) => row.stage === "input-ready" && row.operationId === operationId)?.elapsed
+  const event = main.find((row) => row.stage === "switch-input-queue" && row.operationId === operationId)
+  const queued = event?.elapsed
+  if (ready === undefined) return { elapsed: queued ?? 0, lines: [] }
+  if (queued === undefined || queued > ready) return { elapsed: ready, lines: [`开始处理到可输入 ${ready} ms，点击前等待未知`] }
+  const action = event?.result === "键盘切换" ? "按键" : "点击"
+  return {
+    elapsed: ready,
+    lines: [`从${action}到可输入 ${ready} ms`, `界面事件排队 ${queued} ms`, `开始处理到可输入 ${ready - queued} ms`],
+  }
+}
+
+function submissionTimingLines(main: Row[], outcome: number | undefined, waiting: number | undefined, receipt: number | undefined) {
+  const lines: string[] = []
+  if (outcome !== undefined) lines.push(`界面派发到业务结果 ${outcome} ms`)
+  else if (waiting !== undefined) lines.push(`界面派发后已等待至少 ${waiting} ms，未观察到业务结果`)
+  if (receipt !== undefined) lines.push(`宿主收件确认往返 ${receipt} ms，包含返回和界面调度`)
+  else if (main.some(row => row.stage === "send-pending" || row.stage === "send-prepared"))
+    lines.push("尚未观察到宿主收件回执被界面消费")
+  else if (main.some(row => row.stage === "send-posted")) lines.push("该记录未采集宿主收件往返耗时")
+  return lines
+}
+
+function sendInputTiming(main: Row[]) {
+  const elapsed = main.find((row) => row.stage === "send-input-queue")?.elapsed
+  if (elapsed !== undefined) return [`发送输入事件排队 ${elapsed} ms`]
+  return main.some((row) => row.stage === "send-click") ? ["发送触发前等待未知"] : []
+}
+
+function operationTiming(main: Row[], root: Row, missing: Set<string>) {
+  const outcome = main.find(row => row.stage === "send-outcome")?.elapsed
+  const waiting = main.find(row => row.stage === "send-outcome-wait")?.elapsed
+  const receipt = main.find(row => row.stage === "send-receipt")?.elapsed
+  const prompt = promptHttpTiming(main, missing)
+  const ordinary = main.some(row => row.stage === "send-posted" && row.result === "普通消息") ||
+    (main.some(row => row.stage === "cli-received") && !main.some(row => row.stage.startsWith("command-")))
+  const transport = (row: Row) => row.stage === "send-pending" || row.stage === "send-receipt"
+  const ended = new Set(main.filter(row => row.result !== "仍在等待").map(row => row.stage))
+  const measured = main.filter(row => row.result !== "仍在等待" || !ended.has(row.stage))
+    .filter(row => row.stage !== "send-pending" || receipt === undefined)
+    .filter(row => !(transport(row) && outcome !== undefined && outcome < (row.elapsed ?? 0)))
+    .filter((row) => measurable.has(row.stage) && row.elapsed !== undefined)
+  const observations = [...measured, ...prompt.observations].sort((a, b) => b.elapsed! - a.elapsed!)
+  const input = switchInputTiming(main, root.operationId)
   const pauses = main.filter((row) => (row.stage === "stream-finished" || row.stage === "stream-interrupted") &&
     sameSurface(root, row))
   const intervals = pauses.flatMap((row) => row.elapsed === undefined ? [] : [row.elapsed])
   const longest = observations.slice(0, 3).map((row) => `${names[row.stage]} ${row.elapsed} ms`).join("、")
-  const lines = [`最长已测阶段 ${longest || "暂无样本"}`]
-  if (inputReady !== undefined) lines.unshift(`从点击到可输入 ${inputReady} ms`)
+  const lines = [...input.lines, ...sendInputTiming(main), `最长已测阶段 ${longest || "暂无样本"}`,
+    ...submissionTimingLines(main, outcome, waiting, receipt), ...prompt.lines]
+  if (ordinary && !prompt.lines.length && main.some(row => row.stage === "send-cli-start"))
+    lines.push("该记录未采集宿主与 CLI 提交往返耗时")
   if (pauses.length) lines.push(`扩展观察的正文最长间隔 ${intervals.length ? Math.max(...intervals) + " ms" : "样本不足"}`)
-  return { lines, slow: (observations[0]?.elapsed ?? 0) >= 1000 || (inputReady ?? 0) > 300 }
+  return {
+    lines,
+    slow: (observations[0]?.elapsed ?? 0) >= 1000 || intervals.some((gap) => gap >= 1000) ||
+      (ordinary && (outcome ?? waiting ?? 0) >= 1000) || input.elapsed > 300,
+  }
 }
 
 function operationEvidence(root: Row, related: Set<Row>, context: Row[], gaps: Set<string>) {
@@ -589,6 +734,7 @@ function operationEvidence(root: Row, related: Set<Row>, context: Row[], gaps: S
 }
 
 function operationKind(root: Row) {
+  if (root.stage.startsWith("draft-")) return { label: "草稿操作（类型待确认）", phases: draftPhases }
   if (isSwitchStage(root.stage)) return { label: "切换会话", phases: switchPhases }
   if (isCancelStage(root.stage)) return { label: "停止回复", phases: cancelPhases }
   return { label: root.operationId ? "发送消息" : "发送消息（仅部分链路）", phases: sendPhases }
@@ -615,12 +761,28 @@ function requestEvidence(requests: Map<string, Row[]>) {
   })
 }
 
+function attachmentWait(main: Row[]) {
+  const seen = stagesOf(main)
+  const stopped = main.find(row => row.stage === "terminal-context-ended" || row.stage === "git-context-ended")
+  if (stopped) return [names[stopped.stage] + "，" + (stopped.result ?? "原因未知")]
+  if (seen.has("send-abandoned") || seen.has("send-posted")) return []
+  for (const [start, end] of [["terminal-context-start", "terminal-context-read"], ["git-context-start", "git-context-read"]] as const) {
+    if (seen.has(start) && !seen.has(end)) return ["当前等待 " + names[end]]
+  }
+  return []
+}
+
 function operationReport(operation: Operation, events: ReturnType<typeof operationEvents>) {
   const { root } = operation
   const { main, related, count, linked } = events
   const { missing, skipped, failedDelivery, requests } = checkStages(root, main, [...related])
-  const timing = operationTiming(main, root)
+  if (main.some(row => row.stage === "send-receipt-delivery" && deliveryFailed(row))) failedDelivery.add("宿主收件回执")
+  const receipts = new Set(main.filter(row => row.stage === "send-receipt").map(row => row.requestId))
+  if (main.some(row => row.stage === "send-posted" && row.requestId && !receipts.has(row.requestId)))
+    missing.add("宿主收件回执未在界面观察到")
+  const timing = operationTiming(main, root, missing)
   const ended = main.some((row) => interruptions.has(row.stage) ||
+    (row.stage === "send-abandoned" && !!row.result) ||
     (row.stage === "command-result" && row.result !== "completed"))
   const issue = ended || count > 1 || missing.size > 0 || failedDelivery.size > 0 || timing.slow
   const { label, phases } = operationKind(root)
@@ -636,6 +798,7 @@ function operationReport(operation: Operation, events: ReturnType<typeof operati
     `会话 ${session ?? root.sessionID ?? "未知"}${root.targetSessionID ? " → " + root.targetSessionID : ""}`,
     `最后观测到的操作阶段 ${names[last] ?? last}`,
   ]
+  lines.push(...attachmentWait(main))
   if (stream) lines.push(`回显最后确认阶段 ${names[stream]}`)
   lines.push(...linked, `已观察到的后端用户消息数 ${count}`)
   if (requests.size) lines.push(`已关联模型请求 ${requests.size} 次`, ...requestEvidence(requests))

@@ -27,6 +27,8 @@ type Message = {
   sessionID: string
   role?: "assistant" | "user"
   parentID?: string
+  lastText?: number
+  longestGap?: number
   started: boolean
   completed?: boolean
   failed?: boolean
@@ -95,6 +97,12 @@ export class ConversationStreams {
     const message = this.message(data.messageID, data.sessionID)
     if (message.role === "user" || (message.completed && message.started)) return
     const part = this.part(message, data.id)
+    if (!part.kind && data.type === "text" && part.first !== undefined) {
+      if (part.longest !== undefined && (message.lastText === undefined || message.lastText <= part.first))
+        message.longestGap = Math.max(message.longestGap ?? 0, part.longest)
+      this.observeText(message, part.first)
+      if (part.last !== undefined) message.lastText = Math.max(message.lastText ?? part.last, part.last)
+    }
     part.kind = data.type
     if (data.type !== "text") return
     if (part.snapshot === undefined && data.text?.trim()) part.snapshot = this.now()
@@ -120,10 +128,21 @@ export class ConversationStreams {
     if (part.first === undefined && !data.delta.trim()) return
     const now = this.now()
     part.first ??= now
-    if (part.last !== undefined) part.longest = Math.max(part.longest ?? 0, now - part.last)
+    if (!part.kind && part.last !== undefined) part.longest = Math.max(part.longest ?? 0, now - part.last)
     part.last = now
     part.count++
-    if (part.kind === "text") this.first(message, visibility, emit)
+    if (part.kind === "text") {
+      this.observeText(message, now)
+      this.first(message, visibility, emit)
+    }
+  }
+
+  private observeText(message: Message, now: number) {
+    if (message.lastText !== undefined) {
+      if (now < message.lastText) return
+      message.longestGap = Math.max(message.longestGap ?? 0, now - message.lastText)
+    }
+    message.lastText = now
   }
 
   clear(emit: (row: ConversationTrace) => void, reason: string, sessionID?: string) {
@@ -173,10 +192,9 @@ export class ConversationStreams {
     result: string,
   ) {
     const parts = [...message.parts.values()].filter((part) => part.kind === "text")
-    const gaps = parts.flatMap((part) => part.longest === undefined ? [] : [part.longest])
     emit({
       stage, sessionID: message.sessionID, messageID: message.id, parentID: message.parentID, visibility, result,
-      elapsed: gaps.length ? Math.max(...gaps) : undefined,
+      elapsed: message.longestGap,
       count: parts.reduce((count, part) => count + part.count, 0),
     })
   }

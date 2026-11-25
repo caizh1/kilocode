@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from "bun:test"
-import {
+import { createDraftStore } from "../../webview-ui/src/utils/draft-store"
+
+const {
   beginPendingSend,
   clearSessionDraftDiscarded,
   deleteDraftsForSession,
@@ -14,7 +16,7 @@ import {
   savePromptDraft,
   scrollDrafts,
   finishPendingSend,
-} from "../../webview-ui/src/utils/draft-store"
+} = createDraftStore()
 
 const stores = [drafts, reviewDrafts, imageDrafts, scrollDrafts]
 

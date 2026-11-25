@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rename, stat as statFile, writeFile } from "fs/promises" // chipmate_change
+import { chmod, mkdir, readFile, rename, stat as statFile, unlink, writeFile } from "fs/promises" // chipmate_change
 import { createWriteStream, existsSync, statSync } from "fs"
 import { realpathSync } from "fs"
 // chipmate_change start - harden containment checks
@@ -81,36 +81,40 @@ function isLocked(e: unknown): boolean {
 }
 // chipmate_change end
 
-export async function write(p: string, content: string | Buffer | Uint8Array, mode?: number): Promise<void> {
+export async function write(p: string, content: string | Buffer | Uint8Array, mode?: number, flush = false): Promise<void> { // chipmate_change
   // chipmate_change start - atomic write via temp-file + rename to avoid partial reads on concurrent saves
   // Include a random suffix so that concurrent writes to the same path never share a temp file,
   // even on platforms where Date.now() has low resolution (e.g. Windows ~100ms).
   const tmp = `${p}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`
   async function doWrite() {
-    if (mode) {
-      await writeFile(tmp, content, { mode })
-    } else {
-      await writeFile(tmp, content)
-    }
+    await writeFile(tmp, content, flush ? { mode, flush } : mode ? { mode } : undefined)
+    if (flush && mode !== undefined) await chmod(tmp, mode)
     await rename(tmp, p)
   }
   const attempts = process.platform === "win32" ? 8 : 1
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await doWrite()
-      return
-    } catch (e) {
-      if (isEnoent(e)) {
-        await mkdir(dirname(p), { recursive: true })
+  try {
+    for (let attempt = 1; ; attempt++) {
+      try {
         await doWrite()
         return
+      } catch (e) {
+        if (isEnoent(e)) {
+          await mkdir(dirname(p), { recursive: true })
+          await doWrite()
+          return
+        }
+        if (isLocked(e) && attempt < attempts) {
+          await Bun.sleep(50 * attempt)
+          continue
+        }
+        throw e
       }
-      if (isLocked(e) && attempt < attempts) {
-        await Bun.sleep(50 * attempt)
-        continue
-      }
-      throw e
     }
+  } catch (error) {
+    await unlink(tmp).catch((cleanup) => {
+      if (!isEnoent(cleanup)) console.warn("无法清理未提交的临时文件", cleanup.code)
+    })
+    throw error
   }
   // chipmate_change end
 }

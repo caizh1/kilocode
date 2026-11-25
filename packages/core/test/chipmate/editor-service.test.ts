@@ -1,11 +1,42 @@
 import { expect, test } from "bun:test"
 import { once } from "node:events"
 import { createConnection } from "node:net"
-import { mkdtemp, rm, readdir, readFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, readdir, readFile, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { EditorService, editorAccount } from "../../src/chipmate/editor-service"
+import { logoutDirectory, logoutId } from "../../src/chipmate/ldap-logout"
 import { requireEditorLogin } from "../../src/chipmate/ai-relay"
+
+test("业务端口就绪之前，共享控制端不会因零客户端关闭", async () => {
+  const root = await mkdtemp(join(tmpdir(), "chipmate-editor-startup-"))
+  const server = "https://issuer.example.com"
+  const password = "测试启动能力"
+  const stopped = Promise.withResolvers<void>()
+  const service = new EditorService({
+    scope: "启动测试", account: editorAccount(server, "测试账号"), password, statistics: root, stop: stopped.resolve,
+  })
+  const clock = Date.now
+  let offset = 0
+  try {
+    const running = await service.start()
+    const headers = { authorization: `Basic ${Buffer.from(`chipmate:${password}`).toString("base64")}` }
+    const health = () => fetch(`${running.url}/health`, { headers })
+    Date.now = () => clock() + offset
+    offset = 35_000
+    await Bun.sleep(1_100)
+    expect((await health()).status).toBe(200)
+    service.markReady()
+    expect((await health()).status).toBe(200)
+    offset += 31_000
+    await Promise.race([stopped.promise, Bun.sleep(2_000).then(() => { throw new Error("就绪后没有回收空闲服务") })])
+    expect((await health()).status).toBe(503)
+  } finally {
+    Date.now = clock
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test("共享模型转发不依赖首个窗口，维护互斥且注销立即撤销", async () => {
   const root = await mkdtemp(join(tmpdir(), "chipmate-editor-service-"))
@@ -22,6 +53,8 @@ test("共享模型转发不依赖首个窗口，维护互斥且注销立即撤�
   const server = upstream.url.origin
   let stops = 0
   const service = new EditorService({ scope: "测试构建与配置", account: editorAccount(server, "测试账号"), password: "测试连接能力", statistics: root, stop() { stops++ } })
+  const departures: Array<[string, string]> = []
+  service.onClientLeft((client, reason) => departures.push([client, reason]))
   let disposed = false
   try {
     const running = await service.start()
@@ -38,6 +71,7 @@ test("共享模型转发不依赖首个窗口，维护互斥且注销立即撤�
     expect((await control("attach", client("second"))).status).toBe(200)
     expect((await control("maintenance", { id: "first" })).status).toBe(409)
     expect((await control("detach", { id: "first" })).status).toBe(200)
+    expect(departures).toEqual([["first", "detached"]])
     expect(stops).toBe(0)
     resume.resolve()
     expect((await (await model).json()).choices[0].message.content).toBe("共享转发完成")
@@ -66,6 +100,7 @@ test("共享模型转发不依赖首个窗口，维护互斥且注销立即撤�
     }
     expect((await status()).status).toBe(403)
     expect(stops).toBe(1)
+    expect(departures).toEqual([["first", "detached"], ["second", "logged-out"]])
     await service.dispose()
     disposed = true
     for (const file of await readdir(root, { recursive: true, withFileTypes: true })) {
@@ -151,3 +186,38 @@ test("业务入口等待超过十五秒的续期仍能恢复", async () => {
     await rm(root, { recursive: true, force: true })
   }
 }, 20000)
+
+test("共享后端在服务端撤销待同步时拒绝旧凭据族，允许同账号的新凭据族", async () => {
+  const root = await mkdtemp(join(tmpdir(), "chipmate-editor-logout-"))
+  const server = "https://issuer.example.com"
+  const userId = "测试账户"
+  const service = new EditorService({
+    scope: "退出测试", account: editorAccount(server, userId), password: "test-password",
+    statistics: join(root, "stats"), loginStorage: root, stop() {},
+  })
+  const old = "a".repeat(64)
+  try {
+    const running = await service.start()
+    const attach = (id: string, renewalId: string) => fetch(`${running.url}/attach`, {
+      method: "POST", headers: {
+        authorization: `Basic ${Buffer.from("chipmate:test-password").toString("base64")}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ id, pid: process.pid, credentials: {
+        server, userId, token: "test-access", generation: 1, expiresAt: Date.now() + 60_000, renewalId,
+      } }),
+    })
+    expect((await attach("old", old)).status).toBe(200)
+    expect(service.hasClient("old")).toBeTrue()
+    await mkdir(logoutDirectory(root), { recursive: true })
+    await writeFile(join(logoutDirectory(root), logoutId(server, old)), "pending")
+    expect(service.hasClient("old")).toBeFalse()
+    expect((await attach("old", old)).status).toBe(403)
+    expect((await attach("new", "b".repeat(64))).status).toBe(200)
+    expect(service.hasClient("new")).toBeTrue()
+    expect(service.hasClient("old")).toBeFalse()
+  } finally {
+    await service.dispose()
+    await rm(root, { recursive: true, force: true })
+  }
+})

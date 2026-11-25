@@ -1,6 +1,11 @@
 import type { Setter } from "solid-js"
+import { showToast } from "@chipmate/chipmate-ui/toast"
 import type { PermissionRequest, QuestionRequest, SuggestionRequest, WebviewMessage } from "../types/messages"
 import type { createCostAlertHandler } from "./cost-alert"
+
+export function showStopOptions(title: string, label: string, stopAll?: () => void) {
+  showToast({ variant: "default", title, actions: stopAll && [{ label, onClick: stopAll }] })
+}
 
 /** 提问、审批与建议共用原有回传协议，正文缓存释放不触碰这些状态。 */
 export function createSessionPromptActions(input: {

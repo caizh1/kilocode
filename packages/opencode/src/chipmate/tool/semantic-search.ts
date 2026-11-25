@@ -58,7 +58,7 @@ export const SemanticSearchTool = Tool.define(
           },
         })
 
-        const matches = yield* Effect.promise((signal) => ChipMateIndexing.search(params.query, prefix, signal))
+        const matches = yield* Effect.promise((signal) => ChipMateIndexing.search(params.query, prefix, signal, ctx.sessionID))
         // 等待审批或进程槽期间，索引可能退出或重新初始化，不能用查询前的状态解释空结果。
         if (!ChipMateIndexing.ready()) return unavailable()
         const state = (yield* Effect.promise(() => ChipMateIndexing.current())).pipelines?.rag.state

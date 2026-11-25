@@ -1,9 +1,9 @@
 import { posix } from "node:path"
 
-/** 从聊天入口逐层校验静态和动态模块，防止离线包缺少懒加载资源。 */
-export async function verifyWebviewModules(read: (file: string) => Promise<string>) {
+/** 从面板入口逐层校验静态和动态模块，防止离线包缺少懒加载资源。 */
+export async function verifyWebviewModules(read: (file: string) => Promise<string>, entries = ["extension/dist/webview.js"]) {
   const visited = new Set<string>()
-  const pending = ["extension/dist/webview.js"]
+  const pending = [...entries]
   const scanner = new Bun.Transpiler({ loader: "js" })
   while (pending.length) {
     const file = pending.pop()!

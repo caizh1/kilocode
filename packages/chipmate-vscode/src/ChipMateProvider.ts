@@ -1,3 +1,7 @@
+import { ColleagueMessaging } from "./chipmate-provider/colleague-messaging"
+import { setColleagueToolbarUnread } from "./chipmate-provider/colleague-toolbar"
+import { promptObservations, submissionTiming, unmeasured, type SubmissionTiming } from "./services/diagnostics/submission"
+import { receiptFrom } from "./services/session-surface/submissions"
 import { conversationDiagnostic } from "./services/diagnostics/conversation"
 import { ConversationStreams } from "./services/diagnostics/stream"
 import type { ConversationTrace } from "./shared/conversation-trace"
@@ -5,12 +9,13 @@ import { handleIndexStorage } from "./chipmate-provider/index-storage"
 import type { IndexStorageRequest } from "./shared/index-storage"
 import { PromptPredictions } from "./chipmate-provider/prompt-prediction"
 import { windowHistoryBudget } from "./chipmate-provider/history-budget"
-import { enterpriseLogin } from "./services/enterprise-login"
+import { enterpriseLogin, type LoginState } from "./services/enterprise-login"
 import { bindEnterpriseAccountTitle } from "./chipmate-provider/enterprise-account-title"
 import { sideChatMetadata } from "./shared/side-chat"
 import type { ChipmateUpdateStateMessage } from "./shared/update-check"
 import { focusChatSurface, clearChatSurface } from "./services/code-actions/focused-surface"
 import { diagnosticsService } from "./services/diagnostics/service"
+import { diagnostic } from "./services/diagnostics/record"
 import { saveAppearance, bindAppearance } from "./appearance"
 import { handleTurnChanges, rejectTurnChanges, resolveTurnChangesDirectory } from "./chipmate-provider/turn-changes"
 import { introductionStore } from "./chipmate-provider/command-introduction"
@@ -56,7 +61,6 @@ import {
   MessageConfirmation,
   runWithMessageConfirmation,
   loadSessions as loadSessionsUtil,
-  flushPendingSessionRefresh as flushPendingSessionRefreshUtil,
   resolveContextDirectory,
   resolveNewSessionDirectory,
   resolveWorkspaceDirectory,
@@ -166,7 +170,7 @@ import { nativeTitle } from "./chipmate-provider/native-tab-title"
 import { isInternalOfflineBuild, internalModelReference } from "./shared/internal-offline"
 import { handleInternalOfflineAuth } from "./chipmate-provider/internal-offline-auth"
 import { parseReview, type ReviewMessageData } from "./shared/review-comments"
-import { messageContextMetadata, validSelections, type TextSelection } from "./shared/text-selections"
+import { messageContextMetadata, selectedMessage, validSelections, type TextSelection } from "./shared/text-selections"
 import { completesWithoutStatus } from "./chipmate-provider/command-completion"
 import { modelSelection } from "./shared/provider-model"
 import { ChipMateProviderMemory } from "./chipmate-provider/memory"
@@ -337,7 +341,7 @@ type ContextRequestMessage =
   | import("./shared/session-mention").RequestSessionSearchMessage
   | { type: "requestFilePicker"; requestId: string; kind?: "file" | "folder" }
   | { type: "requestEditorReference"; requestId: string; kind: "file" | "selection" }
-  | { type: "requestTerminalContext"; requestId: string; sessionID?: string }
+  | { type: "requestTerminalContext"; requestId: string; sessionID?: string; prepareTerminal?: (signal: AbortSignal) => Promise<() => boolean> }
 
 const removedAgentNames = new Set(["deepseek-harness"])
 
@@ -395,6 +399,11 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private contextSessionID: string | undefined
   private connectionState: "connecting" | "connected" | "disconnected" | "error" = "connecting"
   private connectionGeneration = 0
+  private accountGeneration = 0
+  private sessionListRevision = 0
+  private pendingWebviewReady?: vscode.Webview
+  private mainSurfaceBootstrapped = false
+  private webviewPageId?: string
   private loginAttempt = 0
   private isWebviewReady = false
   private readonly extensionVersion: string
@@ -408,6 +417,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private storedProviderKeys: Record<string, StoredProviderKey> = {}
   /** Coalesce provider refreshes — at most one follow-up rerun when a request lands mid-flight. */
   private providersRefresh: Promise<void> | null = null
+  private configReadGeneration = 0
+  private configRead?: { client: ChipMateClient; directory: string; connection: number; generation: number; result: Promise<void> }
+  private providerRead?: { client: ChipMateClient; directory: string }
   private providersQueued = false
   private providersGeneration = 0
   private sandboxRevision = 0
@@ -458,7 +470,6 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private historyGenerations = new Map<string, number>()
   private syncedChildSessions: Set<string> = new Set()
   private readonly checkpoints = new Map<string, Promise<void>>()
-  private sideChatAccountGeneration = 0
   private readonly openingSideChats = new Set<string>()
   private readonly sideChatOperations = new Map<string, string>()
   private readonly sessionCreations = new Map<string, Promise<{ sid: string; dir: string } | undefined>>()
@@ -483,6 +494,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private readonly streams = new SessionStreamScheduler((msg) => this.postMessage(msg))
   private readonly visibleTaskStreams = new VisibleTaskStreams((id, visible) => this.streams.setVisible(id, visible))
   private readonly confirmations = new MessageConfirmation()
+  private readonly promptObservations = promptObservations()
   private readonly costs = new MaxCostNudge()
   private readonly activeAlerts = new Map<string, number>() // sid -> limit currently shown in UI
   private readonly memory = new ChipMateProviderMemory({
@@ -505,6 +517,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private unsubscribeDirectoryProvider: (() => void) | null = null
   private unsubscribeSandboxPreference: (() => void) | null = null
   private initConnectionPromise: Promise<void> | null = null
+  private readonly terminalCaptures = new Map<string, AbortController>()
   private webviewMessageDisposable: vscode.Disposable | null = null
   private autocompleteConfigDisposable: vscode.Disposable | null = null
   private indexingConfigDisposable: vscode.Disposable | null = null
@@ -555,15 +568,18 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private historyVisible = true
 
   private registerHistoryBudget(): void {
+    if (this.opts.initialPanel?.view === "settings") return
     this.historyBudget ??= windowHistoryBudget.register((bytes) => {
       this.historyBytes = bytes
       this.postHistoryBudget()
     })
   }
 
+  private colleagueMessaging?: ColleagueMessaging
+
   private postHistoryBudget(visible = this.historyVisible): void {
     this.historyVisible = visible
-    if (this.isWebviewReady) this.postMessage({ type: "historyBudget", bytes: this.historyBytes, visible })
+    if (this.isWebviewReady && this.opts.initialPanel?.view !== "settings") this.postMessage({ type: "historyBudget", bytes: this.historyBytes, visible })
   }
 
   constructor(
@@ -855,6 +871,11 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     // Profile returns 401 when user isn't logged into ChipMate Gateway — that's expected.
     // Use fire-and-forget (no throwOnError) to match old getProfile() which returned null on error.
     if (this.connectionState === "connected" && this.client) {
+      if (this.opts.initialPanel?.view === "settings") {
+        // 设置仅需在途状态提示。后台账号页和聊天历史不阻塞设置面板。
+        void this.seedSessionStatusMap(true)
+        return
+      }
       const internal = isInternalOfflineBuild()
       if (internal) {
         this.postMessage({ type: "profileData", data: null })
@@ -895,6 +916,10 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   ) {
     this.isWebviewReady = false
     this.webview = webviewView.webview
+    setColleagueToolbarUnread()
+    webviewView.onDidDispose(() => {
+      if (this.webview === webviewView.webview) setColleagueToolbarUnread()
+    })
     this.registerHistoryBudget()
     this.enterpriseTitle?.dispose()
     this.enterpriseTitle = bindEnterpriseAccountTitle(webviewView, enterpriseLogin(), (message) =>
@@ -1099,11 +1124,24 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     while (this.promptRecoveryQueued && this.isWebviewReady) {
       if (!this.client) return
       this.promptRecoveryQueued = false
-      await Promise.all([
-        fetchAndSendPendingPermissions(this.permissionCtx),
-        fetchAndSendPendingQuestions(this.questionCtx),
-        fetchAndSendPendingSuggestions(this.questionCtx),
+      const client = this.client
+      const current = this.currentAccount()
+      const requestId = crypto.randomUUID()
+      // 对账只处理发起查询时已跟踪的会话和已显示的请求。
+      const scopes = new Set(this.trackedSessionIds)
+      if (this.contextSessionID) scopes.add(this.contextSessionID)
+      if (this.currentSession?.id) scopes.add(this.currentSession.id)
+      this.postMessage({ type: "pendingPromptsReconcileStart", requestId, sessionIDs: [...scopes] })
+      const post = (message: unknown) => { if (current() && client === this.client) this.postMessage(message) }
+      const [permissions, questions] = await Promise.all([
+        fetchAndSendPendingPermissions({ ...this.permissionCtx, postMessage: post }),
+        fetchAndSendPendingQuestions({ ...this.questionCtx, postMessage: post }),
+        fetchAndSendPendingSuggestions({ ...this.questionCtx, postMessage: post }),
       ])
+      post({ type: "pendingPromptsReconciled", requestId,
+        permissionIDs: permissions?.complete ? [...permissions.seen] : undefined,
+        questionIDs: questions?.complete ? [...questions.seen] : undefined,
+      })
     }
   }
 
@@ -1139,25 +1177,60 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   }
 
   private enterpriseSubscription?: vscode.Disposable
+  private submissionSubscription?: vscode.Disposable
   private enterpriseTitle?: ReturnType<typeof bindEnterpriseAccountTitle>
+
+  public openColleagueChat(): void {
+    this.postMessage({ type: "colleagueOpen" })
+  }
 
   public openEnterpriseAccount(): void {
     this.enterpriseTitle?.open()
   }
 
   private setupWebviewMessageHandler(webview: vscode.Webview): void {
-    this.enterpriseSubscription?.dispose()
-    let authenticated = enterpriseLogin()?.snapshot().authenticated ?? false
-    this.enterpriseSubscription = enterpriseLogin()?.onDidChange((state) => {
-      this.postMessage({ type: "enterpriseAuthState", state })
-      if (state.authenticated && !authenticated) void this.initializeConnection().catch(() => undefined)
-      if (authenticated && !state.authenticated) {
-        this.sideChatAccountGeneration++
-        this.sideChatOperations.clear()
-        this.openingSideChats.clear()
-      }
-      authenticated = state.authenticated
+    this.submissionSubscription?.dispose()
+    const surfaces = this.opts.surface?.coordinator ?? this.connectionService.sessionSurfaces
+    this.submissionSubscription = surfaces?.onSubmissionResolved((message) => {
+      if (this.contextSessionID !== message.key.id && this.currentSession?.id !== message.key.id &&
+          !this.trackedSessionIds.has(message.key.id)) return
+      if (!this.opts.surface) this.postMessage(message)
+      if (message.result === "stopped") this.recoverPendingPrompts()
     })
+    this.enterpriseSubscription?.dispose()
+    this.pendingWebviewReady = undefined
+    this.mainSurfaceBootstrapped = false
+    this.webviewPageId = undefined
+    let previous: LoginState | undefined = enterpriseLogin()?.snapshot()
+    // 页面在恢复期间仍会请求只读数据。避免每个被拒请求再次广播同一登录状态。
+    // 显式状态查询（含页面重载）始终回复，带编号的统计同步仍单独确认。
+    let lastAuth: string | undefined
+    const postAuth = (state: LoginState, requested = false) => {
+      const signature = JSON.stringify(state)
+      if (!requested && lastAuth === signature) return
+      lastAuth = signature
+      this.postMessage({ type: "enterpriseAuthState", state })
+    }
+    this.enterpriseSubscription = enterpriseLogin()?.onDidChange((state) => {
+      if (this.opts.surface?.kind === "sidebar" &&
+        (previous?.accountScope !== state.accountScope || (previous?.authenticated && !state.authenticated)))
+        setColleagueToolbarUnread()
+      if (previous?.accountScope && previous.accountScope !== state.accountScope) {
+        this.clearPreviousAccount()
+        this.mainSurfaceBootstrapped = false
+        if (this.isWebviewReady) this.pendingWebviewReady = webview
+        this.isWebviewReady = false
+      }
+      postAuth(state)
+      const sameConnection = previous?.phase === "recovering" && previous.accountScope === state.accountScope &&
+        this.connectionState === "connected"
+      if (state.authenticated && !previous?.authenticated && !sameConnection)
+        void this.initializeConnection().catch(() => undefined)
+      previous = state
+      if (state.phase === "ready") void this.finishWebviewReady()
+    })
+    for (const capture of this.terminalCaptures.values()) capture.abort()
+    this.terminalCaptures.clear()
     this.webviewMessageDisposable?.dispose()
     this.autocompleteConfigDisposable?.dispose()
     this.autocompleteConfigDisposable = watchAutocompleteConfig((msg) => this.postMessage(msg), this.extensionContext)
@@ -1169,14 +1242,37 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     this.throughputConfigDisposable = watchThroughputConfig((msg) => this.postMessage(msg))
     this.telemetryStateDisposable?.dispose()
     this.telemetryStateDisposable = watchTelemetryState((msg) => this.postMessage(msg))
+    this.colleagueMessaging?.dispose()
+    this.colleagueMessaging = this.extensionContext && new ColleagueMessaging(this.extensionContext, this.connectionService,
+      this.opts.surface?.kind === "sidebar" ? (unread, available) => {
+        setColleagueToolbarUnread(available ? unread : undefined)
+      } : undefined)
     // Protocol dispatch intentionally remains centralized so every webview message has one ordered routing path.
     // eslint-disable-next-line complexity
     this.webviewMessageDisposable = webview.onDidReceiveMessage(async (message) => {
+      if (message.type === "colleagueCancel") {
+        this.colleagueMessaging?.cancel(message.id, message.keepPartial === true)
+        return
+      }
+      if (message.type === "colleagueRequest") {
+        await this.colleagueMessaging?.handle(message, message.accountScope, (id) => this.getWorkspaceDirectory(id),
+          () => this.webview === webview && this.historyVisible,
+          (reply) => { void webview.postMessage(reply) })
+        return
+      }
+      if (message.type === "cancelTerminalContext") {
+        this.terminalCaptures.get(message.requestId)?.abort()
+        return
+      }
       const login = enterpriseLogin()
       const traceSend = ["sendMessage", "sendCommand", "importAndSend", "importAndSendCommand"].includes(message.type) &&
         typeof message.operationId === "string"
+      const timing = traceSend ? submissionTiming(message.operationId, message.messageID, this.promptObservations) : undefined
+      if (traceSend && typeof message.dispatchId === "string") {
+        this.postMessage({ type: "diagnostics.sendReceived", dispatchId: message.dispatchId, operationId: message.operationId })
+      }
       if (traceSend) conversationDiagnostic({
-        stage: "send-received", operationId: message.operationId, sessionID: message.sessionID ?? message.draftID,
+        stage: "send-received", requestId: message.dispatchId, operationId: message.operationId, sessionID: message.sessionID ?? message.draftID,
         messageID: message.messageID, surfaceId: this.conversationSurfaceId,
       })
       if (message.type?.startsWith("enterpriseAuth")) {
@@ -1204,23 +1300,62 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         if (message.type === "enterpriseAuthOpenBrowser") await login?.openBrowser()
         if (message.type === "enterpriseAuthCopyLink") await login?.copyLoginLink()
         if (message.type === "enterpriseAuthCancel") login?.cancelLogin()
-        if (message.type === "enterpriseAuthLogout") await login?.logout()
+        if (message.type === "enterpriseAuthLogout" &&
+            (!message.accountScope || message.accountScope === login?.snapshot().accountScope))
+          await login?.logout()
         if (message.type === "enterpriseAuthDiagnostics")
           await vscode.commands.executeCommand("chipmate.v2.diagnostics.export")
         if (message.type === "enterpriseAuthConfigure")
           await vscode.commands.executeCommand("chipmate.v2.ldap.configure")
-        this.postMessage({ type: "enterpriseAuthState", state: login?.snapshot() ?? { authenticated: false } })
+        postAuth(login?.snapshot() ?? { authenticated: false }, true)
         return
       }
-      if (login && !login.snapshot().authenticated && message.type !== "abort" && !message.type?.startsWith("diagnostics.")) {
-        this.postMessage({ type: "enterpriseAuthState", state: login.snapshot() })
-        if (message.type === "sideChat.open") {
-          this.postMessage({ type: "sideChat.failed", sessionID: message.sessionID, message: "请在登录恢复后重试。" })
+      if (message.type === "webviewReady") {
+        if (typeof message.pageId === "string") {
+          if (this.webviewPageId === message.pageId) return
+          this.webviewPageId = message.pageId
         }
+        this.pendingWebviewReady = webview
+        this.mainSurfaceBootstrapped = false
+        if (this.extensionContext) {
+          void recordUpdateWebviewReady(this.extensionContext, {
+            version: message.extensionVersion,
+            motionBaseUri: message.motionBaseUri,
+            reducedMotion: message.reducedMotion,
+          }).catch((error) => console.warn("[ChipMate New] 更新激活 Webview 回执记录失败", error))
+        }
+        this.postConnectionState()
+        await this.finishWebviewReady()
         return
       }
+      const auth = login?.snapshot()
+      const accountScope: unknown = message.accountScope
+      if (typeof accountScope === "string" && accountScope !== auth?.accountScope) return
       const surface = this.opts.surface
+      if (
+        surface && auth?.phase === "recovering" && !auth.loggedOut && auth.accountScope && accountScope === auth.accountScope &&
+        (message.type === "sessionSurface.draft.flush" ||
+          (message.type === "sessionSurface.draft.update" && message.submissionId === undefined)) &&
+        surface.coordinator.isAccount(auth.accountScope)
+      ) {
+        await surface.coordinator.handleMessage(surface.id, message)
+        return
+      }
+      if (auth && (!auth.authenticated || auth.phase === "recovering") && message.type !== "abort" && message.type !== "stopSubmission" && !message.type?.startsWith("diagnostics.")) {
+        postAuth(auth)
+        if (message.type === "sideChat.open") {
+          this.postMessage({ type: "sideChat.failed", sessionID: message.sessionID, message: "正在恢复登录，请在连接恢复后重试。" })
+        }
+        if ((message.type === "loadSessions" || message.type === "loadMessages") && message.requestId) {
+          this.postMessage({ type: "sessionReadFailed", requestId: message.requestId,
+            ...(message.type === "loadMessages" ? { sessionID: message.sessionID } : {}),
+          })
+        }
+        if (traceSend) this.rejectSurfaceSubmission(message as Record<string, unknown>)
+        return
+      }
       if (surface && isSessionSurfaceWebviewMessage(message)) {
+        if (auth?.accountScope && accountScope !== auth.accountScope) return
         await surface.coordinator.handleMessage(surface.id, message)
         return
       }
@@ -1230,6 +1365,14 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           messageID: message.messageID, result: "当前界面无写入权限",
         })
         this.rejectSurfaceSubmission(message as Record<string, unknown>)
+        return
+      }
+      if (message.type === "stopSubmission") {
+        await this.handleStopSubmission(message)
+        return
+      }
+      if (message.type === "requestTerminalContext") {
+        await this.handleTerminalContext(message)
         return
       }
       if (
@@ -1328,29 +1471,6 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       await this.handleChipmateUpdateMessage(message)
       if (await this.handleIndexingMessage(message)) return
       switch (message.type) {
-        case "webviewReady":
-          console.log("[ChipMate New] ChipMateProvider: ✅ webviewReady received")
-          if (this.extensionContext) {
-            void recordUpdateWebviewReady(this.extensionContext, {
-              version: message.extensionVersion,
-              motionBaseUri: message.motionBaseUri,
-              reducedMotion: message.reducedMotion,
-            })
-              .then((recorded) => {
-                if (recorded) console.log("[ChipMate New] 更新激活 Webview 回执已记录。")
-              })
-              .catch((err) => console.warn("[ChipMate New] 更新激活 Webview 回执记录失败：", err))
-          }
-          this.isWebviewReady = true
-          this.postHistoryBudget()
-          this.postSessionSurfaceBootstrap()
-          this.visibleTaskStreams.clear()
-          this.flushPendingChipMateModel()
-          await this.syncWebviewState("webviewReady")
-          this.flushPendingReviewComments()
-          this.recoverPendingPrompts()
-          this.readyResolvers.splice(0).forEach((r) => r())
-          break
         case "sendMessage": {
           const msg = message as typeof message & ContextMessage
           await this.handleSendMessage(
@@ -1368,6 +1488,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
             typeof msg.contextDirectory === "string" ? msg.contextDirectory : undefined,
             typeof message.sessionSurfaceDraftRevision === "number" ? message.sessionSurfaceDraftRevision : undefined,
             validSelections(message.selections, message.text, parseReview(message.review, message.text)),
+            timing,
           )
           break
         }
@@ -1387,6 +1508,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
             typeof message.agentManagerContext === "string" ? message.agentManagerContext : undefined,
             typeof msg.contextDirectory === "string" ? msg.contextDirectory : undefined,
             typeof message.sessionSurfaceDraftRevision === "number" ? message.sessionSurfaceDraftRevision : undefined,
+            timing,
           )
           break
         }
@@ -1398,7 +1520,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           try {
             const stopped = await this.handleAbort(sessionID, { operationId, messageID })
             conversationDiagnostic({ stage: "cancel-result", operationId, sessionID, messageID,
-              result: stopped ? "界面已更新为停止" : "界面尚无可确认的停止状态" })
+              result: stopped ? "整个会话已停止" : "整个会话的停止尚未确认" })
           } catch (error) {
             conversationDiagnostic({ stage: "cancel-result", operationId, sessionID, messageID, result: "停止失败" })
             throw error
@@ -1507,6 +1629,8 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
             mode: message.mode,
             before: message.before,
             limit: message.limit,
+            requestId: message.requestId,
+            recoveryId: message.recoveryId,
           })
           break
         case "syncSession":
@@ -1515,7 +1639,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           )
           break
         case "loadSessions":
-          this.handleLoadSessions().catch((e) => console.error("[ChipMate New] handleLoadSessions failed:", e))
+          void this.handleLoadSessions(message.requestId, message.recoveryId)
           break
         case "requestSessionModelUsage":
           void this.fetchAndSendSessionModelUsage(message.sessionID, message.requestID)
@@ -1603,7 +1727,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         case "saveImage":
           return saveImage(this.getWorkspaceDirectory(this.currentSession?.id), message)
         case "requestProviders":
-          this.fetchAndSendProviders().catch((e) => console.error("[ChipMate New] fetchAndSendProviders failed:", e))
+          this.fetchAndSendProviders(true).catch((e) => console.error("[ChipMate New] fetchAndSendProviders failed:", e))
           break
         case "connectProvider":
         case "authorizeProviderOAuth":
@@ -1779,7 +1903,6 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         case "requestSessionSearch":
         case "requestFilePicker":
         case "requestEditorReference":
-        case "requestTerminalContext":
           await this.handleContextRequest(message)
           break
         case "chatCompletionAccepted":
@@ -1987,6 +2110,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
             typeof message.commandArgs === "string" ? message.commandArgs : undefined,
             typeof message.sessionSurfaceDraftRevision === "number" ? message.sessionSurfaceDraftRevision : undefined,
             validSelections(message.selections, message.text, parseReview(message.review, message.text)),
+            timing,
           )
           break
         }
@@ -2062,6 +2186,74 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     })
     this.webviewMessageDisposable = watchFontSizeConfig((msg) => this.postMessage(msg), this.webviewMessageDisposable)
     this.webviewMessageDisposable = watchWorkStyleConfig((msg) => this.postMessage(msg), this.webviewMessageDisposable)
+  }
+
+  private async finishWebviewReady(): Promise<boolean> {
+    const webview = this.pendingWebviewReady
+    const login = enterpriseLogin()?.snapshot()
+    if (!webview || webview !== this.webview) return false
+    // 已验证账号的独立面板先恢复本地草稿，聊天历史仍等待 CLI。
+    if (!this.mainSurfaceBootstrapped && login?.authenticated && login.phase === "ready" && this.opts.surface?.kind === "main-editor" &&
+        this.getPinnedSurfaceKey()) {
+      this.mainSurfaceBootstrapped = true
+      this.postSessionSurfaceBootstrap()
+    }
+    if (login && (!login.authenticated || login.phase === "recovering" || this.connectionState !== "connected"))
+      return false
+
+    this.pendingWebviewReady = undefined
+    this.isWebviewReady = true
+    const generation = this.connectionGeneration
+    this.postHistoryBudget()
+    if (!this.mainSurfaceBootstrapped) this.postSessionSurfaceBootstrap()
+    this.visibleTaskStreams.clear()
+    this.flushPendingChipMateModel()
+    try {
+      await this.syncWebviewState("webviewReady")
+    } catch (error) {
+      console.warn("[ChipMate New] Webview 状态同步失败", error)
+    }
+    if (webview === this.webview && this.isWebviewReady && generation === this.connectionGeneration) {
+      this.flushPendingReviewComments()
+      this.recoverPendingPrompts()
+      this.readyResolvers.splice(0).forEach((resolve) => resolve())
+    } else if (webview === this.webview && this.isWebviewReady) {
+      this.pendingWebviewReady ??= webview
+      if (this.connectionState === "connected") void this.finishWebviewReady()
+    }
+    return true
+  }
+
+  private currentAccount() {
+    const generation = this.accountGeneration
+    return () => this.accountGeneration === generation
+  }
+
+  private clearPreviousAccount() {
+    this.accountGeneration++
+    this.connectionGeneration++
+    this.sideChatOperations.clear()
+    this.openingSideChats.clear()
+    for (const controllers of this.retryAbortControllers.values())
+      for (const controller of controllers) controller.abort()
+    this.sessionCreations.clear()
+    this.creatingDrafts.clear()
+    this.pendingReviewComments = []
+    this.pendingChipMateModel = null
+    for (const capture of this.terminalCaptures.values()) capture.abort()
+    this.terminalCaptures.clear()
+    this.contextSessionID = undefined
+    this.currentSession = null
+    this.loadMessagesAbort?.abort()
+    for (const reads of this.historyLoads.values()) for (const read of reads) read.abort()
+    this.historyLoads.clear()
+    for (const id of this.trackedSessionIds) this.streams.drop(id)
+    this.trackedSessionIds.clear()
+    this.openSessionIds.clear()
+    this.syncedChildSessions.clear()
+    this.sessionDirectories.clear()
+    this.draftSessions.clear()
+    this.sessionStatusMap.clear()
   }
 
   private rejectSurfaceSubmission(message: Record<string, unknown>): void {
@@ -2202,14 +2394,64 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
    * Subscribes to the shared ChipMateConnectionService.
    */
   private initializeConnection(): Promise<void> {
+    if (this.sessionExportDisposed) return Promise.resolve()
     if (enterpriseLogin() && !enterpriseLogin()!.snapshot().authenticated) return Promise.resolve()
     if (this.initConnectionPromise) {
       return this.initConnectionPromise
     }
+    this.watchConnection()
     this.initConnectionPromise = this.doInitializeConnection().finally(() => {
       this.initConnectionPromise = null
     })
     return this.initConnectionPromise
+  }
+
+  private watchConnection() {
+    this.unsubscribeState ??= this.connectionService.onStateChange(async (state, error) => {
+      if (this.connectionState !== state) {
+        this.connectionGeneration++
+        if (state !== "connected") this.conversationStreams.clear(this.recordStreamDiagnostic, "连接中断")
+      }
+      this.connectionState = state
+      this.notifySessionExportWaiters()
+      this.postConnectionState(error)
+      if (state !== "connected" || this.initConnectionPromise) return
+      if (!this.unsubscribeEvent) {
+        await this.initializeConnection()
+        return
+      }
+      await this.syncConnectedState()
+    })
+  }
+
+  private async syncConnectedState() {
+    this.flushPendingChipMateModel()
+    if (this.opts.initialPanel?.view === "settings") {
+      if (!await this.finishWebviewReady()) await this.syncWebviewState("sse-connected")
+      const auth = enterpriseLogin()?.snapshot()
+      if (auth && (!auth.authenticated || auth.phase === "recovering")) return
+      // 断线时的配置通知不会重放，重新读取当前工程的配置和供应商列表。
+      await Promise.all([this.fetchAndSendConfig(), this.fetchAndSendProviders()])
+      return
+    }
+    void this.fetchAndSendIndexingStatus()
+    void this.checkConfigWarnings("state")
+    try {
+      const sdkClient = this.client
+      const internal = isInternalOfflineBuild()
+      // 先恢复面板与草稿，再读取可选的网关资料。
+      if (!await this.finishWebviewReady()) await this.syncWebviewState("sse-connected")
+      await this.flushPendingSessionRefresh("sse-connected")
+      this.recoverPendingPrompts()
+      if (internal) this.postMessage({ type: "profileData", data: null })
+      if (sdkClient && !internal) {
+        const scope = this.currentAccount()
+        const profile = await sdkClient.chipmate.profile()
+        if (scope()) this.postMessage({ type: "profileData", data: profile.data ?? null })
+      }
+    } catch (error) {
+      console.error("[ChipMate New] ChipMateProvider: ❌ Failed during connected state handling:", error)
+    }
   }
 
   private async doInitializeConnection(): Promise<void> {
@@ -2222,7 +2464,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
 
     // Clean up any existing subscriptions (e.g., sidebar re-shown)
     this.unsubscribeEvent?.()
-    this.unsubscribeState?.()
+    this.unsubscribeEvent = null
     this.unsubscribeNotificationDismiss?.()
     this.unsubscribeLanguageChange?.()
     this.unsubscribeProfileChange?.()
@@ -2237,6 +2479,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
 
       // Connect the shared service (no-op if already connected)
       await this.connectionService.connect(workspaceDir)
+      if (this.sessionExportDisposed) return
       this.flushPendingChipMateModel()
 
       // Subscribe to SSE events for this webview (filtered by tracked sessions)
@@ -2244,6 +2487,12 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         (payload, directory) => {
           const event = unwrapSyncEvent(payload)
           if (!event) return false
+          if (this.opts.initialPanel?.view === "settings") {
+            return [
+              "session.status", "session.deleted", "global.config.updated", "global.disposed",
+              "server.instance.disposed", "indexing.status",
+            ].includes(event.type)
+          }
 
           // Remote status events are global and should always pass through
           if (event.type === "chipmate-sessions.remote-status-changed") return true
@@ -2281,47 +2530,6 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           if (event) this.handleEvent(event, directory)
         },
       )
-
-      // Subscribe to connection state changes
-      this.unsubscribeState = this.connectionService.onStateChange(async (state, error) => {
-        if (this.connectionState !== state) {
-          this.connectionGeneration++
-          if (state !== "connected") this.conversationStreams.clear(this.recordStreamDiagnostic, "连接中断")
-        }
-        this.connectionState = state
-        this.notifySessionExportWaiters()
-        this.postConnectionState(error)
-
-        if (state === "connected") {
-          this.flushPendingChipMateModel()
-          // Indexing recovery must not depend on profile or webview state sync.
-          void this.fetchAndSendIndexingStatus()
-          // Fire config warnings independently so a failure in the
-          // sequential await chain doesn't prevent warnings from being shown
-          void this.checkConfigWarnings("state")
-          try {
-            // Profile fetch is best-effort — returns 401 when user isn't logged into gateway.
-            const sdkClient = this.client
-            const internal = isInternalOfflineBuild()
-            if (sdkClient && !internal) {
-              const profileResult = await sdkClient.chipmate.profile()
-              this.postMessage({ type: "profileData", data: profileResult.data ?? null })
-            }
-            if (internal) {
-              this.postMessage({ type: "profileData", data: null })
-            }
-            await this.syncWebviewState("sse-connected")
-            await this.flushPendingSessionRefresh("sse-connected")
-            this.recoverPendingPrompts()
-          } catch (error) {
-            console.error("[ChipMate New] ChipMateProvider: ❌ Failed during connected state handling:", error)
-            this.postMessage({
-              type: "error",
-              message: getErrorMessage(error) || "Failed to sync after connecting",
-            })
-          }
-        }
-      })
 
       // Subscribe to notification dismiss broadcast from other ChipMateProvider instances
       this.unsubscribeNotificationDismiss = this.connectionService.onNotificationDismissed(() => {
@@ -2391,13 +2599,25 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         void this.checkConfigWarnings("init")
       }
 
-      await this.syncWebviewState("initializeConnection")
+      if (!await this.finishWebviewReady()) await this.syncWebviewState("initializeConnection")
+      if (this.opts.initialPanel?.view === "settings") {
+        await Promise.all([
+          this.fetchAndSendConfig(),
+          this.fetchAndSendProviders(true),
+          this.fetchAndSendAgents(),
+        ])
+        this.sendNotificationSettings()
+        this.sendTimelineSetting()
+        this.postMessage(buildThroughputSettingMessage())
+        this.postMessage({ type: "extensionDataReady" })
+        return
+      }
       await this.flushPendingSessionRefresh("initializeConnection")
       this.recoverPendingPrompts()
 
       // Fetch providers, agents, skills, config, notifications, and session statuses in parallel
       await Promise.all([
-        this.fetchAndSendProviders(),
+        this.fetchAndSendProviders(true),
         this.fetchAndSendAgents(),
         this.fetchAndSendSkills(),
         this.fetchAndSendCommands(),
@@ -2449,8 +2669,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     const owner = surface?.coordinator.stateForSurface(surface.id)
     const source = message.sessionID
     const directory = this.getSessionDirectory(source, this.currentSession?.id === source ? this.currentSession : undefined)
-    const epoch = this.sideChatAccountGeneration
-    const account = () => epoch === this.sideChatAccountGeneration
+    const account = this.currentAccount()
     if (this.openingSideChats.has(source)) return
     this.openingSideChats.add(source)
     try {
@@ -2643,9 +2862,15 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
 
   private async handleLoadMessages(
     sessionID: string,
-    options: { mode?: MessageLoadMode; before?: string; limit?: number; preserveStream?: boolean } = {},
+    options: { mode?: MessageLoadMode; before?: string; limit?: number; preserveStream?: boolean; requestId?: string; recoveryId?: string } = {},
   ): Promise<void> {
     const generation = this.historyGenerations.get(sessionID) ?? 0
+    const connection = this.connectionGeneration
+    const scope = enterpriseLogin()?.snapshot().accountScope
+    const current = () => connection === this.connectionGeneration && scope === enterpriseLogin()?.snapshot().accountScope
+    const failure = () => {
+      if (options.requestId && current()) this.postMessage({ type: "sessionReadFailed", requestId: options.requestId, sessionID })
+    }
     const mode = options.mode ?? "replace"
     if (mode === "replace" || mode === "focus") {
       this.stopCurrentSessionProcesses(sessionID)
@@ -2654,6 +2879,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       this.contextSessionID = sessionID
     }
     if (!this.client) {
+      failure()
       this.postMessage({ type: "error", message: "Not connected to CLI backend", sessionID })
       return
     }
@@ -2662,7 +2888,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       this.refreshSessionDetails(sessionID, dir)
       // Reconcile tail so SSE drops self-heal. Throttled to skip rapid tab-switching bursts.
       if (Date.now() - (this.lastReconciledAt.get(sessionID) ?? 0) < 1000) return
-      await this.handleLoadMessages(sessionID, { mode: "reconcile", limit: options.limit ?? MESSAGE_PAGE_LIMIT })
+      await this.handleLoadMessages(sessionID, { ...options, mode: "reconcile", limit: options.limit ?? MESSAGE_PAGE_LIMIT })
       return
     }
     // 每种读取都可在关闭聊天时取消；替换页同时取消上一次前台读取。
@@ -2677,6 +2903,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     }
     const since = mode === "reconcile" ? Date.now() : undefined
     const reconciled = performance.now()
+    if (options.recoveryId) diagnostic("LDAP 恢复后读取消息", { requestId: options.recoveryId, phase: "messages-start" }, "INFO", "auth.ldap")
     if (mode === "reconcile") conversationDiagnostic({ stage: "reconcile-start", sessionID }, dir)
     try {
       const page = await fetchMessagePage(this.client, {
@@ -2686,7 +2913,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         before: options.before,
         signal: abort?.signal,
       })
-      if (abort?.signal.aborted || generation !== (this.historyGenerations.get(sessionID) ?? 0)) return
+      if (abort.signal.aborted || !current() || generation !== (this.historyGenerations.get(sessionID) ?? 0)) return
       // Drop results for a session deleted mid-fetch. Prepend/reconcile have
       // no abort controller, so this guard prevents ghost entries.
       if (!this.trackedSessionIds.has(sessionID)) return
@@ -2717,12 +2944,15 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         hasMore: Boolean(page.cursor),
         since,
         generation,
+        requestId: options.requestId,
       })
+      if (options.recoveryId) diagnostic("LDAP 恢复后已读取消息", { requestId: options.recoveryId, phase: "messages-done", elapsed: Math.round(performance.now() - reconciled) }, "INFO", "auth.ldap")
       if (options.preserveStream) this.streams.flush(sessionID)
       // Recover any prompts missed while the webview was loading or during an SSE reconnection.
       this.recoverPendingPrompts()
     } catch (error) {
-      if (abort?.signal.aborted || generation !== (this.historyGenerations.get(sessionID) ?? 0)) return
+      if (abort.signal.aborted || !current() || generation !== (this.historyGenerations.get(sessionID) ?? 0)) return
+      failure()
       console.error("[ChipMate New] ChipMateProvider: Failed to load messages:", error)
       this.postMessage({ type: "error", message: getErrorMessage(error) || "Failed to load messages", sessionID })
     } finally {
@@ -2825,32 +3055,45 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private async flushPendingSessionRefresh(reason: string): Promise<void> {
     if (!this.pendingSessionRefresh) return
     console.log("[ChipMate New] ChipMateProvider: 🔄 Flushing deferred sessions refresh", { reason })
-    const ctx = this.sessionRefreshContext
-    try {
-      const resolved = await flushPendingSessionRefreshUtil(ctx)
-      if (resolved) this.projectID = resolved
-    } catch (error) {
-      console.error("[ChipMate New] ChipMateProvider: Failed to flush session refresh:", error)
-    }
-    this.pendingSessionRefresh = ctx.pendingSessionRefresh
+    if (!this.sessionRefreshContext.listSessions) return
+    this.pendingSessionRefresh = false
+    await this.handleLoadSessions()
   }
 
   /**
    * Handle loading all sessions.
    */
-  private async handleLoadSessions(): Promise<void> {
+  private async handleLoadSessions(requestId?: string, recoveryId?: string): Promise<void> {
     const ctx = this.sessionRefreshContext
+    const revision = ++this.sessionListRevision
+    const webview = this.webview
+    const generation = this.connectionGeneration
+    const scope = enterpriseLogin()?.snapshot().accountScope
+    const current = () => webview === this.webview && generation === this.connectionGeneration && scope === enterpriseLogin()?.snapshot().accountScope
+    const started = performance.now()
+    if (recoveryId) diagnostic("LDAP 恢复后读取会话列表", { requestId: recoveryId, phase: "sessions-start" }, "INFO", "auth.ldap")
+    const read = { ...ctx, postMessage: (message: unknown) => {
+      if (!current()) return
+      const response = message as { type?: string }
+      this.postMessage(response.type === "sessionsLoaded" ? { ...response, requestId, revision } : message)
+      if (recoveryId && response.type === "sessionsLoaded")
+        diagnostic("LDAP 恢复后已读取会话列表", { requestId: recoveryId, phase: "sessions-done", elapsed: Math.round(performance.now() - started) }, "INFO", "auth.ldap")
+    } }
     try {
-      const resolved = await loadSessionsUtil(ctx)
+      const resolved = await loadSessionsUtil(read)
+      if (!current()) return
       if (resolved) this.projectID = resolved
+      if (requestId && read.pendingSessionRefresh) this.postMessage({ type: "sessionReadFailed", requestId })
     } catch (error) {
+      if (!current()) return
       console.error("[ChipMate New] ChipMateProvider: Failed to load sessions:", error)
-      this.postMessage({
+      if (requestId) this.postMessage({ type: "sessionReadFailed", requestId })
+      else this.postMessage({
         type: "error",
         message: getErrorMessage(error) || "Failed to load sessions",
       })
     }
-    this.pendingSessionRefresh = ctx.pendingSessionRefresh
+    if (current() && revision === this.sessionListRevision) this.pendingSessionRefresh = read.pendingSessionRefresh
   }
 
   private async handleContextRequest(message: ContextRequestMessage): Promise<void> {
@@ -2891,14 +3134,23 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       })
       return
     }
-    if (message.type === "requestTerminalContext") {
-      void this.handleTerminalContext(message.requestId)
-    }
+
   }
 
-  private async handleTerminalContext(requestId: string): Promise<void> {
+  private async handleTerminalContext(message: Extract<ContextRequestMessage, { type: "requestTerminalContext" }>): Promise<void> {
+    const requestId = message.requestId
+    const target = vscode.window.activeTerminal
+    if (this.terminalCaptures.has(requestId)) return
+    const capture = new AbortController()
+    this.terminalCaptures.set(requestId, capture)
     try {
-      const output = await getTerminalContents(-1)
+      const routed = this.onBeforeMessage ? await this.onBeforeMessage(message) : message
+      if (!routed || capture.signal.aborted) return
+      const prepare = typeof routed.prepareTerminal === "function" ? routed.prepareTerminal as
+        (signal: AbortSignal) => Promise<() => boolean> : undefined
+      if (!prepare && target !== vscode.window.activeTerminal) throw new Error("目标终端已切换")
+      const output = await getTerminalContents(-1, undefined, capture.signal, prepare)
+      if (capture.signal.aborted) return
       this.postMessage({
         type: "terminalContextResult",
         requestId,
@@ -2906,12 +3158,15 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         truncated: output.truncated,
       })
     } catch (error) {
+      if (capture.signal.aborted) return
       console.error("[ChipMate New] Failed to capture terminal context:", error)
       this.postMessage({
         type: "terminalContextError",
         requestId,
         error: getErrorMessage(error) || "Failed to capture terminal output",
       })
+    } finally {
+      if (this.terminalCaptures.get(requestId) === capture) this.terminalCaptures.delete(requestId)
     }
   }
 
@@ -3053,7 +3308,11 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   }
 
   /** Fetch providers and send to webview. Coalesced: at most one in-flight + one queued. */
-  private async fetchAndSendProviders(): Promise<void> {
+  private async fetchAndSendProviders(joinRead = false): Promise<void> {
+    if (joinRead && this.providersRefresh && this.providerRead &&
+        this.providerRead.client === this.client && this.providerRead.directory === this.getWorkspaceDirectory()) {
+      return this.providersRefresh
+    }
     const next = ++this.providersGeneration
     if (this.providersRefresh) {
       this.providersQueued = true
@@ -3071,10 +3330,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           return
         }
         try {
-          const { response, authMethods, authStates, storedKeys } = await fetchProviderData(
-            client,
-            this.getWorkspaceDirectory(),
-          )
+          const directory = this.getWorkspaceDirectory()
+          this.providerRead = { client, directory }
+          const { response, authMethods, authStates, storedKeys } = await fetchProviderData(client, directory)
           if (generation !== this.providersGeneration || client !== this.client) {
             if (!this.providersQueued) return
             generation = this.providersGeneration
@@ -3111,7 +3369,10 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       }
     })()
     const done = task.finally(() => {
-      if (this.providersRefresh === done) this.providersRefresh = null
+      if (this.providersRefresh === done) {
+        this.providersRefresh = null
+        this.providerRead = undefined
+      }
     })
     this.providersRefresh = done
     await done
@@ -3147,6 +3408,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       operation,
     )
     const set = (m: unknown) => {
+      this.configReadGeneration++
       this.cachedConfigMessage = m
       if (m && typeof m === "object" && "globalConfig" in m)
         this.cachedGlobalConfig = (m as { globalConfig?: Config }).globalConfig ?? null
@@ -3167,8 +3429,10 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       if (disconnected) await this.resetAutocompleteAfterProviderRemoval(pid)
       return
     }
-    if (msg.type === "saveCustomProvider" && config)
-      return saveCustomProviderAction(ctx, rid, pid, config, key, keyChanged, this.cachedConfigMessage, set, model)
+    if (msg.type === "saveCustomProvider" && config) {
+      const label = msg.label === "only" || msg.label === "unchanged" ? msg.label : undefined
+      return saveCustomProviderAction(ctx, rid, pid, config, key, keyChanged, this.cachedConfigMessage, set, model, label, msg.baseline)
+    }
   }
 
   private async handleFetchCustomProviderModels(msg: Record<string, unknown>): Promise<void> {
@@ -3400,29 +3664,42 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   /**
    * Fetch backend config and send to webview.
    */
-  private async fetchAndSendConfig(): Promise<void> {
-    if (!this.client || this.connectionState !== "connected") {
-      if (this.cachedConfigMessage) {
-        this.postMessage(this.cachedConfigMessage)
-      }
+  private async fetchAndSendConfig(type: "configLoaded" | "configUpdated" = "configLoaded"): Promise<void> {
+    const client = this.client
+    if (!client || this.connectionState !== "connected") {
+      if (type === "configLoaded" && this.cachedConfigMessage) this.postMessage(this.cachedConfigMessage)
       return
     }
+    if (this.pending > 0) return
+    const connection = this.connectionGeneration
+    const directory = this.getWorkspaceDirectory()
+    const pending = this.configRead
+    if (type === "configLoaded" && pending?.client === client && pending.directory === directory &&
+        pending.connection === connection && pending.generation === this.configReadGeneration) return pending.result
 
-    // Skip if handleUpdateConfig is in flight — sending a configLoaded now
-    // would race with the write and potentially overwrite optimistic webview state.
-    if (this.pending > 0) {
-      return
-    }
-
+    const generation = ++this.configReadGeneration
+    const result = this.readAndPostConfig(type, client, directory, connection, generation)
+    this.configRead = { client, directory, connection, generation, result }
     try {
-      const workspaceDir = this.getWorkspaceDirectory()
-      const [{ data: config }, { data: global }, { data: overlay }] = await Promise.all([
-        retry(() => this.client!.config.get({ directory: workspaceDir }, { throwOnError: true })),
-        this.client.global.config.get({ throwOnError: true }),
-        this.client.config.overlay({ directory: workspaceDir, scope: "project" }, { throwOnError: true }),
-      ])
-      this.cachedGlobalConfig = global ?? null
+      await result
+    } finally {
+      if (this.configRead?.result === result) this.configRead = undefined
+    }
+  }
 
+  private async readAndPostConfig(
+    type: "configLoaded" | "configUpdated", client: ChipMateClient, directory: string, connection: number, generation: number,
+  ): Promise<void> {
+    try {
+      // 覆盖层已读取同一份生效配置。全局导出仍需原始配置，不能替换为已展开代理的覆盖层。
+      const [{ data: overlay }, { data: global }] = await Promise.all([
+        retry(() => client.config.overlay({ directory, scope: "project" }, { throwOnError: true })),
+        client.global.config.get({ throwOnError: true }),
+      ])
+      const config = overlay?.effective ?? (await retry(() => client.config.get({ directory }, { throwOnError: true }))).data
+      if (generation !== this.configReadGeneration || connection !== this.connectionGeneration || this.pending > 0 || client !== this.client ||
+          this.connectionState !== "connected" || directory !== this.getWorkspaceDirectory()) return
+      this.cachedGlobalConfig = global ?? null
       const message = {
         type: "configLoaded",
         config,
@@ -3432,7 +3709,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         features: configFeatures(config),
       }
       this.cachedConfigMessage = message
-      this.postMessage(message)
+      this.postMessage({ ...message, type })
     } catch (error) {
       console.error("[ChipMate New] ChipMateProvider: Failed to fetch config:", error)
     }
@@ -3850,36 +4127,8 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
    * Fetch the latest merged config and push it as configUpdated.
    * Called when global.config.updated SSE fires (config changed without a full dispose).
    */
-  private async fetchAndSendConfigUpdated(): Promise<void> {
-    if (!this.client || this.connectionState !== "connected") return
-    if (this.pending > 0) return
-    try {
-      const dir = this.getWorkspaceDirectory()
-      const [{ data: config }, { data: global }, { data: overlay }] = await Promise.all([
-        retry(() => this.client!.config.get({ directory: dir }, { throwOnError: true })),
-        this.client.global.config.get({ throwOnError: true }),
-        this.client.config.overlay({ directory: dir, scope: "project" }, { throwOnError: true }),
-      ])
-      this.cachedGlobalConfig = global ?? null
-      this.cachedConfigMessage = {
-        type: "configLoaded",
-        config,
-        globalConfig: global,
-        projectConfig: overlay?.project,
-        settings: { maxCost: this.maxCostSetting(), languageCommitMessage: this.commitMessageLanguageSetting() },
-        features: configFeatures(config),
-      }
-      this.postMessage({
-        type: "configUpdated",
-        config,
-        globalConfig: global,
-        projectConfig: overlay?.project,
-        settings: { maxCost: this.maxCostSetting(), languageCommitMessage: this.commitMessageLanguageSetting() },
-        features: configFeatures(config),
-      })
-    } catch (error) {
-      console.error("[ChipMate New] ChipMateProvider: Failed to fetch config after update:", error)
-    }
+  private fetchAndSendConfigUpdated(): Promise<void> {
+    return this.fetchAndSendConfig("configUpdated")
   }
 
   /**
@@ -4233,6 +4482,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     const hasProject = Object.keys(project).length > 0 || projectUnset.length > 0
     const indexingOnly = isIndexingOnlySave(partial, project, globalUnset, projectUnset)
 
+    this.configReadGeneration++
     this.pending++
     const dir = this.getWorkspaceDirectory()
     const operation = MemoryDebug.operation("settings-save", requestId)
@@ -4343,15 +4593,46 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       details: getConfigErrorDetails(error),
     })
   }
-  private async resolveSession(sessionID?: string, draftID?: string, context?: string, contextDirectory?: string) {
-    if (!this.client) return undefined
+  private async selectNewSessionDirectory(draftID?: string) {
+    const folders = vscode.workspace.workspaceFolders ?? []
+    if (folders.length < 2) return this.getRootDirectory()
+    const coordinator = this.opts.surface?.coordinator ?? this.connectionService.sessionSurfaces
+    const content = draftID && coordinator
+      ? (await coordinator.draftSnapshot({ kind: "draft", id: draftID })).content
+      : undefined
+    const recorded = Array.isArray(content?.workspaceFolders)
+      ? folders.filter((folder) => content.workspaceFolders!.some((value) =>
+        typeof value === "string" && sameDirectory(value, folder.uri.fsPath)))
+      : []
+    if (recorded.length === 1) return recorded[0]!.uri.fsPath
+    const active = vscode.window.activeTextEditor?.document.uri ?? vscode.window.activeNotebookEditor?.notebook.uri
+    const current = active && vscode.workspace.getWorkspaceFolder(active)
+    if (!recorded.length && current && !content?.workspaceFolders?.length) return current.uri.fsPath
+    const choices = recorded.length ? recorded : folders
+    const selected = await vscode.window.showQuickPick(
+      choices.map((folder) => ({ label: folder.name, description: folder.uri.fsPath, folder })),
+      { placeHolder: "选择这个新会话使用的工作区目录" },
+    )
+    return selected?.folder.uri.fsPath
+  }
 
+  private async resolveSession(sessionID?: string, draftID?: string, context?: string, contextDirectory?: string) {
+    const client = this.client
+    if (!client) return undefined
+    const sameAccount = this.currentAccount()
+
+    const choose = !sessionID && !contextDirectory && (draftID || !this.currentSession) &&
+      (vscode.workspace.workspaceFolders?.length ?? 0) > 1
+    const directory = choose
+      ? await this.selectNewSessionDirectory(draftID)
+      : contextDirectory
+    if ((choose && !directory) || !sameAccount()) return undefined
     const dir = resolveNewSessionDirectory({
       sessionID,
       currentSessionID: this.currentSession?.id,
       contextSessionID: this.contextSessionID,
       agentManagerContext: context,
-      contextDirectory,
+      contextDirectory: directory,
       sessionDirectories: this.sessionDirectories,
       workspaceDirectory: this.getRootDirectory(),
     })
@@ -4374,13 +4655,15 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       if (pending) return pending
       if (draftID) this.creatingDrafts.add(draftID)
       const creation = (async () => {
-        const metadata = await sandboxSessionMetadata(this.connectionService.sandboxPreference, this.client!, dir)
-        const { data: session } = await this.client!.session.create(
+        const metadata = await sandboxSessionMetadata(this.connectionService.sandboxPreference, client, dir)
+        if (!sameAccount()) return undefined
+        const { data: session } = await client.session.create(
           { directory: dir, platform: this.opts.platform, metadata },
           { throwOnError: true },
         )
+        if (!sameAccount()) return undefined
         if (draftID && this.closedDrafts.delete(draftID)) {
-          await this.client!.session.delete({ sessionID: session.id, directory: dir }, { throwOnError: true })
+          await client.session.delete({ sessionID: session.id, directory: dir }, { throwOnError: true })
           return undefined
         }
         this.stopCurrentSessionProcesses(session.id)
@@ -4405,6 +4688,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         if (draftID) this.draftSessions.set(key, { ...resolved, expires: Date.now() + 60_000 })
         return resolved
       })().finally(() => {
+        if (!sameAccount()) return
         this.sessionCreations.delete(key)
         if (draftID) this.creatingDrafts.delete(draftID)
       })
@@ -4427,11 +4711,11 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
 
   /** Execute an SDK call with visible exponential backoff for retryable HTTP errors. */
   private async withRetry(
-    fn: () => Promise<{ error?: unknown; response?: Response }>,
+    fn: (requestId?: string) => Promise<{ error?: unknown; response?: Response }>,
     sid: string,
     messageID?: string,
-    options?: { command?: boolean; directory?: string },
-  ): Promise<void> {
+    options?: { command?: boolean; durable?: boolean; directory?: string; timing?: SubmissionTiming },
+  ): Promise<Response | undefined> {
     const abortController = new AbortController()
     const controllers = this.retryAbortControllers.get(sid) ?? new Set<AbortController>()
     controllers.add(abortController)
@@ -4446,16 +4730,34 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           return
         }
 
-        conversationDiagnostic({ stage: "send-cli-start", sessionID: sid, messageID, attempt }, options?.directory)
-        const result = await fn().catch((error: unknown) => {
-          if (!command) throw error
+        const timing = options?.timing
+        timing?.ready()
+        const traced = !command && messageID && timing
+        if (!traced) conversationDiagnostic({ stage: "send-cli-start", sessionID: sid, messageID, attempt }, options?.directory)
+        const request = traced
+          ? timing.prompt({ sessionID: sid, messageID, directory: options?.directory, attempt, signal: abortController.signal }, fn)
+          : fn()
+        const result = await request.catch((error: unknown) => {
+          if (!command && !options?.durable) throw error
           return { error, response: undefined }
         })
-        if (!result.error) return
+        if (!result.error && (!result.response || result.response.ok)) return result.response
         if (command && commandConflictCode(result.error)) throw result.error
-        if (!command && this.confirmations.has(messageID)) return
+        if (!command && !options?.durable && this.confirmations.has(messageID)) return
 
         const status = result.response?.status ?? 0
+        // 没有明确的接收回执时先按原编号查后端状态。
+        const ambiguous = !command && options?.durable && (status === 0 || status === 408 || status >= 500)
+        if (ambiguous) {
+          const client = this.client
+          if (!client || !messageID || !options.directory) return undefined
+          const receipt = await client.session.promptSubmission(
+            { sessionID: sid, messageID, directory: options.directory },
+            { signal: AbortSignal.any([abortController.signal, AbortSignal.timeout(4_000)]) },
+          ).catch(() => undefined)
+          const result = receipt?.data
+          if (!result?.recoverable && !(result?.state === "missing" && result.saved === false)) return undefined
+        }
         const uncertain = command && (status === 0 || status === 408 || status >= 500)
         if (abortController.signal.aborted) {
           if (command) throw unknown()
@@ -4463,9 +4765,10 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         }
 
         if ((command && !messageID) || (!retryable(status) && !(messageID && uncertain)) || attempt >= MAX_RETRIES) {
+          if (options?.durable && status >= 400 && status < 500 && status !== 408 && !retryable(status)) return result.response
           this.postMessage({ type: "sessionStatus", sessionID: sid, status: "idle" })
-          if (uncertain) throw unknown()
-          throw result.error
+          if (command && uncertain) throw unknown()
+          throw result.error ?? new Error("CLI 未确认消息提交")
         }
 
         const delay = backoff(attempt, result.response?.headers)
@@ -4486,6 +4789,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         })
 
         // Wait for delay or until aborted
+        const waiting = performance.now()
         await new Promise<void>((resolve) => {
           const done = () => {
             clearTimeout(timer)
@@ -4495,7 +4799,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           const timer = setTimeout(done, delay)
           abortController.signal.addEventListener("abort", done, { once: true })
         })
-        if (!command && this.confirmations.has(messageID)) return
+        conversationDiagnostic({ stage: "send-cli-backoff", sessionID: sid, messageID, attempt, elapsed: performance.now() - waiting,
+          result: abortController.signal.aborted ? "等待期间取消" : undefined }, options?.directory)
+        if (!command && !options?.durable && this.confirmations.has(messageID)) return
       }
     } finally {
       controllers.delete(abortController)
@@ -4592,43 +4898,40 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     contextDirectory?: string,
     sessionSurfaceDraftRevision?: number,
     selections?: TextSelection[],
+    timing?: SubmissionTiming,
   ): Promise<void> {
+    const measure = timing?.wait ?? unmeasured
+    const sameAccount = this.currentAccount()
+    const client = this.client
+    const surface = this.opts.surface
+    const coordinator = surface?.coordinator ?? this.connectionService.sessionSurfaces
+    const recovery = messageID ? coordinator?.submissions : undefined
+    const reject = (error: unknown) => {
+      if (messageID && recovery) void recovery.failBeforeDispatch(messageID).catch(() => {
+        console.warn("[ChipMate New] 未能恢复发送前保存的草稿")
+      })
+      this.postMessage({
+        type: "sendMessageFailed", error: getErrorMessage(error), text, sessionID, draftID, messageID, files, review, selections,
+      })
+    }
     const model = modelSelection(providerID, modelID)
     if (!model) {
-      this.postMessage({
-        type: "sendMessageFailed",
-        error: "Select a model before sending",
-        text,
-        sessionID,
-        draftID,
-        messageID,
-        files,
-        review,
-        selections,
-      })
+      reject("Select a model before sending")
       return
     }
-    if (!this.client) {
-      this.postMessage({
-        type: "sendMessageFailed",
-        error: "Not connected to CLI backend",
-        text,
-        sessionID,
-        draftID,
-        messageID,
-        files,
-        review,
-        selections,
-      })
+    if (!client) {
+      reject("Not connected to CLI backend")
       return
     }
 
     let resolved: { sid: string; dir: string } | undefined
+    let dispatched = false
     try {
       const sandbox = this.sandboxTransitions.get(
         this.sandboxKey({ sessionID, draftID, agentManagerContext: context, contextDirectory }),
       )
-      resolved = await this.resolveSession(sessionID, draftID, context, contextDirectory)
+      resolved = await measure("session-prepare", this.resolveSession(sessionID, draftID, context, contextDirectory))
+      if (!sameAccount()) return
       if (!resolved) {
         this.postMessage({
           type: "sendMessageFailed",
@@ -4644,11 +4947,12 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         })
         return
       }
-      if (sandbox) await sandbox
+      if (sandbox) await measure("sandbox-wait", sandbox)
+      if (!sameAccount()) return
       const sid = resolved.sid
       const dir = resolved.dir
 
-      await this.opts.beforePrompt?.({ sessionID: sid, directory: dir, agent })
+      if (this.opts.beforePrompt) await measure("before-prompt", this.opts.beforePrompt({ sessionID: sid, directory: dir, agent }))
 
       const parts: Array<TextPartInput | FilePartInput> = []
       if (files) {
@@ -4662,8 +4966,8 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         metadata: { ...messageContextMetadata(review, selections), chipmateRetryModelRateLimit: true },
       })
 
-      await this.requirements.assertAgentRequirements(agent, dir)
-      const editorContext = await this.gatherEditorContext(dir)
+      await measure("requirements-wait", this.requirements.assertAgentRequirements(agent, dir))
+      const editorContext = await measure("editor-context", this.gatherEditorContext(dir))
       if (draftID && this.closedDrafts.delete(draftID)) {
         for (const [k, v] of this.draftSessions) if (v.sid === sid) this.draftSessions.delete(k)
         this.postMessage({
@@ -4681,35 +4985,75 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         return
       }
 
+      if (!sameAccount()) return
       if (messageID) {
         this.connectionService.recordMessageSessionId(messageID, sid)
       }
 
-      await this.checkpoints.get(sid)
-      await runWithMessageConfirmation(this.confirmations, messageID, "ChipMateProvider: Message request", () =>
-        this.withRetry(
-          () =>
-            this.client!.session.promptAsync({
-              sessionID: sid,
-              directory: dir,
-              messageID,
-              parts,
-              model,
-              agent,
-              variant,
-              editorContext,
-              snapshotInitialization: this.opts.snapshotInitialization,
+      const checkpoint = this.checkpoints.get(sid)
+      if (checkpoint) await measure("checkpoint-wait", checkpoint)
+      if (!sameAccount()) return
+      if (messageID && recovery) {
+        const key = { kind: "session" as const, id: sid }
+        if (coordinator && !surface) {
+          const original = selectedMessage(messageContextMetadata(review, selections), text)
+          await coordinator.stageStandaloneSubmission(messageID, key, {
+            boxId: "prompt:default", text: original.body, reviewComments: review?.comments ?? [],
+            selections: original.selections, inputScrollTop: 0,
+            references: (files ?? []).flatMap((file) => file.source?.text.value ? [file.source.text.value] : []),
+            images: (files ?? []).flatMap((file) => file.mime.startsWith("image/") && file.url.startsWith("data:")
+              ? [{ id: crypto.randomUUID(), filename: file.filename ?? "image", mime: file.mime, dataUrl: file.url }] : []),
+            pastChats: (files ?? []).flatMap((file) => {
+              const token = file.source?.text.value.replace(/^@/, "")
+              return file.url.startsWith("session:") && token
+                ? [{ id: file.url.slice("session:".length), title: token, token, updated: 0 }] : []
             }),
-          sid,
-          messageID,
-          { directory: dir },
-        ),
+          })
+        }
+        await recovery.dispatch({
+          messageID, key, revision: sessionSurfaceDraftRevision,
+          target: { sessionID: sid, directory: dir },
+        })
+        await recovery.flushStop(messageID, client)
+      }
+      const request = () => this.withRetry(
+        (requestId) => client.session.promptAsync({
+          sessionID: sid, directory: dir, messageID, parts, model, agent, variant, editorContext,
+          snapshotInitialization: this.opts.snapshotInitialization,
+        }, {
+          headers: {
+            ...(requestId && { "x-chipmate-trace-attempt": requestId }),
+            ...(recovery && { "x-chipmate-prompt-receipt": "1" }),
+          },
+          ...(recovery && { signal: AbortSignal.timeout(16_000) }),
+        }),
+        sid, messageID, { directory: dir, timing, durable: !!recovery },
       )
-      await this.opts.surface?.coordinator.acceptDraft(
-        this.opts.surface.id,
-        { kind: "session", id: sid },
-        sessionSurfaceDraftRevision,
-      )
+      if (!sameAccount()) return
+      dispatched = true
+      if (messageID && recovery) {
+        const response = await request()
+        const receipt = receiptFrom(response) ??
+          (response && !response.ok ? { state: "failed" as const, saved: false } : undefined)
+        await recovery.settle(messageID, receipt, client)
+        if (!sameAccount()) return
+        if (receipt?.saved && receipt.state === "failed") {
+          this.postMessage({
+            type: "sendMessageFailed", error: "消息已保存，但回复未完成，原稿已保留",
+            text, sessionID: sid, draftID, messageID, files, review, selections,
+          })
+          return
+        }
+        if (receipt && !receipt.saved && (receipt.state === "failed" || receipt.state === "conflict")) {
+          dispatched = false
+          throw new Error(receipt.state === "conflict" ? "同一消息编号已关联其他内容" : "发送未完成，已保留原稿")
+        }
+        if (!receipt?.saved) {
+          this.postMessage({ type: "sendMessagePending", sessionID: sid, messageID })
+          return
+        }
+      } else await runWithMessageConfirmation(this.confirmations, messageID, "ChipMateProvider: Message request", request)
+      if (!sameAccount()) return
       if (messageID) {
         this.postMessage({
           type: "sendMessageAccepted",
@@ -4720,6 +5064,15 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         })
       }
     } catch (error) {
+      if (!sameAccount()) return
+      if (messageID && recovery && dispatched) {
+        await recovery.settle(messageID, undefined, client).catch(() =>
+          console.warn("[ChipMate New] 待核对的消息仍保留在草稿存储中"))
+        this.postMessage({ type: "sendMessagePending", sessionID: resolved?.sid ?? sessionID, messageID })
+        return
+      }
+      if (messageID && recovery) await recovery.failBeforeDispatch(messageID).catch(() =>
+        console.warn("[ChipMate New] 未能恢复发送前保存的草稿"))
       console.error("[ChipMate New] ChipMateProvider: Failed to send message:", error)
       this.postMessage({
         type: "sendMessageFailed",
@@ -4749,7 +5102,10 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     context?: string,
     contextDirectory?: string,
     sessionSurfaceDraftRevision?: number,
+    timing?: SubmissionTiming,
   ): Promise<void> {
+    const measure = timing?.wait ?? unmeasured
+    const sameAccount = this.currentAccount()
     const model = modelSelection(providerID, modelID)
     if (!model) {
       this.postMessage({
@@ -4781,7 +5137,8 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       const sandbox = this.sandboxTransitions.get(
         this.sandboxKey({ sessionID, draftID, agentManagerContext: context, contextDirectory }),
       )
-      resolved = await this.resolveSession(sessionID, draftID, context, contextDirectory)
+      resolved = await measure("session-prepare", this.resolveSession(sessionID, draftID, context, contextDirectory))
+      if (!sameAccount()) return
       if (!resolved) {
         this.postMessage({
           type: "sendMessageFailed",
@@ -4795,10 +5152,12 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         })
         return
       }
-      if (sandbox) await sandbox
+      if (sandbox) await measure("sandbox-wait", sandbox)
+      if (!sameAccount()) return
       const sid = resolved.sid
       const dir = resolved.dir
 
+      if (!sameAccount()) return
       if (messageID) {
         this.connectionService.recordMessageSessionId(messageID, sid)
       }
@@ -4811,8 +5170,10 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         source: f.source,
       }))
 
-      await this.requirements.assertAgentRequirements(agent, dir)
-      await this.checkpoints.get(sid)
+      await measure("requirements-wait", this.requirements.assertAgentRequirements(agent, dir))
+      const checkpoint = this.checkpoints.get(sid)
+      if (checkpoint) await measure("checkpoint-wait", checkpoint)
+      if (!sameAccount()) return
       await this.withRetry(
           () =>
             this.client!.session.command({
@@ -4829,13 +5190,15 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
             }),
           sid,
           messageID,
-          { command: true, directory: dir },
+          { command: true, directory: dir, timing },
       )
+      if (!sameAccount()) return
       await this.opts.surface?.coordinator.acceptDraft(
         this.opts.surface.id,
         { kind: "session", id: sid },
         sessionSurfaceDraftRevision,
       )
+      if (!sameAccount()) return
       if (messageID) {
         this.postMessage({
           type: "sendMessageAccepted",
@@ -4849,6 +5212,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         this.postMessage({ type: "sessionCommandCompleted", messageID })
       }
     } catch (error) {
+      if (!sameAccount()) return
       console.error("[ChipMate New] ChipMateProvider: Failed to send command:", error)
       this.postMessage({
         type: "sendMessageFailed",
@@ -4889,6 +5253,29 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       if (sid) targets.add(sid)
     }
     await Promise.all([...targets].map((sid) => this.stopSession(sid)))
+  }
+
+  private async handleStopSubmission(message: {
+    messageID?: string; operationId: string; sessionID?: string; draftID?: string
+  }) {
+    const { messageID, operationId, sessionID, draftID } = message
+    const key = sessionID ? { kind: "session" as const, id: sessionID }
+      : draftID ? { kind: "draft" as const, id: draftID } : undefined
+    if (!key || typeof operationId !== "string") return
+    const submissions = (this.opts.surface?.coordinator ?? this.connectionService.sessionSurfaces)?.submissions
+    conversationDiagnostic({ stage: "cancel-received", operationId, sessionID: key.id, messageID, result: "Webview" })
+    if (!submissions || typeof messageID !== "string") {
+      this.postMessage({ type: "sessionSurface.submissionResolved", key, messageID, result: "stop-unavailable" })
+      conversationDiagnostic({ stage: "cancel-result", operationId, sessionID: key.id, messageID, result: "未能确认单条停止目标" })
+      return
+    }
+    const target = sessionID ? { sessionID, directory: this.getWorkspaceDirectory(sessionID) } : undefined
+    try {
+      await submissions.stop({ messageID, key, operationId, target }, this.client)
+    } catch (error) {
+      conversationDiagnostic({ stage: "cancel-result", operationId, sessionID: key.id, messageID, result: "未能保存停止意图" })
+      console.warn("[ChipMate New] 未能保存对话停止意图", (error as NodeJS.ErrnoException)?.code ?? "unknown")
+    }
   }
 
   private stopSession(sid: string, trace?: { operationId?: string; messageID?: string }): Promise<boolean> {
@@ -5020,8 +5407,10 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
 
   private get cloudSessionCtx(): CloudSessionContext {
     const self = this
+    const isCurrent = this.currentAccount()
     return {
       client: this.client,
+      isCurrent,
       get currentSession() {
         return self.currentSession
       },
@@ -5032,7 +5421,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       },
       trackedSessionIds: this.trackedSessionIds,
       connectionService: this.connectionService,
-      postMessage: (msg) => this.postMessage(msg),
+      postMessage: (msg) => { if (isCurrent()) this.postMessage(msg) },
       getWorkspaceDirectory: (sid) => this.getWorkspaceDirectory(sid),
       gatherEditorContext: () => this.gatherEditorContext(),
       runWithMessageConfirmation: (id, label, run) => runWithMessageConfirmation(this.confirmations, id, label, run),
@@ -5529,7 +5918,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     }
 
     if (event.type === "message.updated") {
-      this.confirmations.confirm(event.properties.info.id)
+      const info = event.properties.info
+      this.confirmations.confirm(info.id)
+      if (info.role === "user") this.promptObservations.observe(info.sessionID, info.id)
     }
 
     // session.status events pass the onEventFiltered pre-filter for all providers (see line 842),
@@ -5786,13 +6177,17 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   }
   /** Post a message to the webview. Public so toolbar button commands can send messages. */
   public postMessage(message: unknown): void {
-    const event = message as { type?: string; operationId?: string; messageID?: string; sessionID?: string; clientSeq?: number;
+    const event = message as { type?: string; dispatchId?: string; operationId?: string; messageID?: string; sessionID?: string; clientSeq?: number;
       draftKind?: ConversationTrace["draftKind"]; key?: { id: string }; state?: { key: { id: string } } } | undefined
     const type = event?.type
     const deliveryStage = type === "sessionSurface.binding" || type === "sessionSurface.bindingFailed"
       ? "binding-delivery"
       : type === "sessionSurface.draft.ack" || type === "sessionSurface.draft.rejected" ? "draft-delivery" : undefined
     const delivery = (result: string) => {
+      if (type === "diagnostics.sendReceived") conversationDiagnostic({
+        stage: "send-receipt-delivery", operationId: event?.operationId, requestId: event?.dispatchId,
+        surfaceId: this.conversationSurfaceId, result,
+      })
       if (deliveryStage && event?.operationId) conversationDiagnostic({
         stage: deliveryStage, operationId: event.operationId, sessionID: event.key?.id ?? event.state?.key.id,
         surfaceId: this.conversationSurfaceId, clientSeq: event.clientSeq, draftKind: event.draftKind, result,
@@ -5806,7 +6201,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       console.warn("[ChipMate New] ChipMateProvider: ⚠️ postMessage dropped (no webview)", { type: type ?? "<unknown>" })
       return
     }
-    void this.webview.postMessage(message).then(
+    const payload = type?.startsWith("sessionSurface.") ?
+      { ...event, accountScope: enterpriseLogin()?.snapshot().accountScope } : message
+    void this.webview.postMessage(payload).then(
       (sent) => delivery(sent ? "已交给 Webview 通道" : "通道拒收"),
       (error) => {
         delivery("投递失败")
@@ -6070,15 +6467,24 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   }
 
   private _getHtmlForWebview(webview: vscode.Webview, nativeNavigation = false): string {
+    const surface = this.opts.surface?.kind === "main-editor" ? this.opts.surface : undefined
+    const key = surface && this.getPinnedSurfaceKey()
     return buildWebviewHtml(webview, {
-      scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "webview.js")),
+      scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist",
+        this.opts.initialPanel?.view === "settings" ? "settings.js" : "webview.js")),
       styleUri: webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "webview.css")),
       iconsBaseUri: webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "assets", "icons")),
       motionBaseUri: webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "assets", "loading-motion")),
       workerUri: webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "shiki-worker.js")),
       extensionVersion: this.extensionVersion,
       title: "ChipMate",
+      extensionUri: this.extensionUri,
+      initialPanel: this.opts.initialPanel,
       nativeNavigation,
+      mainEditor: key && surface ? {
+        ...surface.coordinator.panelState(key),
+        enterpriseAccountScope: enterpriseLogin()?.snapshot().accountScope,
+      } : undefined,
       audio: Boolean(vscode.env.remoteName),
       port: this.connectionService.getServerInfo()?.port,
       extraStyles: `.container { height: 100%; display: flex; flex-direction: column; height: 100vh; border-right: 1px solid var(--border-weak-base); }`,
@@ -6119,6 +6525,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
    * Does NOT kill the server — that's the connection service's job.
    */
   dispose(): void {
+    this.colleagueMessaging?.dispose()
+    this.promptObservations.clear()
+    this.submissionSubscription?.dispose()
     this.historyBudget?.dispose()
     this.historyBudget = undefined
     this.historySearchAbort?.abort()
@@ -6158,6 +6567,8 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     this.unsubscribeSandboxPreference?.()
     this.viewStateDisposable?.dispose()
     this.visibilityDisposable?.dispose()
+    for (const capture of this.terminalCaptures.values()) capture.abort()
+    this.terminalCaptures.clear()
     this.webviewMessageDisposable?.dispose()
     this.autocompleteConfigDisposable?.dispose()
     this.indexingConfigDisposable?.dispose()
@@ -6169,6 +6580,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     this.conversationStreams.clear(this.recordStreamDiagnostic, "界面已关闭")
     this.streams.dispose()
     this.isWebviewReady = false
+    this.pendingWebviewReady = undefined
     // Release any waitForReady() awaiters so their callers don't hang after disposal.
     this.readyResolvers.splice(0).forEach((r) => r())
     this.promptRecoveryQueued = false

@@ -26,6 +26,7 @@ type SubstituteInput = ParseSource & {
   escapeJson?: boolean // chipmate_change
   // chipmate_change start - trust gates {env:}; untrusted project config may only read files inside fileScope.root
   trusted?: boolean
+  onFile?: (file: string) => void
   fileScope?: ConfigVariableGuard.FileScope
   // chipmate_change end
   env?: Record<string, string>
@@ -114,8 +115,9 @@ export async function substitute(input: SubstituteInput) {
     const resolvedPath = path.isAbsolute(filePath) ? filePath : path.resolve(configDir, filePath)
     // chipmate_change start - validate and read one opened file to prevent credential substitution races;
     // untrusted config passes a fileScope so reads are confined to the project root.
+    input.onFile?.(resolvedPath)
     const fileContent = (
-      await ConfigVariableGuard.read(resolvedPath, input.fileScope && { ...input.fileScope, token }).catch(
+      await ConfigVariableGuard.read(resolvedPath, input.fileScope && { ...input.fileScope, token, stable: Boolean(input.onFile) }).catch(
         (error: NodeJS.ErrnoException) => {
           // chipmate_change - a deliberate scope block must always reject; only genuine missing/IO errors are
           // emptied under missing:"empty", so an out-of-scope {file:} surfaces instead of being silently dropped.

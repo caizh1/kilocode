@@ -25,6 +25,7 @@ import type {
   MarketplaceInstalledMetadata,
 } from "../types/marketplace"
 import "../components/marketplace/marketplace.css"
+import "../components/marketplace/marketplace-indigo.css"
 
 const meta: Meta = {
   title: "Marketplace",
@@ -555,7 +556,7 @@ export const BatchSkillSelection: Story = {
     const [selected, setSelected] = createSignal<string[]>([])
     return (
       <StoryProviders locale="zh">
-        <div style={{ width: "100%", height: "720px", overflow: "auto", padding: "12px" }}>
+        <div class="marketplace-view" style={{ width: "100%", height: "720px" }}>
           <MarketplaceListView
             items={items}
             metadata={PARTIAL_INSTALLED_SKILLS}

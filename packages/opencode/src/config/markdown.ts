@@ -77,13 +77,11 @@ export async function parse(filePath: string, options: ChipMateMarkdown.Options)
   // chipmate_change start - substitute content and retry invalid frontmatter with permissive sanitization
   try {
     const md = matter(template)
-    md.content = await ChipMateMarkdown.substitute(md.content, filePath, options) // chipmate_change
-    return md
+    return { ...md, content: await ChipMateMarkdown.substitute(md.content, filePath, options) } // chipmate_change
   } catch {
     try {
       const md = matter(fallbackSanitization(template))
-      md.content = await ChipMateMarkdown.substitute(md.content, filePath, options) // chipmate_change
-      return md
+      return { ...md, content: await ChipMateMarkdown.substitute(md.content, filePath, options) } // chipmate_change
     } catch (err) {
       throw new FrontmatterError(
         {

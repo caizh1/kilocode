@@ -16,12 +16,14 @@ import type { MessageFile } from "../message-files"
 import type { ReviewMessageData } from "../../shared/review-comments"
 import { messageContextMetadata, type TextSelection } from "../../shared/text-selections"
 import { modelSelection } from "../../shared/provider-model"
+import { unmeasured, type SubmissionTiming } from "../../services/diagnostics/submission"
 import { completesWithoutStatus } from "../command-completion"
 
 const TIMEOUT = 30_000
 
 export interface CloudSessionContext {
   readonly client: ChipMateClient | null
+  isCurrent?(): boolean
   currentSession: Session | null
   readonly trackedSessionIds: Set<string>
   readonly connectionService: {
@@ -135,7 +137,9 @@ export async function handleImportAndSend(
   commandArgs?: string,
   sessionSurfaceDraftRevision?: number,
   selections?: TextSelection[],
+  timing?: SubmissionTiming,
 ): Promise<void> {
+  const measure = timing?.wait ?? unmeasured
   const failedText = command ? `/${command} ${commandArgs ?? ""}`.trim() : text
   const fail = (error: string, sessionID = `cloud:${cloudSessionId}`) => {
     ctx.postMessage({
@@ -175,13 +179,13 @@ export async function handleImportAndSend(
   // Step 1: Import the cloud session with fresh IDs
   let session: Session | undefined
   try {
-    const result = await ctx.client.chipmate.cloud.session.import(
+    const result = await measure("session-prepare", ctx.client.chipmate.cloud.session.import(
       {
         sessionId: cloudSessionId,
         directory: dir,
       },
       { signal: AbortSignal.timeout(TIMEOUT) },
-    )
+    ))
     session = result.data as Session | undefined
   } catch (error) {
     console.error("[ChipMate New] ChipMateProvider: ❌ Cloud session import failed:", error)
@@ -203,6 +207,8 @@ export async function handleImportAndSend(
     return
   }
 
+  if (ctx.isCurrent?.() === false) return
+
   // Track the new local session
   ctx.currentSession = session
   ctx.trackedSessionIds.add(session.id)
@@ -218,6 +224,7 @@ export async function handleImportAndSend(
   const run = ctx.runWithMessageConfirmation ?? ((_id, _label, fn) => fn())
   try {
     await run(messageID, "Cloud import send", async () => {
+      if (ctx.isCurrent?.() === false) return
       if (messageID) {
         ctx.connectionService.recordMessageSessionId(messageID, session.id)
       }
@@ -230,6 +237,7 @@ export async function handleImportAndSend(
           filename: f.filename,
           source: f.source,
         }))
+        timing?.ready()
         await client.session.command(
           {
             sessionID: session.id,
@@ -259,7 +267,9 @@ export async function handleImportAndSend(
         metadata: { ...messageContextMetadata(review, selections), chipmateRetryModelRateLimit: true },
       })
 
-      const editorContext = await ctx.gatherEditorContext()
+      const editorContext = await measure("editor-context", ctx.gatherEditorContext())
+      if (ctx.isCurrent?.() === false) return
+      timing?.ready()
       await client.session.promptAsync(
         {
           sessionID: session.id,

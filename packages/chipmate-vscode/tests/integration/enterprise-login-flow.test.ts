@@ -7,6 +7,8 @@ import { solidPlugin } from "esbuild-plugin-solid"
 import { chromium, expect as browserExpect, type Page } from "@playwright/test"
 import * as vscode from "vscode"
 import { ChipMateProvider } from "../../src/ChipMateProvider"
+import { fingerprint, writeCheckpoint } from "@opencode-ai/core/chipmate/refresh-checkpoint"
+import { SessionSurfaceCoordinator } from "../../src/services/session-surface/coordinator"
 import { initializeEnterpriseLogin } from "../../src/services/enterprise-login"
 import {
   bindEnterpriseAccountTitle,
@@ -79,8 +81,8 @@ test("原生账户命令贯通登录、菜单打开、同步与退出", async ()
       if (path === "/api/v1/auth/device/token")
         return approved
           ? Response.json({
-              accessToken: "test-access",
-              refreshToken: "test-refresh",
+              accessToken: `test-access-${requests}`,
+              refreshToken: `test-refresh-${requests}`,
               expiresIn: 900,
               refreshExpiresIn: 3600,
               user: { id: "test-user", displayName: "测试用户" },
@@ -120,7 +122,23 @@ test("原生账户命令贯通登录、菜单打开、同步与退出", async ()
       dispose: () => listeners.clear(),
     } as vscode.EventEmitter<T>
   })
-  const values = new Map<string, string>()
+  // 冷启动从同一凭据族的过时缓存开始，授权须由实际登录按钮发起。
+  const family = fingerprint("old-fixture-refresh")
+  const origin = server.url.origin
+  const values = new Map<string, string>([
+    ["chipmate.v2.marketplace.ldap.active-origin", origin],
+    [`chipmate.v2.marketplace.ldap.${fingerprint(origin)}`, JSON.stringify({
+      accessToken: "old-fixture-access", refreshToken: "old-fixture-refresh", renewalId: family,
+      accessExpiresAt: 0, refreshExpiresAt: Date.now() + 60_000,
+      user: { id: "test-user", name: "测试用户" },
+    })],
+  ])
+  await writeCheckpoint(directory, `${origin}:${family}`, {
+    access: fingerprint("recent-fixture-access"), refresh: fingerprint("recent-fixture-refresh"),
+    expiresAt: Date.now() + 900_000,
+  })
+  const timer = AbortSignal.timeout
+  const clock = spyOn(AbortSignal, "timeout").mockImplementation((ms) => timer(ms === 12_000 ? 100 : ms))
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   let first = true
@@ -173,13 +191,41 @@ test("原生账户命令贯通登录、菜单打开、同步与退出", async ()
   environment.onDidChangeTelemetryEnabled = () => ({ dispose() {} })
   disposable.from = (...items: vscode.Disposable[]) =>
     new vscode.Disposable(() => items.forEach((item) => item?.dispose()))
-  let receive: ((message: { type: string }) => Promise<void>) | undefined
+  let receive: ((message: { type: string; pageId?: string }) => Promise<void>) | undefined
   const clicked = Promise.withResolvers<void>()
   const errors: unknown[] = []
   let title: ReturnType<typeof bindEnterpriseAccountTitle> | undefined
   let titleCommand: vscode.Disposable | undefined
   let badge: vscode.ViewBadge | undefined
+  const ready = { syncs: 0, bootstraps: 0 }
+  const webview = {
+    onDidReceiveMessage(callback: typeof receive) {
+      receive = callback
+      return { dispose() {} }
+    },
+  }
+  const prototype = ChipMateProvider.prototype as unknown as {
+    setupWebviewMessageHandler(webview: unknown): void
+    finishWebviewReady(): Promise<boolean>
+  }
   const host = {
+    opts: {},
+    webview,
+    connectionService: {},
+    connectionState: "connected",
+    connectionGeneration: 0,
+    readyResolvers: [],
+    finishWebviewReady: prototype.finishWebviewReady,
+    postConnectionState() {},
+    postHistoryBudget() {},
+    postSessionSurfaceBootstrap() { ready.bootstraps++ },
+    visibleTaskStreams: { clear() {} },
+    flushPendingChipMateModel() {},
+    async syncWebviewState() { ready.syncs++ },
+    flushPendingReviewComments() {},
+    recoverPendingPrompts() {},
+    terminalCaptures: new Map(),
+    clearPreviousAccount() {},
     get enterpriseTitle() {
       return title
     },
@@ -213,13 +259,9 @@ test("原生账户命令贯通登录、菜单打开、同步与退出", async ()
     titleCommand = registerEnterpriseAccountCommand(() => title!.open())
     commands.mockRestore()
     await page.exposeFunction("openNativeAccount", () => openAccount!())
-    const handler = ChipMateProvider.prototype as unknown as { setupWebviewMessageHandler(webview: unknown): void }
-    handler.setupWebviewMessageHandler.call(host, {
-      onDidReceiveMessage(callback: typeof receive) {
-        receive = callback
-        return { dispose() {} }
-      },
-    })
+    prototype.setupWebviewMessageHandler.call(host, webview)
+    await receive!({ type: "webviewReady", pageId: "测试页面" })
+    expect(ready).toEqual({ syncs: 0, bootstraps: 0 })
     await page.exposeFunction("sendToExtension", (message: { type: string }) => {
       const pending = receive!(message)
       if (message.type === "enterpriseAuthLogin") clicked.resolve()
@@ -236,10 +278,10 @@ test("原生账户命令贯通登录、菜单打开、同步与退出", async ()
       })
     })
     await page.goto(server.url.origin)
+    await browserExpect(page.getByRole("status", { name: "" })).toContainText("正在检查 LDAP 登录")
+    release.resolve()
     await page.getByRole("button", { name: "LDAP 登录", exact: true }).click()
     await clicked.promise
-    await browserExpect(page.getByRole("button", { name: "等待浏览器授权…", exact: true })).toBeDisabled()
-    release.resolve()
     await browserExpect.poll(() => device?.url()).toBe(`${server.url.origin}/device`)
     const duplicate = receive!({ type: "enterpriseAuthLogin" })
     await receive!({ type: "enterpriseAuthStatus" })
@@ -250,6 +292,50 @@ test("原生账户命令贯通登录、菜单打开、同步与退出", async ()
     expect(login.snapshot().authenticated).toBe(true)
     expect(requests).toBe(1)
     expect(opened).toHaveBeenCalledTimes(1)
+    await receive!({ type: "webviewReady", pageId: "测试页面" })
+    expect(ready).toEqual({ syncs: 1, bootstraps: 1 })
+    const local = new SessionSurfaceCoordinator(context)
+    const active = login.snapshot()
+    const scope = active.accountScope!
+    const key = { kind: "draft", id: "main-pending:续期验证" } as const
+    const partial = { ...active, authenticated: false, phase: "recovering" as const }
+    local.setAccount(scope)
+    const surface = { id: "sidebar", kind: "sidebar" as const, post: host.postMessage }
+    local.registerSurface(surface)
+    const { token } = local.bindSurface(surface.id, key)
+    Object.assign(host.opts, { surface: { ...surface, coordinator: local } })
+    const snapshot = spyOn(login, "snapshot").mockReturnValue(partial)
+    try {
+      // 恢复中普通业务请求会被拒绝。相同门禁状态只需通知一次，显式查询仍须收到答复。
+      const posted = spyOn(host, "postMessage")
+      try {
+        const snapshots = () => posted.mock.calls.filter(([message]) =>
+          (message as { type: string }).type === "enterpriseAuthState").length
+        for (let i = 0; i < 32; i++) await receive!({ type: "requestImageModels", accountScope: scope })
+        expect(snapshots()).toBeLessThanOrEqual(1)
+        const before = snapshots()
+        await receive!({ type: "enterpriseAuthStatus" })
+        expect(snapshots()).toBe(before + 1)
+      } finally {
+        posted.mockRestore()
+      }
+      const write = { type: "sessionSurface.draft.update", key, token, clientSeq: 1, accountScope: scope,
+        content: { boxId: "验证", text: "续期期间追加", reviewComments: [], images: [], references: [], inputScrollTop: 0 } }
+      await receive!(write)
+      await receive!({ ...write, clientSeq: 2, submissionId: "不得发送", content: { ...write.content, text: "发送提交被拦截" } } as typeof write)
+      await receive!({ ...write, clientSeq: 3, accountScope: "其他账号", content: { ...write.content, text: "跨账号被拒绝" } })
+      const reloaded = new SessionSurfaceCoordinator(context)
+      reloaded.setAccount(scope)
+      try {
+        expect((await reloaded.draftSnapshot(key)).content.text).toBe("续期期间追加")
+      } finally {
+        reloaded.dispose()
+      }
+    } finally {
+      snapshot.mockRestore()
+      delete (host.opts as { surface?: unknown }).surface
+      local.dispose()
+    }
     await login.statistics.record(
       { server: server.url.origin, userId: "test-user" },
       {
@@ -312,6 +398,7 @@ test("原生账户命令贯通登录、菜单打开、同步与退出", async ()
   } finally {
     release.resolve()
     upload.resolve()
+    clock.mockRestore()
     for (const item of Object.values(host))
       if (item && typeof item === "object" && "dispose" in item) (item as vscode.Disposable).dispose()
     login?.dispose()

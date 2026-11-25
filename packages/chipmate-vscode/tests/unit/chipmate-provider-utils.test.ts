@@ -182,6 +182,25 @@ describe("sessionToWebview", () => {
     expect(result).not.toHaveProperty("metadata")
   })
 
+  it("分享副本只向续问界面提供本地会话保存的偏好", () => {
+    const id = "ses_colleague_fixture"
+    expect(sessionToWebview(makeSession({ id })).colleaguePreferences?.model).toBeUndefined()
+    expect(
+      sessionToWebview(
+        makeSession({
+          id,
+          agent: "code",
+          model: { providerID: "qa-local", id: "qa-model", variant: "medium" },
+        }),
+      ).colleaguePreferences,
+    ).toEqual({
+      agent: "code",
+      model: { providerID: "qa-local", modelID: "qa-model" },
+      variant: "medium",
+    })
+    expect(sessionToWebview(makeSession())).not.toHaveProperty("colleaguePreferences")
+  })
+
   it("reports the explicit read-only code scope", () => {
     const result = sessionToWebview(makeSession({ metadata: { "chipmate.documentAgent.scope": "documents_and_code" } }))
 

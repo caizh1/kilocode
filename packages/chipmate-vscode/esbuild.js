@@ -235,11 +235,34 @@ const cssPackageResolvePlugin = {
   },
 }
 
+// 远端设置面板可与入口脚本并行读取静态依赖，无需等待浏览器逐层发现。
+const settingsPreloadPlugin = {
+  name: "settings-preload",
+  setup(build) {
+    build.onEnd(async result => {
+      if (result.errors.length) return
+      const outputs = result.metafile.outputs
+      const chunks = new Set()
+      function visit(file) {
+        if (chunks.has(file)) return
+        chunks.add(file)
+        for (const edge of outputs[file].imports) {
+          if (!edge.external && edge.kind === "import-statement") visit(edge.path)
+        }
+      }
+      visit("dist/settings.js")
+      const files = [...chunks].filter(file => file.startsWith("dist/chunks/")).map(file => path.basename(file))
+      await fs.promises.writeFile("dist/settings-preload.json", JSON.stringify(files))
+    })
+  },
+}
+
 function createBrowserWebviewContext(entryPoint, outfile) {
   // 聊天页保留依赖原有动态导入，避免每次开页解析所有语言语法和图表实现。
-  const split = entryPoint === "webview-ui/src/index.tsx"
+  const settings = entryPoint === "webview-ui/src/settings-entry.tsx"
+  const split = settings || entryPoint === "webview-ui/src/index.tsx"
   return esbuild.context({
-    entryPoints: [entryPoint],
+    entryPoints: split ? { [path.basename(outfile, ".js")]: entryPoint } : [entryPoint],
     bundle: true,
     format: split ? "esm" : "iife",
     splitting: split,
@@ -250,7 +273,7 @@ function createBrowserWebviewContext(entryPoint, outfile) {
     sourcesContent: false,
     platform: "browser",
     ...(split
-      ? { outdir: path.dirname(outfile), entryNames: path.basename(outfile, ".js"), chunkNames: "chunks/[name]-[hash]" }
+      ? { metafile: true, outdir: path.dirname(outfile), entryNames: "[name]", chunkNames: "chunks/[name]-[hash]" }
       : { outfile }),
     logLevel: "silent",
     define: {
@@ -262,6 +285,7 @@ function createBrowserWebviewContext(entryPoint, outfile) {
       ".ttf": "file",
     },
     plugins: [
+      ...(settings ? [settingsPreloadPlugin] : []),
       solidDedupePlugin,
       pierreWorkerAliasPlugin,
       markdownWorkerUrlPlugin,
@@ -378,6 +402,9 @@ async function main() {
   // Build webview
   const webviewCtx = await createBrowserWebviewContext("webview-ui/src/index.tsx", "dist/webview.js")
 
+  // 设置面板和聊天页处在不同 Webview，分开构建可减少首次打开设置的远程分片请求。
+  const settingsCtx = await createBrowserWebviewContext("webview-ui/src/settings-entry.tsx", "dist/settings.js")
+
   // Build the shared Shiki highlighting worker asset
   const shikiWorkerCtx = await createShikiWorkerContext()
   const markdownShikiWorkerCtx = await createMarkdownShikiWorkerContext()
@@ -386,6 +413,7 @@ async function main() {
     await Promise.all([
       extensionCtx.watch(),
       webviewCtx.watch(),
+      settingsCtx.watch(),
       agentManagerCtx.watch(),
       diffViewerCtx.watch(),
       diffVirtualCtx.watch(),
@@ -402,6 +430,7 @@ async function main() {
     await Promise.all([
       extensionCtx.rebuild(),
       webviewCtx.rebuild(),
+      settingsCtx.rebuild(),
       agentManagerCtx.rebuild(),
       chipmateClawCtx.rebuild(),
       marketplaceCtx.rebuild(),
@@ -418,6 +447,7 @@ async function main() {
     await Promise.all([
       extensionCtx.dispose(),
       webviewCtx.dispose(),
+      settingsCtx.dispose(),
       agentManagerCtx.dispose(),
       diffViewerCtx.dispose(),
       diffVirtualCtx.dispose(),

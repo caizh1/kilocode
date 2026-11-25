@@ -106,12 +106,14 @@ afterAll(async () => {
   await server?.stop(true)
 })
 
-async function applyTheme(page: Page, theme: "dark" | "light") {
+async function applyTheme(page: Page, theme: "dark" | "light" | "high-contrast") {
   await page.evaluate((theme) => {
-    document.documentElement.dataset.colorScheme = theme
+    document.documentElement.dataset.colorScheme = theme === "light" ? "light" : "dark"
     document.body.dataset.vscodeThemeId = theme
+    document.body.classList.toggle("vscode-dark", theme === "dark")
     document.body.classList.toggle("vscode-light", theme === "light")
-    const dark = theme === "dark"
+    document.body.classList.toggle("vscode-high-contrast", theme === "high-contrast")
+    const dark = theme !== "light"
     const tokens = {
       "font-family": "system-ui, sans-serif",
       foreground: dark ? "#cccccc" : "#333333",
@@ -133,6 +135,73 @@ async function applyTheme(page: Page, theme: "dark" | "light") {
     }
   }, theme)
 }
+
+test("深色定时任务共用设置页靛紫配色，菜单和键盘焦点随主题切换", async () => {
+  const page = await browser.newPage({ viewport: { width: 360, height: 640 } })
+  await page.addInitScript((value) => {
+    Object.assign(window, {
+      acquireVsCodeApi: () => ({
+        getState: () => undefined,
+        setState: () => {},
+        postMessage: (message: SchedulerMessage) => {
+          if (message.type === "scheduler.ready") window.postMessage({ type: "scheduler.state", value }, "*")
+        },
+      }),
+    })
+  }, state)
+  try {
+    await page.goto(server.url.href)
+    await applyTheme(page, "dark")
+    const accent = "rgb(196, 165, 245)"
+    const primary = "rgb(221, 181, 216)"
+    const hover = "rgb(232, 194, 227)"
+    const selected = "rgb(41, 43, 64)"
+    const main = page.getByRole("main")
+    const create = main.getByRole("button", { name: "新建任务", exact: true })
+    const tab = page.getByRole("tab", { name: /任务计划/ })
+    await browserExpect(main).toHaveCSS("background-color", "rgb(12, 20, 27)")
+    await browserExpect(page.getByRole("region", { name: "任务列表" })).toHaveCSS("background-color", "rgb(22, 27, 38)")
+    await browserExpect(create).toHaveCSS("background-color", primary)
+    await browserExpect(create).toHaveCSS("color", "rgb(36, 27, 40)")
+    await create.hover()
+    await browserExpect(create).toHaveCSS("background-color", hover)
+    await browserExpect(tab).toHaveCSS("background-color", selected)
+    await page.keyboard.press("Tab")
+    await browserExpect(create).toBeFocused()
+    await browserExpect(create).toHaveCSS("outline-color", hover)
+    await browserExpect(create).toHaveCSS("outline-offset", "2px")
+    const status = page.getByRole("button", { name: /全部状态/ })
+    await status.focus()
+    await page.keyboard.press("Enter")
+    const menu = page.locator('[data-component="select-content"]')
+    await browserExpect(menu).toHaveCSS("background-color", "rgb(22, 27, 38)")
+    await browserExpect(menu.getByRole("option", { name: "全部状态" })).toHaveCSS("color", accent)
+    await page.keyboard.press("Escape")
+    await browserExpect(status).toBeFocused()
+    await create.hover()
+    await page.mouse.down()
+    await browserExpect(create).toHaveCSS("background-color", "rgb(202, 162, 199)")
+    await page.mouse.up()
+    const save = page.getByRole("button", { name: "保存", exact: true })
+    await browserExpect(save).toBeDisabled()
+    await browserExpect(save).toHaveCSS("background-color", "rgb(32, 38, 48)")
+    await page.getByRole("button", { name: "取消", exact: true }).click()
+
+    for (const theme of ["light", "high-contrast"] as const) {
+      await applyTheme(page, theme)
+      await browserExpect(create).not.toHaveCSS("background-color", primary)
+      await browserExpect(tab).not.toHaveCSS("background-color", selected)
+    }
+    await applyTheme(page, "dark")
+    await page.evaluate(() =>
+      window.postMessage({ type: "appearanceChanged", appearance: { skin: "night-city", motion: "off" } }, "*"),
+    )
+    await browserExpect(page.locator("html")).toHaveAttribute("data-chipmate-skin", "night-city")
+    await browserExpect(create).not.toHaveCSS("background-color", primary)
+  } finally {
+    await page.close()
+  }
+}, 30_000)
 
 for (const [width, height, zoom, theme] of [
   [1000, 720, 1, "light"],
@@ -313,6 +382,7 @@ test("运行详情使用最新状态并关联原运行和会话", async () => {
     await applyTheme(page, "dark")
     await page.getByRole("tab", { name: /运行历史/ }).click()
     await page.locator(".schedule-run-row").click()
+    await browserExpect(page.locator(".schedule-run-row")).toHaveCSS("background-color", "rgb(41, 43, 64)")
     const detail = page.getByRole("complementary", { name: "运行详情" })
     await detail.getByRole("button", { name: "处理请求", exact: true }).click()
     expect(messages).toContainEqual({

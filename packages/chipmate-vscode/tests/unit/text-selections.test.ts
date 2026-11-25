@@ -8,18 +8,20 @@ import {
   type TextSelection,
 } from "../../src/shared/text-selections"
 import { formatReviewCommentsMarkdown, type ReviewMessageData } from "../../src/shared/review-comments"
-import {
-  deleteDraftsForSession,
-  drafts,
-  selectionDrafts,
-  savePromptDraft,
-} from "../../webview-ui/src/utils/draft-store"
+import { createDraftStore } from "../../webview-ui/src/utils/draft-store"
 import { movePromptDraft } from "../../webview-ui/src/utils/prompt-drafts"
 import { SessionSurfaceCoordinator } from "../../src/services/session-surface/coordinator"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { SessionSurfaceExtensionMessage } from "../../src/shared/session-surface"
+
+const {
+  deleteDraftsForSession,
+  drafts,
+  selectionDrafts,
+  savePromptDraft,
+} = createDraftStore()
 
 const selection: TextSelection = {
   id: "selection-a",

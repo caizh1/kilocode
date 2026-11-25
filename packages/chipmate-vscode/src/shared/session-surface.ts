@@ -38,6 +38,7 @@ export type SessionSurfaceDraftContent = {
   reviewComments: ReviewCommentData[]
   images: SessionSurfaceImage[]
   references: string[]
+  workspaceFolders?: string[]
   pastChats?: Array<{ id: string; title: string; updated: number; token: string }>
   selections?: TextSelection[]
   inputScrollTop: number
@@ -53,15 +54,44 @@ export type SessionSurfaceDraftContent = {
 
 export type SessionSurfaceDraft = {
   schemaVersion: 1
+  missingAttachments?: boolean
+  legacyUnowned?: boolean
   key: SessionSurfaceKey
   revision: number
   updatedAt: number
+  restoreId?: string
   content: SessionSurfaceDraftContent
 }
 
+export type SubmissionView = { messageID: string; state: "sending" | "checking" | "recover" | "stopping" | "reserved" | "parked"; canRestore?: boolean }
+export type SubmissionResult = "saved" | "failed" | "stopped" | "legacy-stop" | "stop-unavailable"
+
+export function hasDraftContent(content: SessionSurfaceDraftContent) {
+  return !!(content.text || content.images.length || content.reviewComments.length || content.references.length ||
+    content.pastChats?.length || content.selections?.length)
+}
+
+function equalValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false
+  if (Array.isArray(left)) return Array.isArray(right) && left.length === right.length &&
+    left.every((value, i) => equalValue(value, right[i]))
+  if (Array.isArray(right)) return false
+  const a = left as Record<string, unknown>
+  const b = right as Record<string, unknown>
+  return Object.keys(a).every((key) => equalValue(a[key], b[key])) &&
+    Object.keys(b).every((key) => a[key] !== undefined || b[key] === undefined)
+}
+
 /** 滚动位置是视图状态，变化时不生成下一份待发送内容。 */
-export function sameSubmissionDraft(left: SessionSurfaceDraftContent, right: SessionSurfaceDraftContent) {
-  return JSON.stringify({ ...left, inputScrollTop: 0 }) === JSON.stringify({ ...right, inputScrollTop: 0 })
+export function sameSubmissionDraft(left: SessionSurfaceDraftContent, right: SessionSurfaceDraftContent, verifiedImages = false) {
+  const { images: a, inputScrollTop: _left, ...before } = left
+  const { images: b, inputScrollTop: _right, ...after } = right
+  return equalValue(before, after) && a.length === b.length && a.every((image, i) => {
+    const other = b[i]!
+    return image.id === other.id && image.filename === other.filename && image.mime === other.mime &&
+      (verifiedImages && image.sha256 && other.sha256 ? image.sha256 === other.sha256 : image.dataUrl === other.dataUrl)
+  })
 }
 
 export type SessionSurfaceState = {
@@ -77,6 +107,7 @@ export type SessionSurfaceState = {
 
 export type MainEditorPanelStateV1 = {
   sessionSurfaceVersion: 1
+  enterpriseAccountScope?: string
   key: SessionSurfaceKey
   directory?: string
   title?: string
@@ -99,6 +130,8 @@ export type SessionSurfaceWebviewMessage =
       key: SessionSurfaceKey
       clientSeq: number
       operationId?: string
+      submissionId?: string
+      seenRestoreId?: string
       token?: SessionOwnershipToken
       content: SessionSurfaceDraftContent
     }
@@ -111,6 +144,8 @@ export type SessionSurfaceWebviewMessage =
       token?: SessionOwnershipToken
     }
   | { type: "sessionSurface.draft.flushFailed"; key: SessionSurfaceKey }
+  | { type: "sessionSurface.submission.restore"; key: SessionSurfaceKey; messageID: string; revision: number; operationId: string; token?: SessionOwnershipToken }
+  | { type: "sessionSurface.submission.abandon"; key: SessionSurfaceKey; messageID: string; token?: SessionOwnershipToken }
 
 export type SessionSurfaceExtensionMessage =
   | {
@@ -131,6 +166,10 @@ export type SessionSurfaceExtensionMessage =
   | { type: "sessionSurface.select"; key: SessionSurfaceKey }
   | { type: "sessionSurface.draft.flushRequested"; key: SessionSurfaceKey }
   | { type: "sessionSurface.draft.snapshot"; draft: SessionSurfaceDraft }
+  | { type: "sessionSurface.draft.saving"; key: SessionSurfaceKey; clientSeq: number; operationId: string; draftKind: "write" }
+  | { type: "sessionSurface.submissions"; key: SessionSurfaceKey; entries: SubmissionView[] }
+  | { type: "sessionSurface.submissionResolved"; key: SessionSurfaceKey; messageID?: string; result: SubmissionResult }
+  | { type: "sessionSurface.submission.restored"; key: SessionSurfaceKey; operationId: string; restored: boolean }
   | {
       type: "sessionSurface.draft.ack"
       key: SessionSurfaceKey
@@ -162,6 +201,7 @@ const SESSION_SURFACE_MUTATIONS = new Set([
   "importAndSend",
   "createSession",
   "abort",
+  "stopSubmission",
   "compact",
   "revertSession",
   "turnChangesMutate",

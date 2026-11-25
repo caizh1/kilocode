@@ -1,5 +1,5 @@
 import { constants } from "node:fs"
-import { mkdir, readdir, lstat, open, unlink, rename } from "node:fs/promises"
+import { mkdir, readdir, readFile, lstat, open, unlink, rename } from "node:fs/promises"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
 import { anonymous, diagnosticMessage, sanitize } from "./redact"
@@ -283,6 +283,12 @@ async function locked<T>(root: string, action: () => Promise<T>): Promise<T> {
         if (Number.isSafeInteger(pid) && pid > 0)
           try {
             process.kill(pid, 0)
+            // Linux 可把已退出进程的编号分配给其他进程的线程，信号探测仍会成功。
+            if (process.platform === "linux" && Date.now() - stat.mtimeMs > 30000) {
+              const status = await readFile(`/proc/${pid}/status`, "utf8")
+              const group = /^Tgid:\s+(\d+)$/m.exec(status)
+              stale = !!group && Number(group[1]) !== pid
+            }
           } catch (error) {
             stale = Boolean(error && typeof error === "object" && "code" in error && error.code === "ESRCH")
           }

@@ -67,7 +67,7 @@ export const CodebaseAnalysisTool = Tool.define(
           ...(params.maxEvidenceItems !== undefined ? { maxEvidenceItems: params.maxEvidenceItems } : {}),
           ...(params.maxPackChars !== undefined ? { maxPackChars: params.maxPackChars } : {}),
         }
-        const result = yield* Effect.promise((signal) => ChipMateIndexing.queryEvidence(params.query, opts, signal))
+        const result = yield* Effect.promise((signal) => ChipMateIndexing.queryEvidence(params.query, opts, signal, ctx.sessionID))
 
         return {
           title: "Codebase Analysis",

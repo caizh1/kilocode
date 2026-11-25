@@ -459,6 +459,8 @@ export class CodeIndexManager {
     )
       return
     if (!this.isFeatureEnabled || !this.isFeatureConfigured) return
+    // 空间不足时重新初始化会释放仍可查询的旧索引。腾出空间后用户可从原入口重试。
+    if (/\b(?:ENOSPC|EDQUOT)\b/.test(event.error)) return
     if (event.pipeline === "rag" && nonRetryableEmbeddingFailure(event.error)) {
       log.info("indexing recovery skipped for non-retryable embedding configuration failure", {
         workspacePath: this.workspacePath,

@@ -57,8 +57,9 @@ export const anacondaDesktopDict = {
 } as const
 
 export const dict = {
-
   ...fallback,
+  "marketplace.title": "ChipMate 市場",
+  "marketplace.title.skills": "Skill 市場",
   "chat.selection.add": "加入對話",
   "chat.selection.copy": "複製",
   "chat.selection.copyFailed": "複製失敗，請重試",

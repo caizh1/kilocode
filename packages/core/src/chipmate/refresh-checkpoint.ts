@@ -9,6 +9,8 @@ export type RefreshCheckpoint = {
   refresh: string
   expiresAt: number
   pending?: boolean
+  pendingUntil?: number
+  operationId?: string
 }
 
 export function fingerprint(value: string) {

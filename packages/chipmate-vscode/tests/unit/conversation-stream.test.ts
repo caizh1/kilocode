@@ -65,3 +65,39 @@ test("先到的增量等待角色和内容块类型，重连后的单一快照�
   trace.observe(message(messageID, "assistant", 5), "visible", write)
   expect(rows.at(-1)).toMatchObject({ stage: "stream-finished", count: 0, elapsed: undefined })
 })
+
+test("同一回复的最长停顿覆盖两个正文块之间的五秒", () => {
+  let now = 0
+  const stream = new ConversationStreams(() => now)
+  const rows: ConversationTrace[] = []
+  const offer = (event: Parameters<ConversationStreams["observe"]>[0]) =>
+    stream.observe(event, "visible", (record) => rows.push(record))
+  offer(message(messageID, "assistant"))
+  for (const [id, start] of [["first", 0], ["second", 5620]] as const) {
+    offer(part(id, "text"))
+    now = start
+    offer(delta(id))
+    now += 20
+    offer(delta(id))
+  }
+  offer(message(messageID, "assistant", now))
+  expect(rows.at(-1)).toMatchObject({ stage: "stream-finished", elapsed: 5600, count: 4 })
+})
+
+test("交错的正文增量按消息到达顺序计时", () => {
+  let now = 0
+  const stream = new ConversationStreams(() => now)
+  const rows: ConversationTrace[] = []
+  const offer = (event: Parameters<ConversationStreams["observe"]>[0]) =>
+    stream.observe(event, "visible", (record) => rows.push(record))
+  offer(message(messageID, "assistant"))
+  offer(part("first", "text"))
+  offer(part("second", "text"))
+  offer(delta("first"))
+  now = 100
+  offer(delta("second"))
+  now = 200
+  offer(delta("first"))
+  offer(message(messageID, "assistant", now))
+  expect(rows.at(-1)).toMatchObject({ elapsed: 100, count: 3 })
+})

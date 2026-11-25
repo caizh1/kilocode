@@ -415,3 +415,6 @@ body.vscode-high-contrast-light .embedded-review-boundary__warning {
 .chat-view--surface-deleted .chat-input {
   display: none;
 }
+.sidebar-chat-pane:not([hidden]) {
+  display: contents;
+}

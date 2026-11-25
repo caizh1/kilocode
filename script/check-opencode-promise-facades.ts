@@ -70,6 +70,10 @@ const testAllow: Record<string, { count: number; reason: string }> = {
   },
   "server/experimental-session-list.test.ts": { count: 2, reason: "ChipMate session list integration test" },
   "chipmate/server/cloud-session-import.test.ts": { count: 5, reason: "full app cloud import transaction integration" },
+  // chipmate_change start - 分享测试直接为同一个 HTTP 应用的内存数据库灌入历史记录
+  "chipmate/server/colleague-session.test.ts": { count: 2, reason: "旧版分享导入与续问使用 HTTP 应用的同一数据库" },
+  "chipmate/server/colleague-archive.test.ts": { count: 3, reason: "在 HTTP 应用的同一数据库准备长会话并检查完整导入" },
+  // chipmate_change end
   "chipmate/server/listener-runtime.test.ts": { count: 6, reason: "listener and AppRuntime integration test" },
   "tool/recall.test.ts": { count: 11, reason: "existing runtime integration test" },
 }

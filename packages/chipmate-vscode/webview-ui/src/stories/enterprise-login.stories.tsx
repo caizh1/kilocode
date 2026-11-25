@@ -1,5 +1,6 @@
 /** @jsxImportSource solid-js */
 import type { Meta, StoryObj } from "storybook-solidjs-vite"
+import { onMount } from "solid-js"
 import { EnterpriseLogin } from "../components/EnterpriseLogin"
 import { VSCodeProvider } from "../context/vscode"
 import { TaskHeader } from "../components/chat/TaskHeader"
@@ -16,15 +17,18 @@ export default meta
 type Story = StoryObj
 
 export const Default: Story = {
-  render: () => (
-    <VSCodeProvider>
-      <div style={{ height: "100vh" }}>
-        <EnterpriseLogin>
-          <p>登录成功</p>
-        </EnterpriseLogin>
-      </div>
-    </VSCodeProvider>
-  ),
+  render: () => {
+    onMount(() => window.postMessage({ type: "enterpriseAuthState", state: { authenticated: false, phase: "required" } }, "*"))
+    return (
+      <VSCodeProvider>
+        <div style={{ height: "100vh" }}>
+          <EnterpriseLogin>
+            <p>登录成功</p>
+          </EnterpriseLogin>
+        </div>
+      </VSCodeProvider>
+    )
+  },
 }
 
 function AccountConversation() {

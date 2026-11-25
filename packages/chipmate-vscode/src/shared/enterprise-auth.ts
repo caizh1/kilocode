@@ -4,3 +4,5 @@ export type EnterpriseDeviceAuthorization = {
   userCode: string
   browser: "opening" | "requested" | "failed"
 }
+
+export type EnterpriseLoginPhase = "checking" | "ready" | "recovering" | "required"

@@ -1,3 +1,4 @@
+import { colleagueSession } from "@/chipmate/session/colleague-share"
 import { Bus } from "@/bus"
 import { BusEvent } from "@/bus/bus-event"
 import { GlobalBus } from "@/bus/global"
@@ -889,6 +890,7 @@ export namespace ChipMateSessions {
   }
 
   export async function create(sessionId: string) {
+    if (colleagueSession(sessionId)) return { id: "", ingestPath: "" }
     const inflight = bootstrapInflight.get(sessionId)
     if (inflight) {
       const result = await inflight
@@ -947,6 +949,7 @@ export namespace ChipMateSessions {
   }
 
   export async function bootstrap(sessionId: string) {
+    if (colleagueSession(sessionId)) return undefined
     if (ingestDisabled) {
       log.info("session bootstrap skipped: ingest disabled", { sessionId })
       return
@@ -979,6 +982,7 @@ export namespace ChipMateSessions {
   }
 
   export async function share(sessionId: string) {
+    if (colleagueSession(sessionId)) throw new Error("私有分享的本地副本仅支持内网会话分享")
     if (ingestDisabled) {
       throw new Error("Session ingest is disabled (CHIPMATE_DISABLE_SESSION_INGEST=1)")
     }

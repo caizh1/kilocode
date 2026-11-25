@@ -46,6 +46,7 @@ interface ChatViewProps {
   forkState?: { sessionID: string; afterMessageID?: string; state: "pending" | "slow" }
   onForkSession?: (sessionId: string) => void
   readonly?: boolean
+  active?: boolean
   /** When true, show the "Continue in Worktree" button. Defaults to true in the sidebar. */
   continueInWorktree?: boolean
   promptBoxId?: string
@@ -155,9 +156,10 @@ export const ChatView: Component<ChatViewProps> = (props) => {
     onCleanup(() => window.removeEventListener("focus", focusWindow))
     const handler = (e: KeyboardEvent) => {
       if (readonly()) return
-      if (e.key !== "Escape" || (!session.submitting() && session.status() === "idle") || e.defaultPrevented) return
+      const pending = surface.pendingSubmission()
+      if (e.key !== "Escape" || (!pending && !session.submitting(pendingSessionID()) && session.status() === "idle") || e.defaultPrevented) return
       e.preventDefault()
-      session.abort()
+      session.abort(pendingSessionID(), pending)
     }
     document.addEventListener("keydown", handler)
     onCleanup(() => document.removeEventListener("keydown", handler))
@@ -434,7 +436,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
           <Show when={isSidebar() && !props.readonly && tabs && showTabStrip(tabs.ids())}>
             <SessionTabStrip />
           </Show>
-          <TaskHeader readonly={readonly()} navigation={!readonly()} />
+          <TaskHeader active={props.active} readonly={readonly()} navigation={!readonly()} />
           <SessionSurfaceBanner readonly={props.readonly === true} side={!!sideParent()} />
           <Show when={sideParent()}>
             {(parent) => (
@@ -570,6 +572,7 @@ type SurfaceStatusKey =
 const SessionSurfaceBanner: Component<{ readonly: boolean; side?: boolean }> = (props) => {
   const surface = useSessionSurface()
   const server = useServer()
+  const vscode = useVSCode()
   const language = useLanguage()
   const mirrored = () =>
     !props.readonly && !!surface.state() && !surface.canMutate() && surface.state()?.phase !== "deleted" && !surface.state()?.storageMaintenance
@@ -594,6 +597,11 @@ const SessionSurfaceBanner: Component<{ readonly: boolean; side?: boolean }> = (
             {status()}
           </span>
           <div class="session-surface-actions">
+            <Show when={surface.kind() === "main-editor" && !surface.canMutate() && server.connectionState() === "error"}>
+              <Button variant="ghost" size="small" onClick={() => vscode.postMessage({ type: "retryConnection" })}>
+                {language.t("common.retry")}
+              </Button>
+            </Show>
             <Show when={mirrored()}>
               <Button variant="ghost" size="small" onClick={surface.focusOwner}>
                 {language.t("session.surface.focusMain")}

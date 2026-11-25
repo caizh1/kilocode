@@ -32,6 +32,7 @@ export interface AgentInfo {
 }
 
 export interface AgentRequirementSkill {
+  reason?: "updating" | "incomplete" | "unavailable" | "recovery"
   name: string
   status: "ready" | "missing" | "error"
   message?: string

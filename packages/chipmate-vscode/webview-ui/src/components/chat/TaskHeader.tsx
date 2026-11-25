@@ -44,6 +44,7 @@ import type { Part, TodoItem, ExtensionMessage } from "../../types/messages"
 import { formatCompactCount } from "../../utils/format"
 
 interface TaskHeaderProps {
+  active?: boolean
   readonly?: boolean
   navigation?: boolean
 }
@@ -107,7 +108,9 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
   })
 
   const vscode = useVSCode()
-  const [panel, setPanel] = createSignal<"usage" | "todos" | "menu">()
+  const active = () => props.active !== false
+  const [openPanel, setPanel] = createSignal<"usage" | "todos" | "menu">()
+  const panel = () => (active() ? openPanel() : undefined)
   const expanded = () => panel() === "usage"
   const [narrow, setNarrow] = createSignal(false)
   const id = createUniqueId()
@@ -137,6 +140,9 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
   // Read initial value from VS Code settings
   onMount(() => vscode.postMessage({ type: "requestTimelineSetting" }))
   createEffect(() => {
+    if (!active()) setPanel(undefined)
+  })
+  createEffect(() => {
     const row = headerRow()
     if (!row) return
     const observer = new ResizeObserver(([entry]) => {
@@ -146,7 +152,7 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
     onCleanup(() => observer.disconnect())
   })
   const handler = (e: MessageEvent<ExtensionMessage>) => {
-    if (e.data.type === "timelineSettingLoaded" && e.data.visible) setPanel("usage")
+    if (active() && e.data.type === "timelineSettingLoaded" && e.data.visible) setPanel("usage")
   }
   window.addEventListener("message", handler)
   onCleanup(() => window.removeEventListener("message", handler))
@@ -274,6 +280,7 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
   })
 
   const changePanel = (next: "usage" | "todos" | "menu" | undefined) => {
+    if (!active()) return
     const previous = expanded()
     setPanel(next)
     if (previous !== expanded())

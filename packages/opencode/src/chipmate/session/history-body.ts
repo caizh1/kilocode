@@ -18,20 +18,31 @@ export function historyPartColumns(limit?: number) {
   }
 }
 
-export const readHistoryParts = Effect.fn("ChipMate.readHistoryParts")(function* (ids: MessageID[], limit?: number) {
+export type HistoryParts = { limit?: number; projection?: "snapshots" | "prediction" }
+
+export const readHistoryParts = Effect.fn("ChipMate.readHistoryParts")(function* (ids: MessageID[], { limit, projection }: HistoryParts = {}) {
   const { db } = yield* Database.Service
+  if (projection) {
+    return yield* db.select().from(PartTable).where(and(
+      inArray(PartTable.message_id, ids),
+      projection === "prediction"
+        ? sql`json_extract(${PartTable.data}, '$.type') IN ('text', 'compaction')`
+        : sql`json_extract(${PartTable.data}, '$.type') IN ('step-start', 'step-finish')`,
+    )).orderBy(PartTable.message_id, PartTable.id).all().pipe(Effect.orDie)
+  }
   if (!limit) return yield* db.select().from(PartTable).where(inArray(PartTable.message_id, ids)).orderBy(PartTable.message_id, PartTable.id).all().pipe(Effect.orDie)
   const groups = yield* db.select({
     id: PartTable.message_id,
     first: sql<string>`min(${PartTable.id})`,
     count: sql<number>`count(*)`,
-    size: sql<number>`sum(length(${PartTable.data}))`,
+    size: sql<number>`sum(octet_length(${PartTable.data}))`,
   }).from(PartTable).where(inArray(PartTable.message_id, ids)).groupBy(PartTable.message_id).all().pipe(Effect.orDie)
   const folded = new Map(groups.filter((group) => group.count > 64 || (group.count > 1 && group.size > 256 * 1024)).map((group) => [group.id, group]))
   const normal = ids.filter((id) => !folded.has(id))
   const rows = normal.length ? yield* db.select(historyPartColumns(limit)).from(PartTable).where(inArray(PartTable.message_id, normal)).orderBy(PartTable.message_id, PartTable.id).all().pipe(Effect.orDie) : []
   if (folded.size) {
-    const heads = yield* db.select(historyPartColumns(limit)).from(PartTable).where(inArray(PartTable.id, [...folded.values()].map((group) => PartID.make(group.first)))).all().pipe(Effect.orDie)
+    const { data: _data, ...keys } = getTableColumns(PartTable)
+    const heads = yield* db.select(keys).from(PartTable).where(inArray(PartTable.id, [...folded.values()].map((group) => PartID.make(group.first)))).all().pipe(Effect.orDie)
     for (const head of heads) {
       const data = { type: "text" as const, text: "此消息内容较多，可按页查看完整片段。", metadata: { chipmateBody: { type: "message", parts: folded.get(head.message_id)!.count } } }
       rows.push({ ...head, data })

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { and, eq } from "drizzle-orm"
 import { Cause, Data, Deferred, Effect, Exit, type Scope } from "effect"
 import { ChipMateCommandReceiptTable as Receipt } from "@opencode-ai/core/chipmate/session/command-receipt.sql"
@@ -9,6 +9,7 @@ import { MessageV2 } from "@/session/message-v2"
 import type { SessionPrompt } from "@/session/prompt"
 import type { MessageID } from "@/session/schema"
 import { conversationDiagnostic } from "./conversation-diagnostics"
+import { fingerprint, ownerAlive } from "./receipt-utils"
 
 type Input = SessionPrompt.CommandInput & { messageID: MessageID }
 type Row = typeof Receipt.$inferSelect
@@ -20,25 +21,7 @@ export class CommandReceiptError extends Data.TaggedError("CommandReceiptError")
 
 const active = new Map<string, Deferred.Deferred<Reply, CommandReceiptError>>()
 
-function fingerprint(value: unknown) {
-  const json = JSON.stringify(value, (_, item: unknown) => {
-    if (!item || typeof item !== "object" || Array.isArray(item)) return item
-    return Object.fromEntries(Object.entries(item).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
-  })
-  return createHash("sha256").update(json).digest("hex")
-}
-
 const unknown = () => new CommandReceiptError({ code: "command_result_unknown" })
-
-function ownerAlive(pid: number) {
-  if (pid === process.pid) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM"
-  }
-}
 
 export function acceptCommand<E, R>(
   db: DatabaseHandle,

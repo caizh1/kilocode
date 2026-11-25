@@ -136,6 +136,7 @@ describe("registerCodeActions", () => {
     expect(state.posts).toEqual([
       {
         type: "appendChatBoxMessage",
+        workspaceFolder: vscode.Uri.file("/repo").fsPath,
         text: "src/file.ts:3-5\n```\nconst value = 1\n```",
       },
     ])
@@ -152,6 +153,7 @@ describe("registerCodeActions", () => {
     expect(state.posts).toEqual([
       {
         type: "appendChatBoxMessage",
+        workspaceFolder: vscode.Uri.file("/repo").fsPath,
         text: "src/file.ts:3-5\n```\nconst value = 1\n```",
       },
     ])

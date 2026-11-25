@@ -1,7 +1,16 @@
 import type { ProviderAuthState } from "../../types/messages"
-import type { Provider } from "../../types/messages"
-import { CHIPMATE_PROVIDER_ID, createChipMateFallbackProvider } from "../../../../src/shared/provider-model"
+import type { Provider, ProviderConfig } from "../../types/messages"
+import { CHIPMATE_PROVIDER_ID, createChipMateFallbackProvider, isCustomProviderPackage } from "../../../../src/shared/provider-model"
 import { isInternalOfflineBuild } from "../../../../src/shared/internal-offline"
+
+export function configuredProviderRows(
+  configured: Record<string, ProviderConfig> | undefined,
+  listed: string[],
+  disabled: string[] = [],
+) {
+  const hidden = new Set([CHIPMATE_PROVIDER_ID, ...listed, ...disabled])
+  return Object.entries(configured ?? {}).filter(([id, saved]) => !hidden.has(id) && isCustomProviderPackage(saved.npm))
+}
 
 export function visibleConnectedIds(
   connected: string[],

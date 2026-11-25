@@ -51,6 +51,7 @@ for (const size of SIZES) {
       page,
     }) => {
       await load(page, size.width, size.height, failed)
+      await expect(page.locator('[data-slot="dialog-content"]')).toHaveCSS("background-color", "rgb(22, 27, 38)")
 
       const layout = await page.locator(".local-skill-import").evaluate((root) => {
         const result = root.querySelector<HTMLElement>(".local-skill-import__result")!
@@ -88,6 +89,7 @@ for (const size of SIZES) {
       }
 
       const done = page.locator(".local-skill-import__result .local-skill-import__actions button")
+      await expect(done).toHaveCSS("background-color", "rgb(221, 181, 216)")
       await page.locator(".local-skill-import").evaluate((root) => {
         root.scrollTop = root.scrollHeight
       })

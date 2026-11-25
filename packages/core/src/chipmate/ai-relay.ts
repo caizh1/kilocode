@@ -1,9 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { LOGIN_WAIT_MS } from "./login-recovery"
 
 /** 编辑器托管进程的模型请求只经过宿主提供的认证转发，不影响独立 CLI。 */
 type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>
 export const aiPath =
   /\/(?:chat\/completions|completions|responses|messages|embeddings|rerank|models|images\/(?:generations|edits)|audio\/(?:transcriptions|translations|speech))\/?$/u
+const qa = new AsyncLocalStorage<string>()
+
+export function withQaModelCalls<T>(session: string | undefined, run: () => T): T {
+  return session ? qa.run(session, run) : run()
+}
+
 export function relayFetch(
   fetcher: Fetch,
   relay: { url: string; key: string },
@@ -26,6 +33,11 @@ export function relayFetch(
     headers.set("x-chipmate-relay", relay.key)
     if (!headers.has("x-chipmate-feature"))
       headers.set("x-chipmate-feature", feature === "runtime" ? url.pathname.split("/").slice(-2).join("/") : feature)
+    const session = qa.getStore()
+    if (session && !headers.has("x-chipmate-qa")) {
+      headers.set("x-chipmate-qa", "session")
+      headers.set("x-chipmate-session", encodeURIComponent(session))
+    }
     headers.delete("host")
     const body = request.method !== "GET" && request.method !== "HEAD" ? await request.arrayBuffer() : undefined
     if (body && body.byteLength > 50 * 1024 * 1024) throw new Error("模型请求超过 50 MiB 上限")

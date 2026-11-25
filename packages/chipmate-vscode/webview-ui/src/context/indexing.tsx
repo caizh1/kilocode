@@ -18,6 +18,7 @@ interface IndexingContextValue {
   label: Accessor<string>
   tone: Accessor<IndexingTone>
   pipelines: Accessor<IndexingPipelines>
+  watchStatus: () => void
 }
 
 const initial: IndexingStatus = {
@@ -43,11 +44,12 @@ export {
 
 const IndexingContext = createContext<IndexingContextValue>()
 
-export const IndexingProvider: ParentComponent = (props) => {
+export const IndexingProvider: ParentComponent<{ onDemand?: boolean }> = (props) => {
   const vscode = useVSCode()
   const { features } = useConfig()
   const [status, setStatus] = createSignal<IndexingStatus>(initial)
   const [loading, setLoading] = createSignal(true)
+  const [watchers, setWatchers] = createSignal(0)
 
   const unsubscribe = vscode.onMessage((message: ExtensionMessage) => {
     applyIndexingStatusMessage(message, setStatus, setLoading)
@@ -56,6 +58,7 @@ export const IndexingProvider: ParentComponent = (props) => {
   onCleanup(unsubscribe)
 
   createEffect(() => {
+    if (props.onDemand && !watchers()) return
     if (!features().indexing) {
       setStatus(initial)
       setLoading(false)
@@ -87,6 +90,11 @@ export const IndexingProvider: ParentComponent = (props) => {
     label: createMemo(() => formatIndexingLabel(status())),
     tone: createMemo(() => indexingTone(status())),
     pipelines: createMemo(() => ensureIndexingPipelines(status())),
+    watchStatus() {
+      if (!props.onDemand) return
+      setWatchers((count) => count + 1)
+      onCleanup(() => setWatchers((count) => count - 1))
+    },
   }
 
   return <IndexingContext.Provider value={value}>{props.children}</IndexingContext.Provider>

@@ -1,7 +1,7 @@
 import { Show, For, useContext, type Component } from "solid-js"
 import type { EnrichedModel } from "../../context/provider"
 import { SessionContext } from "../../context/session"
-import { Markdown } from "@chipmate/chipmate-ui/markdown"
+import { DeferredMarkdown } from "./DeferredMarkdown"
 import { Icon } from "@chipmate/chipmate-ui/icon"
 import { Tooltip } from "@chipmate/chipmate-ui/tooltip"
 import { useLanguage } from "../../context/language"
@@ -197,7 +197,7 @@ export const ModelPreview: Component<Props> = (props) => {
               {/* Description */}
               <Show when={model().options?.description}>
                 <div class="model-preview-description">
-                  <Markdown text={model().options!.description!} />
+                  <DeferredMarkdown text={model().options!.description!} />
                 </div>
               </Show>
 

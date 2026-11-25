@@ -4,7 +4,8 @@ import { join } from "node:path"
 import { DiagnosticStore, snapshot, type DiagnosticRecord } from "@opencode-ai/core/chipmate/diagnostics/store"
 import { buildBundle } from "../../src/services/diagnostics/bundle"
 import { conversationReports, validateTraceBatch } from "../../src/services/diagnostics/conversation"
-import type { ConversationStage } from "../../src/shared/conversation-trace"
+import { conversationTracePendingLimit, type ConversationStage, type WebviewTraceBatch } from "../../src/shared/conversation-trace"
+import { createConversationRecorder } from "../../webview-ui/src/context/conversation-trace"
 
 function sendWithVisibleText() {
   const now = Date.now()
@@ -196,4 +197,209 @@ test("拒绝批次中的未知阶段和乱序事件", () => {
   expect(validateTraceBatch(batch)).toBeUndefined()
   expect(validateTraceBatch({ ...batch, records: [{ time, sequence: 1, stage: "未知阶段" }] })).toBeUndefined()
   expect(validateTraceBatch({ ...batch, records: [batch.records[0]] })).toBeDefined()
+})
+
+test("立即关面板也会交付停止记录，并保留该批的证据缺口", () => {
+  const sent: WebviewTraceBatch[] = []
+  let state: unknown
+  const recorder = createConversationRecorder({
+    getState: () => state,
+    setState: (value) => { state = value },
+    postMessage: (message) => { sent.push(message) },
+  })
+  try {
+    for (let index = 0; index < conversationTracePendingLimit; index++) recorder.record({ stage: "send-click" })
+    recorder.record({ stage: "cancel-request", operationId: "fixture-stop", messageID: "msg_fixture" })
+    expect(sent).toHaveLength(1)
+    expect(validateTraceBatch(sent[0])?.records.at(-1)).toMatchObject({ stage: "cancel-request", operationId: "fixture-stop" })
+    expect(sent[0]?.lostThrough).toBe(1)
+  } finally {
+    recorder.dispose()
+  }
+})
+
+test("仅有同号宿主草稿记录时仍能找到操作和最后确认阶段", () => {
+  const { rows } = sendWithVisibleText()
+  const records = rows.filter((row) => row.source === "conversation.host" &&
+    ["draft-received", "draft-queue", "draft-write", "draft-ack"].includes((row.data as { stage: string }).stage))
+  const [report] = conversationReports(records)
+  expect(report?.label).toContain("草稿")
+  expect(report?.issue).toBe(true)
+  expect(report?.text).toMatch(/最后观测到的操作阶段[^\n]*确认/)
+  expect(report?.text).toMatch(/缺少证据[^\n]*界面/)
+})
+
+test("提交前超时和快速附件失败进入故障候选，正常结束不报错", () => {
+  for (const [elapsed, result, issue] of [[10004, undefined, true], [4, "终端上下文读取失败", true], [4, undefined, false]] as const) {
+    const f = sendWithVisibleText()
+    f.row("send-abandoned", "webview", { ...f.operation, elapsed, result })
+    const [report] = conversationReports([f.rows[0]!, f.rows.at(-1)!])
+    expect(report?.issue).toBe(issue)
+    if (issue) expect(report?.text).toContain(elapsed + " ms")
+  }
+})
+
+test("完整成功回复中的长停顿也进入慢操作候选", () => {
+  const f = sendWithVisibleText()
+  f.row("send-accepted", "host", f.user)
+  for (const stage of ["stream-received", "stream-rendered", "stream-finished"] as const)
+    f.row(stage, stage === "stream-rendered" ? "webview" : "host", { ...f.assistant, ...f.surface, elapsed: 5600 })
+  const rows = f.rows.map((row) => {
+    const data = row.data as { stage: string }
+    return data.stage === "draft-write" ? { ...row, data: { ...data, elapsed: 3 } } : row
+  })
+  const [report] = conversationReports(rows)
+  expect(report?.text).toContain("当前分支的预期阶段均已观察到")
+  expect(report?.issue).toBe(true)
+})
+
+test("成功发送前的附件和回执等待进入慢操作候选", () => {
+  for (const [stage, label] of [
+    ["terminal-context-read", "读取终端上下文"],
+    ["git-context-read", "读取 Git 变更"],
+    ["draft-consumed", "界面消费草稿回执"],
+  ] as const) {
+    const f = sendWithVisibleText()
+    for (const record of f.rows) {
+      const data = record.data as { stage: string; elapsed?: number }
+      if (data.stage === "draft-write") data.elapsed = 1
+      if (stage === "draft-consumed" && data.stage === stage) data.elapsed = 3656
+    }
+    if (stage !== "draft-consumed") f.row(stage, "webview", { ...f.operation, elapsed: 3656 })
+    f.row("send-accepted", "host", f.user)
+    for (const step of ["stream-received", "stream-rendered", "stream-finished"] as const)
+      f.row(step, step === "stream-rendered" ? "webview" : "host", { ...f.assistant, ...f.surface })
+    const [report] = conversationReports(f.rows)
+    expect(report?.text).toContain("当前分支的预期阶段均已观察到")
+    expect(report?.text).toContain("最长已测阶段 " + label + " 3656 ms")
+    expect(report?.issue).toBe(true)
+  }
+})
+
+test("提交往返和宿主检查点的五秒等待进入慢操作", () => {
+  for (const [stage, label] of [["send-receipt", "宿主收件确认往返"], ["checkpoint-wait", "等待会话检查点"]] as const) {
+    const f = sendWithVisibleText()
+    f.row(stage, stage === "send-receipt" ? "webview" : "host", { ...f.operation, ...f.user, elapsed: 5300 })
+    const [report] = conversationReports(f.rows)
+    expect(report?.text).toContain(label + " 5300 ms")
+  }
+})
+
+test("等待 Git 时摘要显示已完成的终端读取", () => {
+  const f = sendWithVisibleText()
+  f.row("terminal-context-read", "webview", f.operation)
+  f.row("git-context-start", "webview", f.operation)
+  const [report] = conversationReports([f.rows[0]!, ...f.rows.slice(-2)])
+  expect(report?.text).toContain("最后观测到的操作阶段 读取终端上下文")
+  expect(report?.text).toContain("当前等待 读取 Git 变更")
+})
+
+test("业务先结束时单独迟到的收件回执不占用慢阶段，丢失回执说明证据缺口", () => {
+  const f = sendWithVisibleText()
+  const dispatch = { ...f.operation, requestId: "dispatch-1" }
+  f.row("send-posted", "webview", dispatch)
+  f.row("send-outcome", "webview", { ...dispatch, elapsed: 20 })
+  expect(conversationReports(f.rows)[0]?.text).toContain("宿主收件回执未在界面观察到")
+  f.row("send-receipt", "webview", { ...dispatch, elapsed: 5300 })
+  const report = conversationReports(f.rows)[0]!.text
+  expect(report).toContain("界面派发到业务结果 20 ms")
+  expect(report).toContain("宿主收件确认往返 5300 ms")
+  expect(report.split("\n").find(line => line.startsWith("最长已测阶段"))).not.toContain("收件")
+  expect(report).not.toContain("宿主收件回执未在界面观察到")
+})
+
+function fastSend() {
+  const f = sendWithVisibleText()
+  const write = f.rows.find((row) => (row.data as { stage: string }).stage === "draft-write")
+  if (write) (write.data as { elapsed: number }).elapsed = 1
+  f.row("send-accepted", "host", f.user)
+  f.row("stream-received", "host", { ...f.assistant, ...f.surface, visibility: "background" })
+  f.row("stream-finished", "host", { ...f.assistant, ...f.surface, elapsed: 20 })
+  return f
+}
+
+test("同一消息重试时，逐次匹配 HTTP 收件并保留无法确认的第一次尝试", () => {
+  const f = fastSend()
+  const first = { ...f.user, requestId: "尝试甲", attempt: 1 }
+  const second = { ...f.user, requestId: "尝试乙", attempt: 2 }
+  f.row("send-cli-start", "host", first)
+  f.row("prompt-http-wait", "host", { ...first, elapsed: 1100 })
+  f.row("prompt-http-result", "host", { ...first, elapsed: 1300, result: "未收到 HTTP 响应" })
+  f.row("send-cli-start", "host", second)
+  f.row("prompt-http-received", "cli", second)
+  f.row("prompt-http-handled", "cli", { ...second, elapsed: 12 })
+  f.row("prompt-http-result", "host", { ...second, elapsed: 20, result: "HTTP 204" })
+  f.row("user-created", "cli", { ...f.user, role: "user" })
+  const [report] = conversationReports(f.rows)
+  expect(report?.text).toContain("第 1 次提交（尝试甲） 未观察到 CLI 请求入口")
+  expect(report?.text).toContain("第 2 次提交（尝试乙） CLI 已观察到请求入口")
+  expect(report?.text).toContain("第 1 次提交缺少 CLI HTTP 入口记录")
+  expect(report?.text).toContain("已观察到的后端用户消息数 1")
+  expect(report?.text).not.toContain("已等待 CLI HTTP 响应至少")
+  expect(report?.issue).toBe(true)
+})
+
+test("同一 HTTP 往返耗时可区分 CLI 内部慢和宿主见到消息后 HTTP 才返回", () => {
+  for (const [handled, observed, expected] of [
+    [5200, 5240, "观察到 CLI 入口处理耗时较长"],
+    [10, 40, "宿主已观察到用户消息，HTTP 响应随后到达"],
+    [10, 5290, "等待位于宿主与 CLI 的交接区间，无法细分去程和回程"],
+  ] as const) {
+    const f = fastSend()
+    const request = { ...f.user, requestId: "尝试甲", attempt: 1 }
+    f.row("send-cli-start", "host", request)
+    f.row("prompt-http-received", "cli", request)
+    f.row("prompt-http-handled", "cli", { ...request, elapsed: handled })
+    f.row("prompt-user-observed", "host", { ...f.user, elapsed: observed })
+    f.row("prompt-http-result", "host", { ...request, elapsed: 5310, result: "HTTP 204" })
+    expect(conversationReports(f.rows)[0]?.text).toContain(expected)
+  }
+})
+
+test("旧记录的普通发送仍按界面总等待识别慢操作，正常发送和迟到的宿主回执不误报", () => {
+  for (const delay of [25, 5314]) {
+    const f = fastSend()
+    const dispatch = { ...f.operation, ...f.user, requestId: "投递甲" }
+    f.row("send-posted", "webview", { ...dispatch, result: "普通消息" })
+    f.row("send-outcome", "webview", { ...dispatch, elapsed: delay })
+    f.row("send-receipt", "webview", { ...dispatch, elapsed: 5400 })
+    const [report] = conversationReports(f.rows)
+    expect(report?.issue).toBe(delay >= 1000)
+    expect(report?.text).toContain("该记录未采集宿主与 CLI 提交往返耗时")
+  }
+  const f = fastSend()
+  f.row("send-posted", "webview", { ...f.operation, ...f.user, result: "普通消息" })
+  f.row("send-outcome-wait", "webview", { ...f.operation, ...f.user, elapsed: 1200 })
+  const [waiting] = conversationReports(f.rows)
+  expect(waiting?.issue).toBe(true)
+  expect(waiting?.text).toContain("界面派发后已等待至少 1200 ms，未观察到业务结果")
+})
+
+test("模型首字节慢仍归到模型阶段，快速的 CLI 交接保持独立", () => {
+  const f = fastSend()
+  const request = { ...f.user, requestId: "快速交接", attempt: 1 }
+  f.row("send-cli-start", "host", request)
+  f.row("prompt-http-received", "cli", request)
+  f.row("prompt-http-handled", "cli", { ...request, elapsed: 7 })
+  f.row("prompt-http-result", "host", { ...request, elapsed: 14, result: "HTTP 204" })
+  f.row("provider-first-byte", "cli", { ...f.request, elapsed: 5000 })
+  const [report] = conversationReports(f.rows)
+  expect(report?.text).toContain("最长已测阶段 收到模型首字节 5000 ms")
+  expect(report?.text).toContain("宿主与 CLI 提交往返 14 ms")
+  expect(report?.text).not.toContain("等待位于宿主与 CLI 的交接区间")
+  expect(report?.issue).toBe(true)
+})
+
+test("切换诊断只使用同次切换的时间戳，旧记录显示实际可测区间", () => {
+  const f = fastSend()
+  f.row("switch-click", "webview", { operationId: "切换一" })
+  f.row("switch-input-queue", "webview", { operationId: "切换一", elapsed: 5303, result: "键盘切换" })
+  f.row("input-ready", "webview", { operationId: "切换一", elapsed: 5319 })
+  f.row("switch-click", "webview", { operationId: "切换二" })
+  f.row("input-ready", "webview", { operationId: "切换二", elapsed: 22 })
+  const reports = conversationReports(f.rows)
+  expect(reports.find((report) => report.text.includes("## 切换会话 切换一"))?.text).toContain("从按键到可输入 5319 ms")
+  const latest = reports.find((report) => report.text.includes("## 切换会话 切换二"))?.text
+  expect(latest).toContain("开始处理到可输入 22 ms，点击前等待未知")
+  expect(latest).not.toContain("5303")
 })

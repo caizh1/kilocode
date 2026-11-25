@@ -131,6 +131,7 @@ export interface Interface {
     data: Data<D>,
     options?: PublishOptions,
   ) => Effect.Effect<Payload<D>>
+  readonly publishAtomically: <A, R>(work: Effect.Effect<A, never, R>) => Effect.Effect<A, never, R> // chipmate_change
   readonly subscribe: <D extends Definition>(definition: D) => Stream.Stream<Payload<D>>
   readonly all: () => Stream.Stream<Payload>
   readonly durable: (input: { readonly aggregateID: string; readonly after?: number }) => Stream.Stream<Payload>
@@ -150,6 +151,16 @@ export interface Interface {
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Event") {}
+
+// chipmate_change start - defer existing event notifications until a multi-event write commits
+class CommittedEvents extends Context.Service<CommittedEvents, Effect.Effect<void>[]>()("@chipmate/CommittedEvents") {}
+
+const afterCommit = (notify: Effect.Effect<void>) =>
+  Effect.flatMap(Effect.serviceOption(CommittedEvents), Option.match({
+    onNone: () => notify,
+    onSome: (pending) => Effect.sync(() => { pending.push(notify) }),
+  }))
+// chipmate_change end
 
 export const allBounded = (events: Interface, capacity: number) =>
   Effect.gen(function* () {
@@ -355,11 +366,11 @@ export const layerWith = (options?: LayerOptions) =>
                     )
                     .pipe(Effect.orDie)
                   if (committed) {
-                    yield* Effect.forEach(
+                    yield* afterCommit(Effect.forEach( // chipmate_change
                       pubsub.durable.get(committed.aggregateID) ?? [],
                       (wake) => PubSub.publish(wake, undefined),
                       { discard: true },
-                    )
+                    )) // chipmate_change
                   }
                   return committed
                 }),
@@ -389,11 +400,11 @@ export const layerWith = (options?: LayerOptions) =>
                   version: definition.durable.version,
                 },
               }
-              yield* notify(event as Payload, true)
+              yield* afterCommit(notify(event as Payload, true)) // chipmate_change
               return event
             }
           }
-          yield* notify(event as Payload, false)
+          yield* afterCommit(notify(event as Payload, false)) // chipmate_change
           return event
         })
       }
@@ -622,8 +633,23 @@ export const layerWith = (options?: LayerOptions) =>
           projectors.set(definition.type, list)
         })
 
+      // chipmate_change start
+      const publishAtomically: Interface["publishAtomically"] = (work) =>
+        Effect.uninterruptible(Effect.gen(function* () {
+          if (Option.isSome(yield* Effect.serviceOption(CommittedEvents))) return yield* work
+          const pending: Effect.Effect<void>[] = []
+          const result = yield* db.transaction(
+            () => work.pipe(Effect.provideService(CommittedEvents, pending)),
+            { behavior: "immediate" },
+          ).pipe(Effect.orDie)
+          yield* Effect.forEach(pending, (notify) => notify, { discard: true })
+          return result
+        }))
+      // chipmate_change end
+
       return Service.of({
         publish,
+        publishAtomically, // chipmate_change
         subscribe,
         all: streamAll,
         durable,

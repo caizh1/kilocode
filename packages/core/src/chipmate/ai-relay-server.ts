@@ -162,7 +162,7 @@ export class AiRelay {
       }
     }
     await Promise.race([
-      save(record),
+      save({ ...record, qaKind: undefined }),
       new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, 100)
         timer.unref()
@@ -171,6 +171,7 @@ export class AiRelay {
     if (signal.aborted || epoch !== this.epoch) {
       void save({
         ...record,
+        qaKind: undefined,
         outcome: "cancelled",
         finishedAt: Date.now(),
         durationMs: Math.round(performance.now() - started),
@@ -183,6 +184,12 @@ export class AiRelay {
     let usage: AiUsage | undefined
     let status: number | undefined
     let upstream: string | undefined
+    const markLimit = (kind: NonNullable<AiRecord["limitKind"]>) => {
+      if (!record.qaKind || record.limitKind) return
+      record.limitKind = kind
+      record.limitedAt = Math.max(Date.now(), record.startedAt)
+      void save({ ...record, status })
+    }
     try {
       const response = await this.fetcher(original, {
         method: req.method ?? "GET",
@@ -192,7 +199,10 @@ export class AiRelay {
         ...(req.method !== "GET" ? { body: new Uint8Array(body) } : {}),
       })
       status = response.status
-      usage = new AiUsage(response.headers.get("content-type")?.includes("text/event-stream") ?? false)
+      if (status === 429) markLimit("http")
+      usage = new AiUsage(response.headers.get("content-type")?.includes("text/event-stream") ?? false, () => {
+        if (status !== undefined && status >= 200 && status < 300) markLimit("stream")
+      })
       upstream = safeValue(response.headers.get("x-request-id") ?? response.headers.get("x-new-api-request-id"), key)
       res.writeHead(
         response.status,
@@ -243,6 +253,7 @@ function metadataHeaders(req: IncomingMessage) {
     "x-chipmate-operation",
     "x-chipmate-attempt",
     "x-chipmate-feature",
+    "x-chipmate-qa",
     "x-chipmate-provider",
   ]) {
     const value = req.headers[name]
@@ -314,7 +325,9 @@ function requestRecord(metadata: Headers, body: Buffer, req: IncomingMessage, or
   } catch {
     model = safe(multipartModel(body, req.headers["content-type"]))
   }
+  const qa = metadata.get("x-chipmate-qa")
   const record: AiRecord = {
+    ...(req.method === "POST" && (qa === "session" || qa === "compaction") ? { qaKind: qa } : {}),
     id: randomUUID(),
     startedAt: Date.now(),
     outcome: "pending",
@@ -370,7 +383,7 @@ function finishRecord(
   return {
     ...record,
     outcome,
-    finishedAt: Math.max(Date.now(), record.startedAt),
+    finishedAt: Math.max(Date.now(), record.limitedAt ?? record.startedAt),
     durationMs: Math.max(0, Math.round(performance.now() - started)),
     status,
     inputTokens: usage?.inputTokens,

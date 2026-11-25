@@ -16,6 +16,8 @@ export function predictionDispatch(
   const host = {
     opts: {},
     client,
+    connectionService: {},
+    terminalCaptures: new Map(),
     promptPredictions: service,
     postMessage: post,
     getWorkspaceDirectory: () => directory,

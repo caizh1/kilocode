@@ -141,6 +141,26 @@ describe("chipmate tool registry indexing", () => {
     ),
   )
 
+  it.live("在同一会话的索引首次就绪后向下一次模型调用提供语义检索", () =>
+    provideTmpdirInstance(
+      () =>
+        Effect.gen(function* () {
+          const ready = spyOn(ChipMateIndexing, "ready").mockReturnValue(false)
+          try {
+            const registry = yield* ToolRegistry.Service
+            expect(yield* registry.ids()).not.toContain("semantic_search")
+            ready.mockReturnValue(true)
+            expect(yield* registry.ids()).toContain("semantic_search")
+            ready.mockReturnValue(false)
+            expect(yield* registry.ids()).not.toContain("semantic_search")
+          } finally {
+            ready.mockRestore()
+          }
+        }),
+      { git: true, config: { indexing: { enabled: true } } },
+    ),
+  )
+
   it.live("registers indexing tools when indexing is ready", () =>
     provideTmpdirInstance(
       () =>

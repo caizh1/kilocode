@@ -1,3 +1,4 @@
+import type { ColleagueResponse } from "../../../../src/shared/colleague-messaging"
 import type { IndexStorageResponse } from "../../../../src/shared/index-storage"
 import type { SessionSearchItem, SessionSearchResultMessage } from "../../../../src/shared/session-mention"
 export type { SessionSearchItem, SessionSearchResultMessage } from "../../../../src/shared/session-mention"
@@ -285,6 +286,7 @@ export interface MessagesLoadedMessage {
   cursor?: string
   hasMore?: boolean
   since?: number
+  requestId?: string
 }
 
 export interface SessionModelUsageLoadedMessage {
@@ -308,6 +310,9 @@ export interface SessionsLoadedMessage {
   type: "sessionsLoaded"
   sessions: SessionInfo[]
   preserveSessionIds?: string[]
+  requestId?: string
+  revision?: number
+  partial?: boolean
 }
 
 export interface CloudSessionsLoadedMessage {
@@ -375,6 +380,7 @@ export interface SetChatBoxMessage {
 export interface AppendChatBoxMessage {
   type: "appendChatBoxMessage"
   text: string
+  workspaceFolder?: string
 }
 
 export interface AppendReviewCommentsMessage {
@@ -502,6 +508,7 @@ export interface SkillRemoveResultMessage {
 
 export interface AgentRequirementsLoadedMessage {
   type: "agentRequirementsLoaded"
+  sessionID?: string
   result: AgentRequirementResult
 }
 
@@ -1175,6 +1182,10 @@ export interface DiffViewerBranchesLoadedMessage {
   currentBranch: string | undefined
 }
 
+export type PendingPromptsReconcileMessage =
+  | { type: "pendingPromptsReconcileStart"; requestId: string; sessionIDs: string[] }
+  | { type: "pendingPromptsReconciled"; requestId: string; permissionIDs?: string[]; questionIDs?: string[] }
+
 export interface ClearPendingPromptsMessage {
   type: "clearPendingPrompts"
 }
@@ -1369,7 +1380,11 @@ export interface PlantUmlRenderedMessage {
 }
 
 export type ExtensionMessage =
+  | ColleagueResponse
+  | { type: "colleagueOpen" }
   | IndexStorageResponse
+  | { type: "sendMessagePending"; sessionID?: string; messageID: string }
+  | { type: "sessionReadFailed"; requestId: string; sessionID?: string }
   | { type: "historyBudget"; bytes: number; visible: boolean }
   | PredictionResult
   | { type: "enterpriseAccountOpen" | "enterpriseAccountRequest" }
@@ -1382,6 +1397,10 @@ export type ExtensionMessage =
         name?: string
         error?: string
         expired?: boolean
+        phase?: import("../../../../src/shared/enterprise-auth").EnterpriseLoginPhase
+        accountScope?: string
+        requestId?: string
+        reauthenticate?: boolean
         device?: import("../../../../src/shared/enterprise-auth").EnterpriseDeviceAuthorization
         statistics?: { pending: number; lost: number; lastSuccess?: number; error?: string }
       }
@@ -1584,6 +1603,7 @@ export type ExtensionMessage =
   | WorktreeStatsLoadedMessage
   | McpStatusLoadedMessage
   | ClearPendingPromptsMessage
+  | PendingPromptsReconcileMessage
   | ExtensionDataReadyMessage
   | TelemetryStateMessage
   | RemoteStatusMessage

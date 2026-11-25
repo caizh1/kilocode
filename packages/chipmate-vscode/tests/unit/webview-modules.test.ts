@@ -16,3 +16,16 @@ test("离线聊天模块审计覆盖动态导入、循环与缺失文件", async
   files.set("extension/dist/webview.js", 'import("../../secret.js")')
   await expect(verifyWebviewModules(read)).rejects.toThrow("越界")
 })
+
+test("打包时也校验设置面板独有的依赖", async () => {
+  const files = new Map([
+    ["extension/dist/webview.js", ""],
+    ["extension/dist/settings.js", 'import "./chunks/settings-page.js"'],
+  ])
+  const read = async (path: string) => {
+    const code = files.get(path)
+    if (code === undefined) throw new Error("缺失 " + path)
+    return code
+  }
+  await expect(verifyWebviewModules(read, [...files.keys()])).rejects.toThrow("settings-page.js")
+})

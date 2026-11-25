@@ -1027,21 +1027,22 @@ export namespace ChipMateIndexing {
     return rag(entry.current())
   }
 
-  export async function search(query: string, directoryPrefix?: string, signal?: AbortSignal): Promise<VectorStoreSearchResult[]> {
+  export async function search(query: string, directoryPrefix?: string, signal?: AbortSignal, qaSession?: string): Promise<VectorStoreSearchResult[]> {
     const entry = await hit().ready
     entry.scope(WorkspaceContext.workspaceID)
     if (!entry.initialized || !rag(entry.current()) || !entry.engine) return []
-    return entry.engine.search(query, directoryPrefix, signal)
+    return entry.engine.search(query, directoryPrefix, signal, qaSession)
   }
 
   export async function searchDocuments(
     query: string,
     options: DocumentSearchOptions = {},
     signal?: AbortSignal,
+    qaSession?: string,
   ): Promise<DocumentSearchResult[]> {
     const entry = await hit().ready
     if (!entry.initialized || !documents(entry.current()) || !entry.engine) return []
-    return entry.engine.documentSearch(query, options, signal)
+    return entry.engine.documentSearch(query, options, signal, qaSession)
   }
 
   export async function rebuildDocuments(): Promise<Status> {
@@ -1062,12 +1063,13 @@ export namespace ChipMateIndexing {
     query: string,
     options: CodeGraphEvidenceQueryOptions = {},
     signal?: AbortSignal,
+    qaSession?: string,
   ): Promise<QueryEvidenceResult> {
     const entry = await hit().ready
     if (!entry.initialized || !graph(entry.current()) || !entry.engine) {
       return CodeIndexAnalysisService.createStub(query, options, "indexing-not-ready")
     }
-    return entry.engine.queryEvidence(query, options, signal)
+    return entry.engine.queryEvidence(query, options, signal, qaSession)
   }
 
   export async function codeGraphStatus(): Promise<CodeGraphSidecarStatus> {

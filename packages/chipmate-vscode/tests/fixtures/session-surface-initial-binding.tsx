@@ -28,6 +28,117 @@ const { SessionContext } = await import("../../webview-ui/src/context/session")
 const { SessionSurfaceProvider, useSessionSurface } = await import("../../webview-ui/src/context/session-surface")
 const { VSCodeProvider, useVSCode } = await import("../../webview-ui/src/context/vscode")
 
+if (scenario === "stable-login-snapshot") {
+  const { EnterpriseContext } = await import("../../webview-ui/src/context/enterprise")
+  const { createSessionReads } = await import("../../webview-ui/src/context/session-reads")
+  const [state, setState] = createSignal({ authenticated: true, name: "甲" })
+  const requests: string[] = []
+  function Probe() {
+    createSessionReads({
+      connected: () => true, focused: () => "session-a", cached: () => true,
+      loading() {}, failed() {}, post: message => requests.push(message.type), limit: 50,
+    })
+    return null
+  }
+  const dispose = render(() => <EnterpriseContext.Provider value={state}><Probe /></EnterpriseContext.Provider>, document.body)
+  setState({ authenticated: true, name: "甲" })
+  assert.deepEqual(requests, [], "同一身份的状态通知不应重新读取会话")
+  setState({ authenticated: false, name: "甲" })
+  setState({ authenticated: true, name: "甲" })
+  assert.deepEqual(requests, ["loadSessions", "loadMessages"], "实际恢复后读取原会话一次")
+  dispose()
+  process.exit(0)
+}
+
+if (scenario === "offline-selected-session") {
+  const { createSessionReads } = await import("../../webview-ui/src/context/session-reads")
+  for (const cached of [false, true]) {
+    const [connected, setConnected] = createSignal(false)
+    const [focused, setFocused] = createSignal("甲")
+    const requests: Array<{ sessionID: string; mode?: string }> = []
+    function Probe() {
+      const reads = createSessionReads({
+        connected, focused, cached: () => cached, loading() {}, failed() {}, limit: 50,
+        post: msg => { if (msg.type === "loadMessages") requests.push(msg) },
+      })
+      reads.focus("甲", cached)
+      setFocused("乙")
+      reads.focus("乙", cached)
+      return null
+    }
+    const dispose = render(() => <Probe />, document.body)
+    assert.equal(requests.length, 0)
+    setConnected(true)
+    assert.deepEqual(requests.map(({sessionID, mode}) => [sessionID, mode]), [["乙", cached ? "focus" : "replace"]])
+    dispose()
+  }
+  process.exit(0)
+}
+
+if (scenario === "slow-session-reads") {
+  const { createRoot } = await import("solid-js")
+  const { createSessionReads } = await import("../../webview-ui/src/context/session-reads")
+  const timeouts = new Map<number, () => void>()
+  let next = 0
+  const original = globalThis.setTimeout
+  const clear = globalThis.clearTimeout
+  globalThis.setTimeout = ((run: () => void, delay: number) => {
+    assert.equal(delay, 15_000)
+    timeouts.set(++next, run)
+    return next
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((id: number) => { timeouts.delete(id) }) as typeof clearTimeout
+  const expire = () => {
+    for (const [id, run] of timeouts) {
+      timeouts.delete(id)
+      run()
+    }
+  }
+  try {
+    createRoot((dispose) => {
+      const sent: Array<{ type: string; requestId?: string }> = []
+      const [focused, setFocused] = createSignal("session-a")
+      const reads = createSessionReads({
+        connected: () => true, focused, cached: () => false, loading() {}, failed() {},
+        post: (message) => sent.push(message), limit: 50,
+      })
+      reads.loadSessions()
+      reads.focus("session-a", false)
+      const list = sent.find((event) => event.type === "loadSessions")!.requestId
+      const message = sent.find((event) => event.type === "loadMessages")!.requestId
+      expire()
+      assert(reads.ui.sessionListFailed?.())
+      assert(reads.ui.messageLoadFailed?.())
+      assert(reads.accepts({ type: "sessionsLoaded", requestId: list, revision: 1, sessions: [] }))
+      assert(reads.accepts({ type: "messagesLoaded", requestId: message, mode: "replace", sessionID: "session-a", messages: [] }))
+      assert(!reads.ui.sessionListFailed?.())
+      assert(!reads.ui.messageLoadFailed?.())
+
+      reads.loadSessions()
+      const old = sent.at(-1)?.requestId
+      expire()
+      reads.loadSessions()
+      const retry = sent.at(-1)?.requestId
+      assert.notEqual(retry, old)
+      assert(reads.accepts({ type: "sessionsLoaded", requestId: retry, revision: 3, sessions: [] }))
+      assert(!reads.accepts({ type: "sessionsLoaded", requestId: old, revision: 2, sessions: [] }))
+      assert(!reads.accepts({ type: "sessionsLoaded", revision: 2, sessions: [] }))
+
+      reads.focus("session-a", false)
+      const previous = sent.at(-1)?.requestId
+      setFocused("session-b")
+      reads.focus("session-b", false)
+      assert(!reads.accepts({ type: "messagesLoaded", requestId: previous, mode: "replace", sessionID: "session-a", messages: [] }))
+      assert(reads.accepts({ type: "messagesLoaded", requestId: sent.at(-1)?.requestId, mode: "replace", sessionID: "session-b", messages: [] }))
+      dispose()
+    })
+  } finally {
+    globalThis.setTimeout = original
+    globalThis.clearTimeout = clear
+  }
+  process.exit(0)
+}
+
 type Key = { kind: "session" | "draft"; id: string }
 type Token = { generation: string; surfaceId: string; epoch: number }
 type DraftContent = {
@@ -76,6 +187,7 @@ const api = {
     if (message.type === "sessionSurface.active" && message.key) {
       const key = message.key
       const epoch = ++binding
+      const mirror = scenario === "draft-switch-clean-mirror" && key.id === "session-a"
       queueMicrotask(() => {
         window.dispatchEvent(
           new window.MessageEvent("message", {
@@ -83,9 +195,9 @@ const api = {
               type: "sessionSurface.state",
               state: {
                 key,
-                phase: "sidebar",
-                ownerSurfaceId: "sidebar-1",
-                token: { generation: "test", surfaceId: "sidebar-1", epoch },
+                phase: mirror ? "main" : "sidebar",
+                ownerSurfaceId: mirror ? "main-1" : "sidebar-1",
+                token: mirror ? undefined : { generation: "test", surfaceId: "sidebar-1", epoch },
                 draftRevision: 0,
               },
             },
@@ -130,6 +242,12 @@ const api = {
     )
       return
     if (scenario === "draft-switch-timeout") return
+    if (scenario === "commit-queued" || scenario === "commit-unconfirmed") {
+      const reply = { key: message.key, clientSeq: message.clientSeq, operationId: "提交操作", draftKind: "write" }
+      queueMicrotask(() => window.dispatchEvent(new window.MessageEvent("message", { data: { ...reply, operationId: scenario === "commit-queued" ? "提交操作" : "其他操作", type: "sessionSurface.draft.saving" } })))
+      setTimeout(() => window.dispatchEvent(new window.MessageEvent("message", { data: { ...reply, type: "sessionSurface.draft.ack", revision: 1 } })), 150)
+      return
+    }
     const key = message.key
     const clientSeq = message.clientSeq
     queueMicrotask(() => {
@@ -212,6 +330,8 @@ const server = {
 }
 
 const session = {
+  sessions: () => [],
+  sessionInventory: () => undefined,
   isSubmitting: () => false,
   clearCurrentSession: () => cleared++,
   loadSessions: () => loaded++,
@@ -249,12 +369,13 @@ const Probe = () => {
               images: [],
               references: [],
               inputScrollTop: 0,
-            })
+            }, "提交操作", undefined, "原消息")
             .then((result) => root.setAttribute("data-commit", `ok:${result.revision}`))
             .catch((error: Error) => root.setAttribute("data-commit", `failed:${error.message}`))
         }}
       />
       <button id="switch" onClick={() => surface.setActive({ kind: "session", id: "session-b" })} />
+      <button id="switch-clean" onClick={() => { void tabs?.open("session-b") }} />
       <button
         id="switch-with-draft"
         onClick={() => {
@@ -346,7 +467,7 @@ const dispose = render(
     <VSCodeProvider>
       <ServerContext.Provider value={server as never}>
         <SessionContext.Provider value={session as never}>
-          <SessionSurfaceProvider ackTimeoutMs={scenario === "draft-switch-timeout" ? 5 : undefined}>
+          <SessionSurfaceProvider ackTimeoutMs={scenario === "commit-queued" || scenario === "commit-unconfirmed" ? 100 : scenario === "draft-switch-timeout" ? 5 : undefined}>
             <LocalTabsProvider>
               <Probe />
             </LocalTabsProvider>
@@ -467,12 +588,18 @@ if (scenario === "sidebar-explicit-draft") {
   )
 }
 
-if (scenario === "commit-ack" || scenario === "commit-rejected") {
+if (scenario === "commit-ack" || scenario === "commit-rejected" || scenario === "commit-queued" || scenario === "commit-unconfirmed") {
   bootstrap("sidebar")
   await settle()
   root.querySelector<HTMLButtonElement>("#commit")?.click()
   await settle()
-  if (scenario === "commit-ack") assert.equal(root.dataset.commit, "ok:1", "草稿 ack 未完成提交")
+  if (scenario === "commit-queued") {
+    await new Promise(resolve => setTimeout(resolve, 115))
+    assert.equal(root.dataset.commit, undefined, "排队回执只能继续等待真实落盘")
+    await new Promise(resolve => setTimeout(resolve, 90))
+  }
+  if (scenario === "commit-unconfirmed") await new Promise(resolve => setTimeout(resolve, 205))
+  if (scenario !== "commit-rejected" && scenario !== "commit-unconfirmed") assert.equal(root.dataset.commit, "ok:1", "草稿 ack 未完成提交")
   else assert.match(root.dataset.commit ?? "", /^failed:/, "草稿拒绝后提交 Promise 未失败")
 }
 
@@ -508,7 +635,17 @@ if (scenario === "old-key-rejection") {
   assert.equal(sent?.sessionSurfaceToken?.epoch, 2, "发送未使用当前 key 的 token")
 }
 
-if (draftSwitch) {
+if (scenario === "draft-switch-clean-mirror") {
+  bootstrap("sidebar")
+  await settle()
+  assert.equal(probe().dataset.active, "session:session-a")
+  assert.equal(probe().dataset.canMutate, "false")
+  root.querySelector<HTMLButtonElement>("#switch-clean")?.click()
+  await settle()
+  assert.equal(probe().dataset.active, "session:session-b")
+  assert.equal(probe().dataset.canMutate, "true")
+  assert(!posted.some((message) => message.type === "sessionSurface.draft.flush" && message.key?.id === "session-a"))
+} else if (draftSwitch) {
   bootstrap("sidebar")
   await settle()
   assert.equal(probe().dataset.active, "session:session-a", "草稿切换场景未恢复 A 会话")

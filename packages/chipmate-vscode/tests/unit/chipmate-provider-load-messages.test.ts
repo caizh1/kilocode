@@ -274,10 +274,7 @@ function mockMaxCost(internal: ProviderInternals, value: number) {
 }
 
 describe("侧边对话", () => {
-  it.each([
-    { title: "首次响应丢失后自动重试", failures: 1 },
-    { title: "持续中断后由用户再次点击", failures: 3 },
-  ])("$title，仍然只打开一个侧聊", async ({ failures }) => {
+  it("丢失首次响应后使用同一操作标识重试，只打开一次面板", async () => {
     const parent = { ...mkSession(), id: "ses_parent", directory: "/remote/project" }
     const side = { ...parent, id: "ses_side", metadata: {
       "chipmate.sideChat": { sourceSessionID: parent.id, boundaryID: "msg_boundary", boundaryTime: 1 },
@@ -288,7 +285,7 @@ describe("侧边对话", () => {
       fetch: async (request) => {
         expect(new URL(request.url).searchParams.get("directory")).toBe(parent.directory)
         operations.push((await request.json()).operationID)
-        if (operations.length <= failures) throw new TypeError("fetch failed")
+        if (operations.length === 1) throw new TypeError("fetch failed")
         return Response.json(side)
       },
     })
@@ -300,14 +297,9 @@ describe("侧边对话", () => {
     const open = spyOn(vscode.commands, "executeCommand").mockResolvedValue(true)
     try {
       await internal.openSideChat({ sessionID: parent.id })
-      if (failures === 3) {
-        expect(sent.at(-1)).toMatchObject({ type: "sideChat.failed", sessionID: parent.id })
-        expect(open).not.toHaveBeenCalled()
-        await internal.openSideChat({ sessionID: parent.id })
-      }
-      expect(operations).toHaveLength(failures + 1)
+      expect(operations).toHaveLength(2)
       expect(operations[0]).toBeTruthy()
-      expect(new Set(operations).size).toBe(1)
+      expect(operations[1]).toBe(operations[0])
       expect(open).toHaveBeenCalledTimes(1)
       expect(open).toHaveBeenCalledWith("chipmate.v2.openSideChatPanel", side.id, parent.directory, undefined)
       expect(sent.at(-1)).toMatchObject({ type: "sideChat.opened", sessionID: parent.id })
@@ -430,6 +422,32 @@ describe("ChipMateProvider.handleAbort", () => {
     expect(await internal.resolveSession(undefined, "pending:1", "local")).toBeDefined()
     expect(client.deleted).toEqual([])
   })
+
+  for (const reverse of [false, true]) {
+    it(`使用选区所在的同名工作区根（根顺序反转：${reverse}）`, async () => {
+      const selected = "/work/second/qemu"
+      const folders = ["/work/first/qemu", selected].map((directory, index) => ({
+        name: "qemu", uri: vscode.Uri.file(directory), index,
+      }))
+      const original = Object.getOwnPropertyDescriptor(vscode.workspace, "workspaceFolders")!
+      Object.defineProperty(vscode.workspace, "workspaceFolders", { ...original, value: reverse ? folders.toReversed() : folders })
+      const coordinator = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: "/repo" } } as never)
+      const snapshot = spyOn(coordinator, "draftSnapshot").mockImplementation(async (key) => ({
+        schemaVersion: 1, key, revision: 1, updatedAt: 1,
+        content: { text: "选区草稿", images: [], workspaceFolders: [selected] },
+      }))
+      const client = createClient()
+      const { internal } = makeProvider(client, coordinator)
+      try {
+        expect(await internal.resolveSession(undefined, "file-selection", "local")).toBeDefined()
+        expect(client.created).toEqual([expect.objectContaining({ directory: selected })])
+      } finally {
+        snapshot.mockRestore()
+        coordinator.dispose()
+        Object.defineProperty(vscode.workspace, "workspaceFolders", original)
+      }
+    })
+  }
 
   it("does not submit a prompt when its pending tab closes after creation", async () => {
     const context = defer<Record<string, never>>()

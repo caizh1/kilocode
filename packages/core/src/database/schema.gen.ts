@@ -6,6 +6,53 @@ export default {
     return Effect.gen(function* () {
       // chipmate_change start
       yield* tx.run(`
+        CREATE TABLE \`chipmate_colleague_diff_batch\` (
+          \`id\` text PRIMARY KEY,
+          \`expires\` integer NOT NULL
+        );
+      `)
+      // chipmate_change end
+      // chipmate_change start
+      yield* tx.run(`
+        CREATE TABLE \`chipmate_colleague_diff_chunk\` (
+          \`batch\` text NOT NULL,
+          \`source\` text NOT NULL,
+          \`position\` integer NOT NULL,
+          \`number\` integer NOT NULL,
+          \`data\` blob NOT NULL,
+          CONSTRAINT \`chipmate_colleague_diff_chunk_pk\` PRIMARY KEY(\`batch\`, \`source\`, \`position\`, \`number\`),
+          CONSTRAINT \`fk_chipmate_colleague_diff_chunk_batch_chipmate_colleague_diff_batch_id_fk\` FOREIGN KEY (\`batch\`) REFERENCES \`chipmate_colleague_diff_batch\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      // chipmate_change end
+      // chipmate_change start
+      yield* tx.run(`
+        CREATE TABLE \`chipmate_colleague_diff_file\` (
+          \`batch\` text NOT NULL,
+          \`source\` text NOT NULL,
+          \`position\` integer NOT NULL,
+          \`name\` text,
+          \`info\` text NOT NULL,
+          \`bytes\` integer NOT NULL,
+          \`digest\` text NOT NULL,
+          CONSTRAINT \`chipmate_colleague_diff_file_pk\` PRIMARY KEY(\`batch\`, \`source\`, \`position\`),
+          CONSTRAINT \`fk_chipmate_colleague_diff_file_batch_chipmate_colleague_diff_batch_id_fk\` FOREIGN KEY (\`batch\`) REFERENCES \`chipmate_colleague_diff_batch\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      // chipmate_change end
+      // chipmate_change start
+      yield* tx.run(`
+        CREATE TABLE \`chipmate_colleague_diff_ref\` (
+          \`session\` text PRIMARY KEY,
+          \`batch\` text NOT NULL,
+          \`source\` text NOT NULL,
+          CONSTRAINT \`fk_chipmate_colleague_diff_ref_session_session_id_fk\` FOREIGN KEY (\`session\`) REFERENCES \`session\`(\`id\`) ON DELETE CASCADE,
+          CONSTRAINT \`fk_chipmate_colleague_diff_ref_batch_chipmate_colleague_diff_batch_id_fk\` FOREIGN KEY (\`batch\`) REFERENCES \`chipmate_colleague_diff_batch\`(\`id\`)
+        );
+      `)
+      // chipmate_change end
+      // chipmate_change start
+      yield* tx.run(`
         CREATE TABLE \`chipmate_command_receipt\` (
           \`session_id\` text NOT NULL,
           \`message_id\` text NOT NULL,
@@ -17,6 +64,22 @@ export default {
           \`result_fingerprint\` text,
           CONSTRAINT \`chipmate_command_receipt_pk\` PRIMARY KEY(\`session_id\`, \`message_id\`),
           CONSTRAINT \`fk_chipmate_command_receipt_session_id_session_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session\`(\`id\`) ON DELETE CASCADE
+        );
+      `)
+      // chipmate_change end
+      // chipmate_change start
+      yield* tx.run(`
+        CREATE TABLE \`chipmate_prompt_receipt\` (
+          \`message_id\` text PRIMARY KEY,
+          \`session_id\` text NOT NULL,
+          \`fingerprint\` text,
+          \`owner\` text,
+          \`owner_pid\` integer,
+          \`saved\` integer DEFAULT false NOT NULL,
+          \`dispatched\` integer,
+          \`stop_requested\` integer DEFAULT false NOT NULL,
+          \`outcome\` text DEFAULT 'running' NOT NULL,
+          CONSTRAINT \`fk_chipmate_prompt_receipt_session_id_session_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session\`(\`id\`) ON DELETE CASCADE
         );
       `)
       // chipmate_change end
@@ -307,6 +370,16 @@ export default {
           CONSTRAINT \`fk_session_share_session_id_session_id_fk\` FOREIGN KEY (\`session_id\`) REFERENCES \`session\`(\`id\`) ON DELETE CASCADE
         );
       `)
+      // chipmate_change start
+      yield* tx.run(
+        `CREATE INDEX \`chipmate_colleague_diff_expiry\` ON \`chipmate_colleague_diff_batch\` (\`expires\`);`,
+      )
+      // chipmate_change end
+      // chipmate_change start
+      yield* tx.run(
+        `CREATE INDEX \`chipmate_colleague_diff_ref_batch\` ON \`chipmate_colleague_diff_ref\` (\`batch\`,\`source\`);`,
+      )
+      // chipmate_change end
       // chipmate_change start
       yield* tx.run(`CREATE INDEX \`chipmate_pr_scope\` ON \`chipmate_pr_binding\` (\`scope\`,\`directory\`);`)
       // chipmate_change end

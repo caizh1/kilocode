@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { timingSafeEqual, createHash } from "node:crypto"
 import { AiRelay } from "./ai-relay-server"
 import { AiStatistics } from "./ai-statistics"
+import { isLoggedOut } from "./ldap-logout"
 
 export type EditorCredentials = {
   token: string
@@ -11,8 +12,10 @@ export type EditorCredentials = {
   name?: string
   generation: number
   expiresAt: number
+  renewalId?: string
 }
 type Client = { id: string; pid: number; updated: number; credentials: EditorCredentials }
+export type EditorClientDeparture = "host-exited" | "logged-out" | "heartbeat-expired" | "detached" | "service-stopped"
 
 export function editorAccount(server: string, userId: string) {
   return createHash("sha256").update(JSON.stringify([server.replace(/\/$/u, ""), userId])).digest("hex")
@@ -21,23 +24,34 @@ export function editorAccount(server: string, userId: string) {
 /** 后端持有转发与统计；窗口只登记内存凭据和连接身份，不持有共享进程的生命线。 */
 export class EditorService {
   private readonly clients = new Map<string, Client>()
-  private readonly departed = new Set<(client: string) => void>()
-  onClientLeft(listener: (client: string) => void) { this.departed.add(listener) }
-  private removeClient(id: string) {
+  private readonly departed = new Set<(client: string, reason: EditorClientDeparture) => void>()
+  onClientLeft(listener: (client: string, reason: EditorClientDeparture) => void) { this.departed.add(listener) }
+  private removeClient(id: string, reason: EditorClientDeparture) {
     if (!this.clients.delete(id)) return
-    for (const listener of this.departed) listener(id)
+    for (const listener of this.departed) listener(id, reason)
     this.notify()
   }
   private readonly statistics: AiStatistics
   private readonly relay: AiRelay
   private timer?: ReturnType<typeof setInterval>
-  private emptySince = Date.now()
+  private startupDeadline = 0
+  private emptySince?: number
   private closing = false
   private readonly updates = new Set<() => void>()
-  connected(id: string | undefined) { return Boolean(id && !this.closing && this.clients.has(id)) }
+  connected(id: string | undefined) {
+    const client = id ? this.clients.get(id) : undefined
+    return Boolean(client && !this.closing && !this.loggedOut(client.credentials))
+  }
+  private loggedOut(credentials: EditorCredentials) {
+    return Boolean(this.options.loginStorage && credentials.renewalId &&
+      isLoggedOut(this.options.loginStorage, credentials.server, credentials.renewalId))
+  }
+  private valid(credentials: EditorCredentials) {
+    return credentials.expiresAt > Date.now() && !this.loggedOut(credentials)
+  }
   private notify() { for (const listener of this.updates) listener() }
   private async credentials(signal?: AbortSignal): Promise<EditorCredentials> {
-    const current = () => [...this.clients.values()].reverse().find((client) => client.credentials.expiresAt > Date.now())?.credentials
+    const current = () => [...this.clients.values()].reverse().find((client) => this.valid(client.credentials))?.credentials
     const ready = current()
     if (ready && !this.closing) return ready
     if (this.closing || !this.clients.size) throw new LoginRecoveryError("LDAP_REQUIRED", "请先登录 LDAP")
@@ -61,7 +75,7 @@ export class EditorService {
   }
   hasClient(id: string | undefined) {
     // 登记时已限定同一账号；共享凭据恢复后，不等待每个窗口重复登记才能继续执行。
-    return this.connected(id) && [...this.clients.values()].some((client) => client.credentials.expiresAt > Date.now())
+    return this.connected(id) && [...this.clients.values()].some((client) => this.valid(client.credentials))
   }
   private readonly server = createServer((request, response) => {
     void this.handle(request, response).catch(() => {
@@ -75,6 +89,7 @@ export class EditorService {
     account: string
     password: string
     statistics: string
+    loginStorage?: string
     stop(): void
   }) {
     const credentials = (signal?: AbortSignal) => this.credentials(signal)
@@ -92,10 +107,15 @@ export class EditorService {
     })
     const address = this.server.address()
     if (!address || typeof address === "string") throw new Error("共享连接监听失败")
-    this.emptySince = Date.now()
+    this.startupDeadline = Date.now() + 120_000
     this.timer = setInterval(() => this.sweep(), 1000)
     this.timer.unref()
     return { url: `http://127.0.0.1:${address.port}`, environment: this.relay.environment() }
+  }
+
+  markReady() {
+    // 控制端先启动以提供转发能力。业务端口就绪之前，窗口还无法完成登记。
+    this.emptySince ??= Date.now()
   }
 
   private sweep() {
@@ -106,11 +126,14 @@ export class EditorService {
       try { process.kill(client.pid, 0) } catch (error) {
         alive = (error as NodeJS.ErrnoException).code === "EPERM"
       }
-      if (!alive || Date.now() - client.updated > 60_000) this.removeClient(id)
+      if (!alive) this.removeClient(id, "host-exited")
+      else if (this.loggedOut(client.credentials)) this.removeClient(id, "logged-out")
+      else if (Date.now() - client.updated > 60_000) this.removeClient(id, "heartbeat-expired")
     }
-    if (occupied && !this.clients.size) this.emptySince = Date.now()
-    if (this.clients.size) { this.emptySince = Date.now(); return }
-    if (Date.now() - this.emptySince < 30_000) return
+    const now = Date.now()
+    if (this.emptySince !== undefined && (occupied || this.clients.size)) this.emptySince = now
+    const deadline = this.emptySince === undefined ? this.startupDeadline : this.emptySince + 30_000
+    if (now < deadline) return
     this.closing = true
     this.options.stop()
   }
@@ -143,7 +166,7 @@ export class EditorService {
     if (typeof body.id !== "string" || body.id.length > 128 || !body.id) { response.writeHead(400).end(); return }
     if (request.url === "/heartbeat") {
       const client = this.clients.get(body.id)
-      if (!client) { response.writeHead(404).end(); return }
+      if (!client || this.loggedOut(client.credentials)) { response.writeHead(404).end(); return }
       client.updated = Date.now()
       response.end("{}")
       return
@@ -155,7 +178,9 @@ export class EditorService {
         typeof credentials.token !== "string" || !credentials.token ||
         !Number.isSafeInteger(credentials.generation) || credentials.generation < 0 ||
         !Number.isFinite(credentials.expiresAt) || credentials.expiresAt <= Date.now() ||
-        editorAccount(credentials.server, credentials.userId) !== this.options.account) {
+        editorAccount(credentials.server, credentials.userId) !== this.options.account ||
+        (this.options.loginStorage && (!credentials.renewalId || !/^[a-f0-9]{64}$/.test(credentials.renewalId) ||
+          this.loggedOut(credentials)))) {
         response.writeHead(403).end()
         return
       }
@@ -167,7 +192,6 @@ export class EditorService {
         return
       }
       this.clients.set(body.id, { id: body.id, pid: Number(body.pid), credentials, updated: Date.now() })
-      this.emptySince = Date.now()
       this.notify()
       response.end("{}")
       return
@@ -178,7 +202,7 @@ export class EditorService {
       return
     }
     if (request.url === "/detach") {
-      this.removeClient(body.id)
+      this.removeClient(body.id, "detached")
       if (!this.clients.size) { this.closing = true; response.end("{}"); this.options.stop(); return }
       response.end("{}")
       return
@@ -188,7 +212,7 @@ export class EditorService {
         response.writeHead(409).end(JSON.stringify({ message: "其他窗口仍在使用共享服务，不能执行历史维护" }))
         return
       }
-      for (const id of this.clients.keys()) this.removeClient(id)
+      for (const id of this.clients.keys()) this.removeClient(id, request.url === "/revoke" ? "logged-out" : "service-stopped")
       this.closing = true
       this.relay.cancel()
       this.statistics.cancelUpload()
@@ -203,7 +227,7 @@ export class EditorService {
     this.closing = true
     this.notify()
     if (this.timer) clearInterval(this.timer)
-    for (const id of this.clients.keys()) this.removeClient(id)
+    for (const id of this.clients.keys()) this.removeClient(id, "service-stopped")
     this.departed.clear()
     this.server.closeAllConnections()
     this.server.close()

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import * as vscode from "vscode"
 import { ChipMateConnectionService } from "./connection-service"
+import { parseEditorProcessStat } from "./shared-editor"
 
 function state(value: boolean) {
   return {
@@ -322,4 +323,12 @@ describe("ChipMateConnectionService connect", () => {
 
     expect(calls.count).toBe(1)
   })
+})
+
+
+test("Linux 共享 CLI 判活区分僵尸并识别带右括号的进程名", () => {
+  const fields = Array.from({ length: 18 }, () => "0").join(" ")
+  expect(parseEditorProcessStat(`123 (chipmate worker )) Z ${fields} 56872 0 0`)).toEqual({ exited: true, ticks: "56872" })
+  expect(parseEditorProcessStat(`123 (chipmate worker) S ${fields} 70074 0 0`)).toEqual({ exited: false, ticks: "70074" })
+  expect(parseEditorProcessStat("123 (chipmate) S")).toBeUndefined()
 })

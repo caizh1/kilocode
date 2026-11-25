@@ -3,7 +3,6 @@ import { Card } from "@chipmate/chipmate-ui/card"
 import { TextField } from "@chipmate/chipmate-ui/text-field"
 import { Button } from "@chipmate/chipmate-ui/button"
 import { Switch } from "@chipmate/chipmate-ui/switch"
-import { Markdown } from "@chipmate/chipmate-ui/markdown"
 import { useConfig } from "../../context/config"
 import { useLanguage } from "../../context/language"
 import type { LanguageContextValue } from "../../context/language"
@@ -16,6 +15,7 @@ import {
   type ChipmateServerTestResult,
 } from "../../../../src/shared/chipmate-server"
 import { sanitize, type ChipmateUpdateResult } from "../../../../src/shared/update-check"
+import { DeferredMarkdown } from "../shared/DeferredMarkdown"
 
 const UPDATE_AUTO_DOWNLOAD_KEY = "updateCheck.autoDownload"
 
@@ -382,7 +382,7 @@ const UpdateCard: Component<{
                       when={item().releaseNotes}
                       fallback={<p>{language.t("settings.chipmateServer.update.notesEmpty")}</p>}
                     >
-                      {(notes) => <Markdown text={safeNotes(notes())} />}
+                      {(notes) => <DeferredMarkdown text={safeNotes(notes())} />}
                     </Show>
                     <p class="chipmate-update-notes-meta">
                       {publishedLabel(item().publishedAt, language.t)}

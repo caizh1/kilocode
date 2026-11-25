@@ -228,6 +228,7 @@ const IndexingTab: Component = () => {
   const dialog = useDialog()
   const { globalConfig, projectConfig, settings, updateGlobalConfig, updateProjectConfig, updateSetting } = useConfig()
   const indexing = useIndexing()
+  indexing.watchStatus()
   const embeds = useChipMateEmbeddingModels()
   const language = useLanguage()
   const provider = useProvider()
@@ -594,6 +595,7 @@ const IndexingTab: Component = () => {
           <div style={{ display: "flex", gap: "8px" }}>
             <Button
               variant={scope() === "global" ? "primary" : "secondary"}
+              aria-pressed={scope() === "global"}
               size="small"
               onClick={() => changeScope("global")}
             >
@@ -601,6 +603,7 @@ const IndexingTab: Component = () => {
             </Button>
             <Button
               variant={scope() === "project" ? "primary" : "secondary"}
+              aria-pressed={scope() === "project"}
               size="small"
               onClick={() => changeScope("project")}
             >

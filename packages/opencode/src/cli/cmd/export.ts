@@ -7,6 +7,7 @@ import { UI } from "../ui"
 import * as prompts from "@clack/prompts"
 import { EOL } from "os"
 import { Effect } from "effect"
+import { readColleagueDiffs } from "@/chipmate/session/colleague-diff-reader" // chipmate_change
 
 function redact(kind: string, id: string, value: string) {
   return value.trim() ? `[redacted:${kind}:${id}]` : value
@@ -289,7 +290,13 @@ const run = Effect.fn("Cli.export.body")(function* (args: { sessionID?: string; 
     const sessionInfo = yield* svc.get(sessionID!)
     const messages = yield* svc.messages({ sessionID: sessionInfo.id })
 
-    const exportData = { info: sessionInfo, messages }
+    // chipmate_change start - 显式导出时补齐分享差异，脱敏导出只读取摘要。
+    const diffs = yield* readColleagueDiffs(sessionInfo.id, { headers: args.sanitize })
+    const info = diffs.length && sessionInfo.summary ? {
+      ...sessionInfo, summary: { ...sessionInfo.summary, diffs },
+    } : sessionInfo
+    const exportData = { info, messages }
+    // chipmate_change end
 
     process.stdout.write(JSON.stringify(args.sanitize ? sanitize(exportData) : exportData, null, 2))
     process.stdout.write(EOL)

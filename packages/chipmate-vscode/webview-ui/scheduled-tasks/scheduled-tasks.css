@@ -1157,3 +1157,96 @@
 .schedule-session-settings {
   display: contents;
 }
+
+:where(:root:not([data-chipmate-skin="night-city"]))
+  body.vscode-dark:not(.vscode-high-contrast, .vscode-high-contrast-light):has([data-component="scheduled-tasks"]) {
+  [data-component="scheduled-tasks"] {
+    --schedule-border: var(--titanium-line);
+    --schedule-surface: var(--chipmate-indigo-card);
+    --schedule-control-fill: var(--titanium-inset);
+    --schedule-control-border: var(--titanium-line-strong);
+    --schedule-control-shadow: none;
+    --surface-base-hover: var(--chipmate-indigo-hover);
+    --titanium-accent-strong: var(--chipmate-indigo-accent);
+    background: var(--chipmate-indigo-canvas);
+
+    [data-component="button"][data-variant="primary"] {
+      font-weight: 600;
+    }
+
+    .schedule-heading > .codicon,
+    :is(.schedule-form-section, .schedule-preview, .schedule-detail-heading) h2 > .codicon {
+      color: var(--chipmate-indigo-accent);
+    }
+
+    .schedule-panel {
+      border: 0;
+      border-radius: 6px;
+      box-shadow: none;
+    }
+
+    .schedule-table-head {
+      background: transparent;
+    }
+
+    @media (min-width: 521px) {
+      .schedule-summary {
+        padding-inline-end: 12px;
+      }
+    }
+
+    .schedule-tabs {
+      gap: 6px;
+      padding-bottom: 8px;
+
+      [data-component="button"] {
+        border: 0;
+        border-radius: 6px;
+        color: var(--titanium-muted);
+
+        &:hover {
+          background: var(--chipmate-indigo-hover);
+          color: var(--titanium-text);
+        }
+
+        &[aria-selected="true"] {
+          background: var(--chipmate-indigo-selection);
+          color: var(--chipmate-indigo-accent);
+        }
+      }
+    }
+
+    :is(.schedule-row, .schedule-run-row)[data-selected="true"] {
+      background: var(--chipmate-indigo-selection);
+      box-shadow: inset 2px 0 var(--chipmate-indigo-accent);
+    }
+
+    :is(.schedule-title, .schedule-run-row, [data-slot="select-select-trigger"]):focus-visible {
+      outline: 2px solid var(--titanium-focus);
+      outline-offset: -2px;
+    }
+
+    [data-slot="select-select-trigger"] {
+      border-radius: 6px;
+    }
+
+    .schedule-editor-footer {
+      background: var(--chipmate-indigo-canvas);
+    }
+  }
+
+  [data-component="select-content"] {
+    border-color: var(--titanium-line-strong);
+    border-radius: 6px;
+    background-color: var(--chipmate-indigo-card);
+    color: var(--titanium-text);
+
+    [data-slot="select-select-item"][data-selected] {
+      color: var(--chipmate-indigo-accent);
+    }
+
+    [data-slot="select-select-item"][data-highlighted] {
+      background-color: var(--chipmate-indigo-selection);
+    }
+  }
+}

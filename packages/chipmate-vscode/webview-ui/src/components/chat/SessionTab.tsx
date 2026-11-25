@@ -17,7 +17,7 @@ export const SessionTab: Component<{
   tabIndex?: number
   closeTabIndex?: number
   keyShortcuts?: string
-  onSelect: () => void
+  onSelect: (event: MouseEvent) => void
   onMiddleClick?: (event: MouseEvent) => void
   onKeyDown?: JSX.EventHandlerUnion<HTMLDivElement, KeyboardEvent>
   onClose: () => void

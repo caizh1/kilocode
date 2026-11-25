@@ -15,6 +15,8 @@ import type { RequestID as SkillMarketRequestID } from "@/chipmate/skill-market/
 import { SkillMarket } from "@/chipmate/skill-market/service"
 import { ModelUsage } from "@/chipmate/session/model-usage"
 import { NewAPIBillingReconcile } from "@/chipmate/session/new-api-billing-reconcile"
+import { importColleagueSession } from "@/chipmate/session/colleague-share"
+import { colleagueTransfer, legacyColleagueSnapshot } from "@/chipmate/session/colleague-transfer"
 import { SessionAuditExport } from "@/chipmate/session/audit-export"
 import { HistoryMigrationMaintenance } from "@/chipmate/history/maintenance"
 import { InstanceStore } from "@/project/instance-store"
@@ -89,7 +91,7 @@ export const chipmateHandlers = HttpApiBuilder.group(InstanceHttpApi, "chipmate"
       payload: typeof RemoveSkillPayload.Type
     }) {
       yield* skills
-        .remove(ctx.payload.location, ctx.payload.scope ?? "project")
+        .remove(ctx.payload.location, ctx.payload.scope ?? "project", ctx.payload.expected)
         .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
       return true
     })
@@ -241,6 +243,23 @@ export const chipmateHandlers = HttpApiBuilder.group(InstanceHttpApi, "chipmate"
       .handle("skillMarketReject", skillMarketReject)
       .handle("sessionModelUsage", sessionModelUsage)
       .handle("sessionExport", sessionExport)
+      .handle("colleagueSnapshot", ({ params }) => Effect.gen(function* () {
+        const result = yield* legacyColleagueSnapshot(params.sessionID).pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+        if (result.type === "not-found") return yield* new HttpApiError.NotFound({})
+        if (result.type === "busy") return yield* new SessionExportBusyError({ sessionIDs: result.sessionIDs })
+        if (result.type !== "legacy") return yield* new HttpApiError.BadRequest({})
+        return result.snapshot
+      }))
+      .handle("colleagueImport", ({ payload }) => importColleagueSession(payload.snapshot, payload.key).pipe(
+        Effect.mapError(() => new HttpApiError.BadRequest({})),
+      ))
+      .handle("colleagueArchive", ({ payload }) => Effect.gen(function* () {
+        const result = yield* colleagueTransfer(payload).pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+        if (!result) return yield* new HttpApiError.BadRequest({})
+        if ("type" in result && result.type === "not-found") return yield* new HttpApiError.NotFound({})
+        if ("type" in result && result.type === "busy") return yield* new SessionExportBusyError({ sessionIDs: result.sessionIDs })
+        return result
+      }))
       .handle("historyMigrationPrepare", historyMigrationPrepare)
       .handle("historyMigrationRelease", historyMigrationRelease)
       .handle("historyMigrationRenew", ({ payload }) => Effect.succeed(HistoryMigrationMaintenance.renew(payload.token)))

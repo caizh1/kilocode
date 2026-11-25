@@ -47,7 +47,7 @@ test("原生标题栏显示用户和徽标，退出时清除，销毁后不再�
   expect(messages.at(-1)).toBe("enterpriseAccountRequest")
   title.ready()
   expect(messages.at(-1)).toBe("enterpriseAccountOpen")
-  listener!({ authenticated: true, name: "另一个用户", statistics: { pending: 0, lost: 3 } })
+  listener!({ authenticated: true, accountScope: "新账号", name: "另一个用户", statistics: { pending: 0, lost: 3 } })
   expect(view.title).toBe("另一个用户")
   expect(view.badge?.value).toBe(3)
   listener!({ authenticated: true, name: "另一个用户", statistics: { pending: 0, lost: 0 } })
@@ -93,18 +93,21 @@ test("账户动作注册在原生视图标题栏，离线模式也能访问", as
   ).toBe(false)
 })
 
-test("侧栏顶栏在历史旁显示日历入口，企业账户是最后一个动作", async () => {
+test("侧栏原生私聊图标位于历史和定时任务之间，企业账户是最后一个动作", async () => {
   const manifest = await Bun.file(new URL("../../package.json", import.meta.url)).json()
   const commands = manifest.contributes.commands as { command: string; icon?: string }[]
   const items = manifest.contributes.menus["view/title"] as { command: string; group: string; when: string }[]
   const sidebar = "view == chipmate.v2.SidebarProvider"
+  const variants = items.filter((item) => item.command.startsWith("chipmate.v2.sidebarTitle.colleagueChat.unread"))
   const toolbar = items
+    .filter((item) => !variants.includes(item))
     .filter((item) => item.when.startsWith(sidebar) && item.group.startsWith("navigation@"))
     .sort((a, b) => Number(a.group.split("@")[1]) - Number(b.group.split("@")[1]))
 
   expect(toolbar.map((item) => item.command)).toEqual([
     "chipmate.v2.sidebarTitle.plusButtonClicked",
     "chipmate.v2.sidebarTitle.historyButtonClicked",
+    "chipmate.v2.sidebarTitle.colleagueChat",
     "chipmate.v2.scheduledTasks",
     "chipmate.v2.sidebarTitle.agentManagerOpen",
     "chipmate.v2.sidebarTitle.chipmateClawOpen",
@@ -114,10 +117,22 @@ test("侧栏顶栏在历史旁显示日历入口，企业账户是最后一个�
     ENTERPRISE_ACCOUNT_COMMAND,
   ])
   expect(toolbar.filter((item) => item.when !== sidebar).map((item) => item.when)).toEqual([
+    `${sidebar} && chipmate.v2.colleagueUnread == 0`,
     `${sidebar} && !chipmate.v2.internalOffline`,
   ])
   expect(commands.find((item) => item.command === "chipmate.v2.sidebarTitle.historyButtonClicked")?.icon).toBe(
     "$(history)",
   )
+  expect(commands.find((item) => item.command === "chipmate.v2.sidebarTitle.colleagueChat")?.icon).toBe("$(comment-discussion)")
   expect(commands.find((item) => item.command === "chipmate.v2.scheduledTasks")?.icon).toBe("$(calendar)")
+  expect(variants).toHaveLength(100)
+  for (const item of variants) {
+    const count = Number(item.command.split("unread").at(-1))
+    const entry = manifest.contributes.commands.find((value: { command: string }) => value.command === item.command)
+    expect(item.group).toBe("navigation@1.5")
+    expect(item.when).toBe(`${sidebar} && chipmate.v2.colleagueUnread == ${count}`)
+    expect(entry.title).toBe(`私聊 · ${count === 100 ? "99+" : count} 条未读`)
+    for (const file of [entry.icon.dark, entry.icon.light])
+      expect(await Bun.file(new URL(`../../${file}`, import.meta.url)).exists()).toBe(true)
+  }
 })

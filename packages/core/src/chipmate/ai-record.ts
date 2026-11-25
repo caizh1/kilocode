@@ -14,6 +14,9 @@ export interface AiRecord {
   durationMs?: number | undefined
   outcome: "pending" | "success" | "failed" | "cancelled" | "unknown"
   status?: number | undefined
+  qaKind?: "session" | "compaction" | undefined
+  limitKind?: "http" | "stream" | undefined
+  limitedAt?: number | undefined
   inputTokens?: number | undefined
   outputTokens?: number | undefined
   upstreamRequestId?: string | undefined

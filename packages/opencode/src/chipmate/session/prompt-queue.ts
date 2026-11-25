@@ -1,3 +1,4 @@
+import { trackTurn } from "./turn-tasks"
 import { conversationDiagnostic } from "./conversation-diagnostics"
 import { Effect } from "effect"
 import { MessageV2 } from "@/session/message-v2"
@@ -16,6 +17,19 @@ type Slot = {
 type Target = {
   readonly base: MessageID
   readonly extras: ReadonlySet<MessageID>
+}
+
+type Control = {
+  stopRequested: Effect.Effect<boolean>
+  stop: Effect.Effect<void>
+  stopped: Effect.Effect<void>
+}
+
+type Running = {
+  tasks: ReturnType<typeof trackTurn>
+  target: MessageID
+  stop: PromiseWithResolvers<void>
+  settled: PromiseWithResolvers<void>
 }
 
 export namespace ChipMateSessionPromptQueue {
@@ -37,6 +51,7 @@ export namespace ChipMateSessionPromptQueue {
   // own message is never in this list. Published via session.queue.changed so
   // remote clients can reconcile "Queued" badges.
   const waiting = new Map<SessionID, MessageID[]>()
+  const running = new Map<SessionID, Running>()
   let seq = 0
 
   /** @internal - test-only helper */
@@ -114,6 +129,56 @@ export namespace ChipMateSessionPromptQueue {
       dropped.set(sessionID, cancelled)
       return true
     })
+  }
+
+  export const stop = Effect.fnUntraced(function* (sessionID: SessionID, messageID: MessageID) {
+    const turn = running.get(sessionID)
+    if (turn?.target === messageID) {
+      turn.tasks.stop()
+      turn.stop.resolve()
+      yield* Effect.promise(() => turn.settled.promise)
+      return "active" as const
+    }
+    if (yield* drop(sessionID, messageID)) return "queued" as const
+  })
+
+  function runControlled<A, E>(
+    sessionID: SessionID, target: MessageID, work: Effect.Effect<A, E>, cancelled: Effect.Effect<A, E>, control: Control,
+  ) {
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const turn = { target, tasks: trackTurn(sessionID, target), stop: Promise.withResolvers<void>(), settled: Promise.withResolvers<void>() }
+        running.set(sessionID, turn)
+        return turn
+      }),
+      (turn) => {
+        const stop = Effect.gen(function* () {
+          turn.tasks.stop()
+          yield* control.stop
+          yield* Effect.promise(turn.tasks.settled)
+        })
+        return Effect.gen(function* () {
+          if (yield* control.stopRequested) {
+            yield* control.stopped
+            return yield* cancelled
+          }
+          const result = yield* Effect.raceFirst(
+            work.pipe(Effect.map((value) => ({ value }))),
+            Effect.promise(() => turn.stop.promise).pipe(Effect.as(undefined)),
+          )
+          if (result) return result.value
+          // 先中断本条队列工作，再取消它启动的 runner；下一条必须等当前槽位释放。
+          yield* stop
+          yield* control.stopped
+          return yield* cancelled
+        }).pipe(Effect.onInterrupt(() => stop))
+      },
+      (turn) => Effect.sync(() => {
+        turn.tasks.release()
+        if (running.get(sessionID) === turn) running.delete(sessionID)
+        turn.settled.resolve()
+      }),
+    )
   }
 
   /**
@@ -212,6 +277,7 @@ export namespace ChipMateSessionPromptQueue {
     work: Effect.Effect<A, E>,
     cancelled: Effect.Effect<A, E>,
     reserved: Effect.Effect<void> = Effect.void,
+    control?: Control,
     expected?: MessageID,
   ): Effect.Effect<A, E> {
     const started = performance.now()
@@ -250,7 +316,7 @@ export namespace ChipMateSessionPromptQueue {
           Effect.flatMap(() => {
             if (isCancelled(sessionID, slot)) {
               conversationDiagnostic("queue-finished", { sessionID, messageID: target, result: "排队时取消" })
-              return cancelled
+              return control ? control.stopped.pipe(Effect.andThen(cancelled)) : cancelled
             }
             conversationDiagnostic("queue-start", { sessionID, messageID: target, elapsed: performance.now() - started })
             // 记录开始时的队列代次，区分此前等待的消息与开始后新增的消息。
@@ -272,7 +338,7 @@ export namespace ChipMateSessionPromptQueue {
               Effect.sync(() => {
                 targets.set(sessionID, { base: target, extras: new Set() })
               }),
-              () => work,
+              () => control ? runControlled(sessionID, target, work, cancelled, control) : work,
               () =>
                 Effect.sync(() => {
                   conversationDiagnostic("queue-finished", { sessionID, messageID: target, elapsed: performance.now() - started })

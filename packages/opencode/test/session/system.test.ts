@@ -59,6 +59,12 @@ const it = testEffect(
           all: () => Effect.succeed(skills),
           dirs: () => Effect.succeed([]),
           available: () => Effect.succeed(skills),
+          // chipmate_change start
+          resolve: (name) => {
+            const skill = skills.find((item) => item.name === name)
+            return Effect.succeed(skill ? { status: "ready" as const, skill } : { status: "missing" as const })
+          },
+          // chipmate_change end
           refresh: () => Effect.void, // chipmate_change
           remove: () => Effect.void, // chipmate_change
         }),

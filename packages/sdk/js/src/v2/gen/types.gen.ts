@@ -94,6 +94,7 @@ export type Event =
   | EventServerConnected1
   | EventGlobalDisposed1
   | EventGlobalConfigUpdated1
+  | EventChipmateSkillRecoveryRequested
   | EventScheduledTaskChanged
   | EventScheduledRunChanged
   | EventServerInstanceDisposed
@@ -1243,6 +1244,31 @@ export type Prompt = {
   agents?: Array<PromptAgentAttachment>
 }
 
+export type AgentRequirementError = {
+  name: "AgentRequirementError"
+  data: {
+    message: string
+    agent: string
+    directory: string
+    state: "blocked" | "error"
+    skills: Array<{
+      name: string
+      status: "ready" | "missing" | "error"
+      reason?: "updating" | "incomplete" | "unavailable" | "recovery"
+      message?: string
+    }>
+    mcps: Array<{
+      name: string
+      status: "ready" | "missing" | "error"
+      message?: string
+    }>
+    vscode_extensions: Array<{
+      name: string
+      id: string
+    }>
+  }
+}
+
 export type Pty = {
   id: string
   title: string
@@ -1396,6 +1422,7 @@ export type GlobalEvent = {
   project?: string
   workspace?: string
   payload:
+    | EventChipmateSkillRecoveryRequested
     | EventScheduledTaskChanged
     | EventScheduledRunChanged
     | EventServerInstanceDisposed
@@ -2004,6 +2031,7 @@ export type GlobalEvent = {
         type: "session.error"
         properties: {
           sessionID?: string
+          messageID?: string
           error?:
             | ProviderAuthError
             | UnknownError
@@ -2013,6 +2041,7 @@ export type GlobalEvent = {
             | ContextOverflowError
             | ContentFilterError
             | ApiError
+            | AgentRequirementError
         }
       }
     | {
@@ -3115,6 +3144,7 @@ export type Provider = {
 
 export type ExperimentalCapabilities = {
   backgroundSubagents: boolean
+  promptSubmissionStop?: true
 }
 
 export type ConsoleState = {
@@ -4856,6 +4886,7 @@ export type AgentRequirementResult = {
   skills: Array<{
     name: string
     status: "ready" | "missing" | "error"
+    reason?: "updating" | "incomplete" | "unavailable" | "recovery"
     message?: string
   }>
   mcps: Array<{
@@ -5541,6 +5572,16 @@ export type SkillV2Source = SkillV2DirectorySource | SkillV2UrlSource | SkillV2E
 
 export type MoveSessionDestination = {
   directory: string
+}
+
+export type EventChipmateSkillRecoveryRequested = {
+  id: string
+  type: "chipmate.skill.recovery_requested"
+  properties: {
+    id: string
+    owner: string
+    scope: "project" | "global"
+  }
 }
 
 export type EventScheduledTaskChanged = {
@@ -6594,6 +6635,7 @@ export type EventSessionError = {
   type: "session.error"
   properties: {
     sessionID?: string
+    messageID?: string
     error?:
       | ProviderAuthError
       | UnknownError
@@ -6603,6 +6645,7 @@ export type EventSessionError = {
       | ContextOverflowError
       | ContentFilterError
       | ApiError
+      | AgentRequirementError
   }
 }
 
@@ -9227,6 +9270,7 @@ export type SessionError = {
   location?: LocationRef
   data: {
     sessionID?: string
+    messageID?: string
     error?:
       | ProviderAuthError
       | UnknownError
@@ -9236,6 +9280,7 @@ export type SessionError = {
       | ContextOverflowError
       | ContentFilterError
       | ApiError
+      | AgentRequirementError
   }
 }
 
@@ -10571,6 +10616,7 @@ export type EventSessionError1 = {
   type: "session.error"
   properties: {
     sessionID?: string
+    messageID?: string
     error?:
       | ProviderAuthError
       | UnknownError
@@ -10580,6 +10626,7 @@ export type EventSessionError1 = {
       | ContextOverflowError
       | ContentFilterError
       | ApiError
+      | AgentRequirementError
   }
 }
 
@@ -11476,6 +11523,52 @@ export type GlobalConfigUpdateResponses = {
 }
 
 export type GlobalConfigUpdateResponse = GlobalConfigUpdateResponses[keyof GlobalConfigUpdateResponses]
+
+export type GlobalProviderSaveData = {
+  body?: {
+    operation: string
+    providerID: string
+    config: Config
+    enable: boolean
+    credential:
+      | {
+          mode: "preserve"
+        }
+      | {
+          mode: "clear"
+        }
+      | {
+          mode: "set"
+          key: string
+          origin: string
+        }
+  }
+  path?: never
+  query?: never
+  url: "/global/provider"
+}
+
+export type GlobalProviderSaveErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type GlobalProviderSaveError = GlobalProviderSaveErrors[keyof GlobalProviderSaveErrors]
+
+export type GlobalProviderSaveResponses = {
+  /**
+   * Config
+   */
+  200: Config
+}
+
+export type GlobalProviderSaveResponse = GlobalProviderSaveResponses[keyof GlobalProviderSaveResponses]
 
 export type GlobalDisposeData = {
   body?: never
@@ -15035,6 +15128,96 @@ export type SessionPromptAsyncResponses = {
 }
 
 export type SessionPromptAsyncResponse = SessionPromptAsyncResponses[keyof SessionPromptAsyncResponses]
+
+export type SessionPromptSubmissionData = {
+  body?: never
+  path: {
+    sessionID: string
+    messageID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/prompt_async/{messageID}"
+}
+
+export type SessionPromptSubmissionErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type SessionPromptSubmissionError = SessionPromptSubmissionErrors[keyof SessionPromptSubmissionErrors]
+
+export type SessionPromptSubmissionResponses = {
+  /**
+   * Success
+   */
+  200: {
+    state: "missing" | "pending" | "saved" | "stopping" | "stopped" | "finished" | "failed" | "interrupted" | "conflict"
+    saved: boolean
+    stopBeforeIntake?: true
+    recoverable?: true
+  }
+}
+
+export type SessionPromptSubmissionResponse = SessionPromptSubmissionResponses[keyof SessionPromptSubmissionResponses]
+
+export type SessionStopPromptSubmissionData = {
+  body?: never
+  path: {
+    sessionID: string
+    messageID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/prompt_async/{messageID}/stop"
+}
+
+export type SessionStopPromptSubmissionErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type SessionStopPromptSubmissionError =
+  SessionStopPromptSubmissionErrors[keyof SessionStopPromptSubmissionErrors]
+
+export type SessionStopPromptSubmissionResponses = {
+  /**
+   * Success
+   */
+  200: {
+    state: "missing" | "pending" | "saved" | "stopping" | "stopped" | "finished" | "failed" | "interrupted" | "conflict"
+    saved: boolean
+    stopBeforeIntake?: true
+    recoverable?: true
+  }
+}
+
+export type SessionStopPromptSubmissionResponse =
+  SessionStopPromptSubmissionResponses[keyof SessionStopPromptSubmissionResponses]
 
 export type SessionCommandData = {
   body?: {
@@ -19706,6 +19889,10 @@ export type ChipmateRemoveSkillData = {
   body?: {
     location: string
     scope?: "project" | "global"
+    expected?: {
+      token?: string
+      digest: string
+    }
   }
   path?: never
   query?: {
@@ -20238,6 +20425,182 @@ export type ChipmateSessionModelUsageResponses = {
 
 export type ChipmateSessionModelUsageResponse =
   ChipmateSessionModelUsageResponses[keyof ChipmateSessionModelUsageResponses]
+
+export type ChipmateColleagueSnapshotData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/chipmate/session/{sessionID}/colleague-share"
+}
+
+export type ChipmateColleagueSnapshotErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+  /**
+   * SessionExportBusyError | ConflictError
+   */
+  409: SessionExportBusyError | ConflictError
+}
+
+export type ChipmateColleagueSnapshotError = ChipmateColleagueSnapshotErrors[keyof ChipmateColleagueSnapshotErrors]
+
+export type ChipmateColleagueSnapshotResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
+export type ChipmateColleagueImportData = {
+  body?: {
+    key: string
+    snapshot: unknown
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/chipmate/session/colleague-import"
+}
+
+export type ChipmateColleagueImportErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type ChipmateColleagueImportError = ChipmateColleagueImportErrors[keyof ChipmateColleagueImportErrors]
+
+export type ChipmateColleagueImportResponses = {
+  /**
+   * Session
+   */
+  200: Session1
+}
+
+export type ChipmateColleagueImportResponse = ChipmateColleagueImportResponses[keyof ChipmateColleagueImportResponses]
+
+export type ChipmateColleagueArchiveData = {
+  body?:
+    | {
+        action: "prepare"
+        owner: string
+        sessionID: string
+      }
+    | {
+        action: "prepare-start"
+        owner: string
+        id: string
+        sessionID: string
+      }
+    | {
+        action: "prepare-status" | "prepare-cancel" | "prepare-ack"
+        owner: string
+        id: string
+      }
+    | {
+        action: "receive"
+        owner: string
+        key: string
+        manifest: {
+          title: string
+          bytes: number
+          chunks: number
+          digest: string
+        }
+        consumer?: string
+      }
+    | {
+        action: "append"
+        owner: string
+        id: string
+        index: number
+        data: string
+      }
+    | {
+        action: "chunk"
+        owner: string
+        id: string
+        index: number
+        volume?: number
+      }
+    | {
+        action: "volume"
+        owner: string
+        id: string
+        index: number
+      }
+    | {
+        action: "page"
+        owner: string
+        id: string
+        cursor: {
+          offset: number
+          skip: number
+        }
+        mode?: "sections" | "last"
+      }
+    | {
+        action:
+          | "seal"
+          | "import"
+          | "import-start"
+          | "import-status"
+          | "import-cancel"
+          | "import-commit"
+          | "drop"
+          | "detach"
+        owner: string
+        id: string
+      }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/chipmate/colleague-archive"
+}
+
+export type ChipmateColleagueArchiveErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+  /**
+   * SessionExportBusyError | ConflictError
+   */
+  409: SessionExportBusyError | ConflictError
+}
+
+export type ChipmateColleagueArchiveError = ChipmateColleagueArchiveErrors[keyof ChipmateColleagueArchiveErrors]
+
+export type ChipmateColleagueArchiveResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
 
 export type ChipmateSessionExportData = {
   body?: never

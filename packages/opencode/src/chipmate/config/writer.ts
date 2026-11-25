@@ -84,7 +84,7 @@ export namespace ChipMateConfigWriter {
       : checked.scope === "global"
         ? 0o600
         : undefined
-    if (updated !== before) await (input.write ?? Filesystem.write)(checked.path, updated, mode)
+    if (updated !== before) await (input.write ?? Filesystem.write)(checked.path, updated, mode, true)
     return {
       ok: true,
       target: await ChipMateConfigOverlay.target(input),

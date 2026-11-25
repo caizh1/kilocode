@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test"
 import { handleTabKey, tabForKey } from "../../webview-ui/src/utils/tab-navigation"
+import { inputEventStart } from "../../webview-ui/src/context/conversation-trace"
 
 describe("tab keyboard navigation", () => {
   const ids = ["first", "middle", "last"]
@@ -40,4 +41,12 @@ describe("tab keyboard navigation", () => {
     })
     expect(selected).toEqual([])
   })
+})
+
+it("从可信输入的时间戳开始切换计时，合成或未来事件回退到处理时间", () => {
+  expect(inputEventStart({ isTrusted: true, timeStamp: 1000 }, 6300)).toBe(1000)
+  expect(inputEventStart({ isTrusted: true, timeStamp: performance.timeOrigin + 1000 }, 6300)).toBe(1000)
+  expect(inputEventStart({ isTrusted: true, timeStamp: 6400 }, 6300)).toBeUndefined()
+  expect(inputEventStart({ isTrusted: false, timeStamp: 1000 }, 6300)).toBeUndefined()
+  expect(inputEventStart(undefined, 6300)).toBeUndefined()
 })

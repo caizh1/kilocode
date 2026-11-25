@@ -90,6 +90,7 @@ export class AgentManagerProvider implements Disposable {
 
   /** Session ID most recently loaded via `loadMessages`; updated synchronously. */
   private activeSessionId: string | undefined
+  readonly getCurrentSessionId = () => this.activeSessionId
   private visiblePresence = new AgentManagerVisiblePresence(
     (ids) => this.connectionService.registerVisible("agent-manager", ids),
     () => this.panel?.visible ?? false,
@@ -555,8 +556,9 @@ export class AgentManagerProvider implements Disposable {
       return msg
     }
 
-    if (m.type === "requestTerminalContext") {
-      if (!m.sessionID || this.terminalManager.prepareContext(m.sessionID)) return msg
+    if (m.type === "requestTerminalContext" && m.sessionID) {
+      const prepareTerminal = this.terminalManager.prepareContext(m.sessionID)
+      if (prepareTerminal) return { ...msg, prepareTerminal }
       this.panel?.postMessage({
         type: "terminalContextError",
         requestId: m.requestId,

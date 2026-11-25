@@ -181,6 +181,8 @@ export namespace ChipMateCompactionChunks {
                 result.value,
               ].join("\n\n"),
             },
+            ...input.replay.parts.filter((part) => input.sessionID.startsWith("ses_colleague_") &&
+              part.type === "file" && MessageV2.isMedia(part.mime)),
           ],
         },
       } as const

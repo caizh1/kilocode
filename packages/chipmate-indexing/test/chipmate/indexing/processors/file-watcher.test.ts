@@ -1,5 +1,5 @@
-import { describe, test, expect } from "bun:test"
-import { mkdtemp, mkdir, rm, writeFile, symlink } from "fs/promises"
+import { describe, test, expect, spyOn } from "bun:test"
+import { mkdtemp, mkdir, open, rm, truncate, utimes, writeFile, symlink } from "fs/promises"
 import { tmpdir } from "os"
 import path from "path"
 import { createHash } from "crypto"
@@ -18,6 +18,8 @@ import { loadIgnore } from "../../../../src/indexing/shared/load-ignore"
 import { CodeGraphJsonStorage, CodePostingsJsonStorage } from "../../../../src/indexing/codegraph/storage"
 import { IndexingRunLock } from "../../../../src/indexing/run-lock"
 import { WorktreeOverlay } from "../../../../src/indexing/worktree-overlay"
+import { MAX_FILE_SIZE_BYTES } from "../../../../src/indexing/constants"
+import { readIndexableBytes } from "../../../../src/indexing/shared/indexable-file"
 
 function createEmbedder(): IEmbedder {
   return {
@@ -100,6 +102,107 @@ class RecordStore extends RetryStore {
     this.activations += 1
   }
 }
+
+test("文件预检不会读取已超限的正文，检查后增长也只读取上限加一个字节", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "file-watcher-size-bound-"))
+  try {
+    const filename = path.join(root, "large.c")
+    const file = await open(filename, "w+")
+    try {
+      await file.truncate(MAX_FILE_SIZE_BYTES)
+      const size = (await file.stat()).size
+      expect((await readIndexableBytes(file, size))?.length).toBe(MAX_FILE_SIZE_BYTES)
+      await file.truncate(128 * 1024 * 1024)
+      const readFromDisk = file.read.bind(file)
+      const read = spyOn(file, "read")
+      expect(await readIndexableBytes(file, (await file.stat()).size)).toBeUndefined()
+      expect(read).toHaveBeenCalledTimes(0)
+      expect(await readIndexableBytes(file, size)).toBeUndefined()
+      expect(read.mock.calls.map((args) => args[2]).reduce((total, item) => total + Number(item), 0)).toBe(MAX_FILE_SIZE_BYTES + 1)
+
+      // 把增长安排在第一次真实读取返回后，验证后续只探测一个字节。
+      await file.truncate(size)
+      read.mockClear()
+      const calls: number[] = []
+      read.mockImplementation((async (buffer: Buffer, offset: number, length: number, position: number) => {
+        const result = await readFromDisk(buffer, offset, length, position)
+        calls.push(result.bytesRead)
+        if (calls.length === 1) await file.truncate(128 * 1024 * 1024)
+        return result
+      }) as typeof file.read)
+      expect(await readIndexableBytes(file, size)).toBeUndefined()
+      expect(calls).toEqual([MAX_FILE_SIZE_BYTES, 1])
+    } finally {
+      await file.close()
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+// 操作系统可能合并连续写入通知。触碰时间戳，让原生监听收到这一阶段的实际事件。
+async function watchChange(watcher: FileWatcher, filename: string, mutate: () => Promise<unknown>) {
+  const done = Promise.withResolvers<void>()
+  const subscription = watcher.onDidFinishBatchProcessing.on((batch) => {
+    if (batch.batchError) done.reject(batch.batchError)
+    else if (batch.processedFiles.some((item) => item.path === filename)) done.resolve()
+  })
+  const timeout = setTimeout(() => done.reject(new Error("没有收到文件变更事件")), 8_000)
+  const probe = setInterval(() => {
+    const time = new Date()
+    void utimes(filename, time, time).catch((cause: NodeJS.ErrnoException) => {
+      if (cause.code !== "ENOENT") done.reject(cause)
+    })
+  }, 750)
+  try {
+    await mutate()
+    await done.promise
+  } finally {
+    clearTimeout(timeout)
+    clearInterval(probe)
+    subscription.dispose()
+  }
+}
+
+test("超限变更会移除旧的向量和代码图，文件缩小后能重新建索引", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "file-watcher-size-change-"))
+  const filename = path.join(root, "changing.c")
+  const location = path.join(root, ".cache")
+  const cache = new CacheManager(location, root)
+  const graph = new CodeGraphJsonStorage({ workspacePath: root, cacheDirectory: location })
+  const store = new RecordStore()
+  const deleted = spyOn(store, "deletePointsByMultipleFilePaths")
+  const watcher = new FileWatcher(root, cache, createEmbedder(), store, undefined, 20, 1, undefined, undefined, graph)
+  const source = (name: string) => `int ${name}(int previous_sensor_measurement, int measurement_adjustment_for_this_calibration) {
+    return previous_sensor_measurement + measurement_adjustment_for_this_calibration;
+  }\n`
+  try {
+    await cache.initialize()
+    await watcher.initialize()
+    watcher.setCollecting(true)
+    await watchChange(watcher, filename, () => writeFile(filename, source("before")))
+    expect(cache.getHash(filename)).toBeDefined()
+    expect((await graph.getFileGraph(filename))?.functions.some((fn) => fn.name === "before")).toBe(true)
+    const before = store.activations
+    const points = store.points
+    expect(points).toBeGreaterThan(0)
+
+    await watchChange(watcher, filename, () => truncate(filename, 128 * 1024 * 1024))
+    expect(deleted).toHaveBeenCalledWith([filename])
+    expect(cache.getHash(filename)).toBeUndefined()
+    expect((await graph.getFileGraph(filename))?.functions.some((fn) => fn.name === "before")).not.toBe(true)
+    expect(store.activations).toBe(before)
+
+    await watchChange(watcher, filename, () => writeFile(filename, source("after")))
+    expect(cache.getHash(filename)).toBeDefined()
+    expect((await graph.getFileGraph(filename))?.functions.some((fn) => fn.name === "after")).toBe(true)
+    expect(store.activations).toBeGreaterThan(before)
+    expect(store.points).toBeGreaterThan(points)
+  } finally {
+    await watcher.shutdown()
+    await rm(root, { recursive: true, force: true })
+  }
+}, 15_000)
 
 describe("FileWatcher", () => {
   test("bounds watcher startup so a missing ready event cannot hang indexing", async () => {
@@ -865,18 +968,9 @@ test("QA-018 循环符号链接不阻止真实监视器启动", async () => {
     await cache.initialize()
     await symlink(root, path.join(root, "循环"), "dir")
     await watcher.initialize()
-    const changed = Promise.withResolvers<string[]>()
-    const listener = watcher.onDidStartBatchProcessing.on((files) => changed.resolve(files))
-    const timer = setTimeout(() => changed.reject(new Error("循环链接阻断了增量事件")), 8_000)
-    try {
-      watcher.setCollecting(true)
-      const file = path.join(root, "普通文件.ts")
-      await writeFile(file, "export const 值 = 1\n")
-      expect(await changed.promise).toContain(file)
-    } finally {
-      clearTimeout(timer)
-      listener.dispose()
-    }
+    watcher.setCollecting(true)
+    const file = path.join(root, "普通文件.ts")
+    await watchChange(watcher, file, () => writeFile(file, "export const 值 = 1\n"), true)
   } finally {
     watcher.dispose()
     await rm(root, { recursive: true, force: true })

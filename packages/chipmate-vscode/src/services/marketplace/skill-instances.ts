@@ -1,3 +1,4 @@
+import { skillWriteVersion } from "@opencode-ai/core/chipmate/skill-write"
 import { createHash } from "crypto"
 import * as fs from "fs/promises"
 import * as path from "path"
@@ -15,6 +16,7 @@ export interface SkillInstance {
   root: string
   location: string
   sha256: string
+  writeToken?: string
   effective: boolean
   shadowedBy?: string
 }
@@ -93,6 +95,8 @@ async function scan(root: string, scope: SkillScope): Promise<SkillInstances> {
     const dir = path.join(root, entry.name)
     try {
       if (!entry.isDirectory() || entry.isSymbolicLink()) throw new Error("Skill root must be a regular directory")
+      const before = await skillWriteVersion(root, entry.name)
+      if (before.pending) continue
       const location = path.join(dir, "SKILL.md")
       const stat = await fs.lstat(location)
       if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("SKILL.md must be a regular file")
@@ -102,6 +106,9 @@ async function scan(root: string, scope: SkillScope): Promise<SkillInstances> {
       const metadataId = await marketId(dir)
       const identity = validateSkillIdentity({ name: metadata.name, directory: entry.name, metadataId })
       if (!identity.valid) throw new Error(identity.message)
+      const sha256 = await installedSkillDigest(dir)
+      const after = await skillWriteVersion(root, identity.id)
+      if (after.pending || before.token !== after.token) continue
       items.push({
         instanceId: `${scope}:${identity.id}`,
         id: identity.id,
@@ -110,7 +117,8 @@ async function scan(root: string, scope: SkillScope): Promise<SkillInstances> {
         scope,
         root: dir,
         location,
-        sha256: await digest(dir),
+        sha256,
+        ...(after.token ? { writeToken: after.token } : {}),
         effective: true,
       })
     } catch (err) {
@@ -141,7 +149,7 @@ async function marketId(root: string): Promise<string | undefined> {
   return id
 }
 
-async function digest(root: string): Promise<string> {
+export async function installedSkillDigest(root: string): Promise<string> {
   const hash = createHash("sha256")
   const visit = async (dir: string, prefix: string): Promise<void> => {
     const entries = await fs.readdir(dir, { withFileTypes: true })

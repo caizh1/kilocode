@@ -1,5 +1,6 @@
-import { readHistoryParts } from "@/chipmate/session/history-body" // chipmate_change
+import { readHistoryParts, type HistoryParts } from "@/chipmate/session/history-body" // chipmate_change
 import { readContextPage, type ContextMarker } from "@/chipmate/session/context-page" // chipmate_change
+import { colleagueSession, importedColleagueMessage } from "@/chipmate/session/colleague-history" // chipmate_change
 import { resolveStoredPart } from "@/chipmate/storage/resource" // chipmate_change
 import { SessionID, MessageID } from "./schema"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
@@ -225,12 +226,12 @@ const part = (row: typeof PartTable.$inferSelect) =>
 const older = (row: Cursor) =>
   or(lt(MessageTable.time_created, row.time), and(eq(MessageTable.time_created, row.time), lt(MessageTable.id, row.id)))
 
-function hydrate(rows: (typeof MessageTable.$inferSelect)[], bodyLimit?: number) { // chipmate_change
-  const ids = rows.map((row) => row.id)
+function hydrate(rows: (typeof MessageTable.$inferSelect)[], options?: HistoryParts) { // chipmate_change
+  const ids = (options?.projection === "snapshots" ? rows.filter((row) => !importedColleagueMessage(row)) : rows).map((row) => row.id) // chipmate_change - imported snapshot IDs are redacted on export
   const partByMessage = new Map<string, Part[]>()
   return Effect.gen(function* () {
     if (ids.length > 0) {
-      const partRows = yield* readHistoryParts(ids, bodyLimit) // chipmate_change
+      const partRows = yield* readHistoryParts(ids, options) // chipmate_change
       for (const row of partRows) {
         const next = part(row)
         const list = partByMessage.get(row.message_id)
@@ -556,6 +557,7 @@ export function toModelMessages(
 
 export const page = Effect.fn("MessageV2.page")(function* (input: {
   bodyLimit?: number // chipmate_change
+  snapshotsOnly?: boolean // chipmate_change
   sessionID: SessionID
   limit: number
   before?: string
@@ -589,7 +591,7 @@ export const page = Effect.fn("MessageV2.page")(function* (input: {
 
   const more = rows.length > input.limit
   const slice = more ? rows.slice(0, input.limit) : rows
-  const items = yield* hydrate(slice, input.bodyLimit) // chipmate_change
+  const items = yield* hydrate(slice, { limit: input.bodyLimit, projection: input.snapshotsOnly ? "snapshots" : undefined }) // chipmate_change
   items.reverse()
   const tail = slice.at(-1)
   return {
@@ -599,18 +601,35 @@ export const page = Effect.fn("MessageV2.page")(function* (input: {
   }
 })
 
-export function stream(sessionID: SessionID, compacted = false) {
+export function stream(sessionID: SessionID, compacted = false, projection?: "prediction") {
   // chipmate_change
   const size = 50
   return Effect.gen(function* () {
     const result = [] as WithParts[]
     const stop = compacted ? compactionBoundary() : undefined // chipmate_change
+    const colleague = compacted && colleagueSession(sessionID) // chipmate_change
+    let shareAnchor = false // chipmate_change
     let before: string | undefined
     while (true) {
       // chipmate_change start - 定位必要消息后才读取正文，避免最后一页跨过压缩边界。
       if (stop) {
-        const next = yield* readContextPage({ sessionID, before: before ? cursor.decode(before) : undefined, limit: size, stop })
-        result.push(...(yield* hydrate(next.rows)))
+        const prediction = projection === "prediction"
+        const next = yield* readContextPage({ sessionID, before: before ? cursor.decode(before) : undefined, limit: size, stop, colleague, skipImported: shareAnchor, prediction })
+        if (colleague && !prediction) {
+          const local = next.rows.filter((row) => !importedColleagueMessage(row))
+          const anchor = shareAnchor ? undefined : next.rows.find(importedColleagueMessage)
+          const hydrated = new Map((yield* hydrate(local)).map((row) => [row.info.id, row]))
+          if (anchor) {
+            shareAnchor = true
+            const head = info(anchor)
+            if (head.role === "assistant") delete head.summary
+            hydrated.set(anchor.id, { info: head, parts: [] })
+          }
+          for (const row of next.rows) {
+            const item = hydrated.get(row.id)
+            if (item) result.push(item)
+          }
+        } else result.push(...(yield* hydrate(next.rows, { projection })))
         if (next.stopped || !next.more || !next.before) return result
         before = cursor.encode(next.before)
         continue

@@ -31,12 +31,10 @@ function services(input: Input = {}) {
       get: (name: string) => Effect.succeed(input.agents?.[name]),
     },
     skills: {
-      all: () => {
+      resolve: (name: string) => {
         if (input.skillError) return Effect.die(new Error(input.skillError))
-        const skills = (input.skills ?? []).map(
-          (name) => ({ name, location: "test", content: "" }) satisfies Skill.Info,
-        )
-        return Effect.succeed(skills)
+        if (!input.skills?.includes(name)) return Effect.succeed({ status: "missing" } as const)
+        return Effect.succeed({ status: "ready", skill: { name, location: "test", content: "" } satisfies Skill.Info } as const)
       },
     },
     mcp: {

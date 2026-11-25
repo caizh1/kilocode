@@ -15,6 +15,7 @@ type Context = Partial<RequestIdentity> & {
   parentSessionID?: string
   rootSessionID?: string
   providerID: string
+  qa?: "session" | "compaction"
   modelID: string
   directory?: string
 }
@@ -133,6 +134,7 @@ export class RequestTrace {
     try {
       if (process.env.CHIPMATE_PLATFORM === "vscode") {
         headers.set("x-chipmate-operation", encodeURIComponent(this.context.operationId ?? this.requestId))
+        if (this.context.qa) headers.set("x-chipmate-qa", this.context.qa)
         headers.set("x-chipmate-session", encodeURIComponent(auditSession(this.context.sessionID)))
         headers.set("x-chipmate-attempt", String(this.context.attempt ?? 1))
         if (this.context.rootSessionID) headers.set("x-chipmate-root-session", encodeURIComponent(auditSession(this.context.rootSessionID)))

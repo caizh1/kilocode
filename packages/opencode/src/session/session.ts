@@ -36,6 +36,8 @@ import { Permission } from "@/permission"
 import { Global } from "@opencode-ai/core/global"
 // chipmate_change start - ChipMate session behavior extensions
 import { BackgroundProcess } from "@/chipmate/background-process"
+import { colleagueSession } from "@/chipmate/session/colleague-history"
+import { carryColleagueDiffs } from "@/chipmate/session/colleague-diff-reader"
 import * as SandboxInheritance from "@/chipmate/sandbox/inheritance"
 import { InteractiveTerminal } from "@/chipmate/interactive-terminal"
 import { ChipMateSession } from "@/chipmate/session"
@@ -52,7 +54,6 @@ import {
   forkDiffFromSnapshots,
   type PortableDiff,
 } from "@/chipmate/session-portability/cumulative-diff" // chipmate_change
-import { BlockedError as AgentRequirementError } from "@/chipmate/agent-requirements"
 import { ProductProfile } from "@/chipmate/product-profile"
 import { DocumentAgentScope } from "@/chipmate/document-agent/scope"
 // chipmate_change end
@@ -487,17 +488,7 @@ export const Event = {
       diff: Schema.Array(Snapshot.FileDiff),
     },
   }),
-  Error: EventV2.define({
-    type: "session.error",
-    schema: {
-      sessionID: Schema.optional(SessionID),
-      messageID: Schema.optional(MessageID), // chipmate_change - 错误关联原请求，不受后续排队切换影响
-      // Reuses SessionV1.Assistant.fields.error (already Schema.optional) so
-      // the derived schema keeps the same discriminated-union shape on the event stream.
-      // chipmate_change - carry pre-message requirement failures over session.error
-      error: Schema.optional(Schema.Union([SessionV1.Assistant.fields.error, AgentRequirementError.EffectSchema])),
-    },
-  }),
+  Error: SessionV1.Event.Error, // chipmate_change - 发布和传输共用事件定义
   // chipmate_change start
   TurnOpen: ChipMateSessionEvent.TurnOpen,
   TurnClose: ChipMateSessionEvent.TurnClose,
@@ -642,7 +633,14 @@ export interface Interface {
   readonly setShare: (input: { sessionID: SessionID; share: Info["share"] }) => Effect.Effect<void>
   readonly setWorkspace: (input: { sessionID: SessionID; workspaceID: Info["workspaceID"] }) => Effect.Effect<void>
   readonly diff: (sessionID: SessionID) => Effect.Effect<Snapshot.FileDiff[]>
-  readonly messages: (input: { sessionID: SessionID; limit?: number }) => Effect.Effect<SessionV1.WithParts[], NotFound>
+  // chipmate_change start - project history for summary and recovery without loading tool output
+  readonly messages: (input: {
+    sessionID: SessionID
+    limit?: number
+    bodyLimit?: number
+    snapshotsOnly?: boolean
+  }) => Effect.Effect<SessionV1.WithParts[], NotFound>
+  // chipmate_change end
   readonly children: (parentID: SessionID) => Effect.Effect<Info[]>
   readonly remove: (sessionID: SessionID) => Effect.Effect<void, NotFound>
   readonly updateMessage: <T extends SessionV1.Info>(msg: T) => Effect.Effect<T>
@@ -1165,11 +1163,13 @@ ${sideChatBoundary}` : sideChatBoundary,
                   .reduce<PortableDiff[]>((result, diff) => appendSessionDiffs({ existing: result, next: [diff] }), [])
         }
         yield* carryForkDiffAtBoundary(input.sessionID, session.id, local)
+        yield* carryColleagueDiffs(input.sessionID, session.id).pipe(Effect.provideService(Database.Service, database))
         yield* ChipMateSession.remapChildren({
           sessionID: session.id,
           remapped: new Map([[input.sessionID, session.id]]),
           ops: { get, messages, create, updateMessage, updatePart },
           frozen: frozenChildren,
+          carryDiff: (source, target) => carryColleagueDiffs(source, target).pipe(Effect.provideService(Database.Service, database)),
         })
         if (operation) {
           yield* patch(session.id, {
@@ -1323,7 +1323,7 @@ ${sideChatBoundary}` : sideChatBoundary,
 
     const messages: Interface["messages"] = Effect.fn("Session.messages")(function* (input) {
       if (input.limit) {
-        return (yield* MessageV2.page({ sessionID: input.sessionID, limit: input.limit }).pipe(
+        return (yield* MessageV2.page({ ...input, limit: input.limit }).pipe( // chipmate_change
           Effect.provideService(Database.Service, database),
         )).items
       }
@@ -1332,7 +1332,7 @@ ${sideChatBoundary}` : sideChatBoundary,
       const result = [] as SessionV1.WithParts[]
       let before: string | undefined
       while (true) {
-        const page = yield* MessageV2.page({ sessionID: input.sessionID, limit: size, before }).pipe(
+        const page = yield* MessageV2.page({ ...input, limit: size, before }).pipe( // chipmate_change
           Effect.provideService(Database.Service, database),
         )
         if (page.items.length === 0) break
@@ -1382,7 +1382,7 @@ ${sideChatBoundary}` : sideChatBoundary,
 
     /** Finds the first message matching the predicate, searching newest-first. */
     const findMessage: Interface["findMessage"] = Effect.fn("Session.findMessage")(function* (sessionID, predicate) {
-      const size = 50
+      const size = colleagueSession(sessionID) ? 1 : 50 // chipmate_change - finding the current turn must not load unrelated shared tool output
       let before: string | undefined
       while (true) {
         const page = yield* MessageV2.page({ sessionID, limit: size, before }).pipe(

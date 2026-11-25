@@ -96,6 +96,7 @@ const listenEffect: (opts: ListenOptions) => Effect.Effect<EffectListener, unkno
     const address = yield* tcpAddress(state)
     const listenerUrl = makeURL(opts.hostname, address.port)
     const unpublishMdns = yield* setupMdns(opts, address.port, state.scope)
+    yield* ChipMateListener.maintainColleagueDiffs(state.scope) // chipmate_change
     url = listenerUrl
 
     return {

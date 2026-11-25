@@ -584,6 +584,7 @@
         "@chipmate/plugin-atomic-chat": "workspace:*",
         "@chipmate/sandbox": "workspace:*",
         "@chipmate/sdk": "workspace:*",
+        "@chipmate/skill-spec": "workspace:*",
         "@clack/prompts": "1.0.0-alpha.1",
         "@effect/opentelemetry": "catalog:",
         "@effect/platform-node": "catalog:",

@@ -54,7 +54,7 @@ export const experimentalHandlers = HttpApiBuilder.group(InstanceHttpApi, "exper
     const flags = yield* RuntimeFlags.Service
 
     const capabilities = Effect.fn("ExperimentalHttpApi.capabilities")(function* () {
-      return { backgroundSubagents: flags.experimentalBackgroundSubagents }
+      return { backgroundSubagents: flags.experimentalBackgroundSubagents, promptSubmissionStop: true as const } // chipmate_change
     })
 
     const getConsole = Effect.fn("ExperimentalHttpApi.console")(function* () {

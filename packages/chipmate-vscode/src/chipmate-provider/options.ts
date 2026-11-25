@@ -4,6 +4,7 @@ import type { SessionForkCoordinator } from "../services/session-fork/coordinato
 
 export type ChipMateProviderOptions = {
   projectDirectory?: string | null
+  initialPanel?: { view: "settings" | "profile"; tab?: string; operationId?: string }
   platform?: string
   snapshotInitialization?: "wait"
   slimEditMetadata?: boolean

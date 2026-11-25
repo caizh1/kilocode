@@ -16,6 +16,7 @@ import { ChipMateSession } from "@/chipmate/session"
 import { ChipMateSessionMessageOrder } from "@/chipmate/session/message-order"
 import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue"
 import { ChipMateCompactionStatus } from "@/chipmate/session/compaction-status"
+import { colleagueSession } from "@/chipmate/session/colleague-history"
 import { Permission } from "@/permission"
 import { PermissionProvenance } from "@/chipmate/permission/provenance"
 import { Question } from "@/question"
@@ -229,7 +230,9 @@ export namespace ChipMateSessionPrompt {
     const state = yield* input.status.get(input.sessionID)
     if (state.type !== "idle") return
 
-    const msgs = yield* input.sessions.messages({ sessionID: input.sessionID, limit: 4 })
+    const msgs = yield* input.sessions.messages({
+      sessionID: input.sessionID, limit: 4, bodyLimit: colleagueSession(input.sessionID) ? 4 * 1024 : undefined,
+    })
     const stale = msgs.findLast((message) => {
       if (message.info.role !== "user" || !message.parts.some((part) => part.type === "compaction")) return false
       const value = ChipMateCompactionStatus.value(ChipMateCompactionStatus.find(message.parts))
@@ -262,7 +265,9 @@ export namespace ChipMateSessionPrompt {
       const state = yield* input.status.get(input.sessionID)
       if (state.type !== "idle") return
 
-      const msgs = yield* input.sessions.messages({ sessionID: input.sessionID, limit: 2 })
+      const msgs = yield* input.sessions.messages({
+        sessionID: input.sessionID, limit: 2, bodyLimit: colleagueSession(input.sessionID) ? 4 * 1024 : undefined,
+      })
       const tail = msgs.at(-1)
       if (!tail || tail.info.role !== "assistant") return
       if (tail.info.finish !== "error" || tail.info.error) return

@@ -1,6 +1,6 @@
 import { randomBytes } from "crypto"
 import { existsSync } from "fs"
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "fs/promises"
+import { mkdir, readFile, readdir, rm, stat } from "fs/promises"
 import path from "path"
 import pLimit from "p-limit"
 import type { EmbeddingRuntimeProfile } from "../interfaces/embedder"
@@ -13,6 +13,7 @@ import type {
 import type { VectorStoreCleanupStats } from "../interfaces/cleanup"
 import { validateEmbeddingBatch } from "../embedding-quality"
 import { EmbeddingRuntimeStore } from "../embedding-runtime-store"
+import { writeIndexMetadata } from "../write-index-metadata"
 import { Log } from "../../util/log"
 import { LanceDBVectorStore } from "./lancedb-vector-store"
 import {
@@ -404,9 +405,7 @@ export class SafeLanceDBVectorStore implements IVectorStore {
     }
     await this.runtime.save(this.profile)
     await mkdir(this.root, { recursive: true })
-    const temp = `${this.pointer}.${globalThis.crypto.randomUUID()}.tmp`
-    await writeFile(temp, JSON.stringify(manifest), "utf8")
-    await rename(temp, this.pointer)
+    await writeIndexMetadata(this.pointer, manifest)
     await rm(this.candidatePointer, { force: true })
     const previous = this.active
     this.active = store
@@ -513,17 +512,23 @@ export class SafeLanceDBVectorStore implements IVectorStore {
       samples: [...this.samples.values()],
     }
     await mkdir(this.root, { recursive: true })
-    const temp = `${this.candidatePointer}.${globalThis.crypto.randomUUID()}.tmp`
-    await writeFile(temp, JSON.stringify(manifest), "utf8")
-    await rename(temp, this.candidatePointer)
+    await writeIndexMetadata(this.candidatePointer, manifest)
   }
 
   private async createCandidate(reason: string): Promise<true> {
     const generation = createGenerationId()
     const store = this.store(generation)
-    await store.initialize()
-    this.candidateCreatedAt = new Date().toISOString()
-    await this.saveCandidate(generation)
+    try {
+      await store.initialize()
+      this.candidateCreatedAt = new Date().toISOString()
+      await this.saveCandidate(generation)
+    } catch (error) {
+      this.candidateCreatedAt = undefined
+      await Promise.resolve(store.close?.()).catch((cleanup) => log.warn("关闭未发布的索引失败", { cleanup }))
+      await rm(path.join(this.root, generation), { recursive: true, force: true })
+        .catch((cleanup) => log.warn("清理未发布的索引失败", { cleanup }))
+      throw error
+    }
     this.writer = store
     this.generation = generation
     this.candidate = true

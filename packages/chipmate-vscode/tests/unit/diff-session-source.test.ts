@@ -155,6 +155,20 @@ describe("createSessionDiffSource.fetch", () => {
 
     expect(calls).toEqual([{ sessionID: "s4", directory: undefined }])
   })
+
+  it("分享差异列表保留摘要，打开文件时才请求完整补丁", async () => {
+    const calls: unknown[] = []
+    const source = createSessionDiffSource("ses_colleague_example", async (request) => {
+      calls.push(request)
+      return [{ file: "example.ts", additions: 1, deletions: 1, patch: request.full ? modifiedPatch : "" }]
+    }, "/repo", async () => false)
+    expect((await source.fetch()).diffs[0]?.summarized).toBe(true)
+    expect((await source.fetchFile?.("example.ts"))?.patch).toBe(modifiedPatch)
+    expect(calls).toEqual([
+      { sessionID: "ses_colleague_example", directory: "/repo" },
+      { sessionID: "ses_colleague_example", directory: "/repo", file: "example.ts", full: true },
+    ])
+  })
 })
 
 describe("createSessionDiffSource descriptor", () => {

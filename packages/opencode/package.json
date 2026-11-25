@@ -46,6 +46,7 @@
     "@tsconfig/bun": "catalog:",
     "@types/bun": "catalog:",
     "@types/cross-spawn": "catalog:",
+    "@types/luxon": "catalog:",
     "@types/mime-types": "3.0.1",
     "@types/node": "catalog:",
     "@types/npm-package-arg": "6.1.4",
@@ -66,8 +67,7 @@
     "@opencode-ai/http-recorder": "workspace:*",
     "@babel/core": "7.28.4",
     "@standard-schema/spec": "1.0.0",
-    "@types/babel__core": "7.20.5",
-    "@types/luxon": "catalog:"
+    "@types/babel__core": "7.20.5"
   },
   "dependencies": {
     "@actions/core": "1.11.1",
@@ -102,6 +102,7 @@
     "@chipmate/plugin-atomic-chat": "workspace:*",
     "@chipmate/sandbox": "workspace:*",
     "@chipmate/sdk": "workspace:*",
+    "@chipmate/skill-spec": "workspace:*",
     "@clack/prompts": "1.0.0-alpha.1",
     "@effect/opentelemetry": "catalog:",
     "@effect/platform-node": "catalog:",
@@ -166,6 +167,7 @@
     "immer": "11.1.4",
     "jsonc-parser": "3.3.1",
     "mammoth": "1.12.0",
+    "luxon": "catalog:",
     "mime-types": "3.0.2",
     "minimatch": "10.0.3",
     "npm-package-arg": "13.0.2",
@@ -195,8 +197,7 @@
     "yargs": "18.0.0",
     "yauzl": "^3.4.0",
     "yazl": "^2.5.1",
-    "zod": "catalog:",
-    "luxon": "catalog:"
+    "zod": "catalog:"
   },
   "overrides": {
     "drizzle-orm": "catalog:"

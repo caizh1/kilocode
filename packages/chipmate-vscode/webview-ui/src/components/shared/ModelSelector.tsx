@@ -14,6 +14,8 @@ import {
   createUniqueId,
   onCleanup,
   Show,
+  lazy,
+  Suspense,
   createSelector,
   useContext,
   untrack,
@@ -53,7 +55,8 @@ import { searchMatch } from "../../utils/search-match"
 import { isInternalModelHidden } from "../../utils/internal-model-policy"
 import { isCustomProviderPackage } from "../../../../src/shared/provider-model"
 import { internalOfflineProviderDefaults } from "../../../../src/shared/internal-offline"
-import CustomProviderDialog from "../settings/CustomProviderDialog"
+
+const CustomProviderDialog = lazy(() => import("../settings/CustomProviderDialog"))
 
 // ---------------------------------------------------------------------------
 // Row / group key helpers — single source of truth for key formatting
@@ -621,7 +624,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   function configure() {
     setOpen(false)
     if (internalOfflineProviderDefaults()) {
-      dialog.show(() => <CustomProviderDialog />)
+      dialog.show(() => <Suspense fallback={<p role="status">{language.t("common.loading")}</p>}><CustomProviderDialog /></Suspense>)
       return
     }
     vscode.postMessage({ type: "openSettingsPanel", tab: "providers" })

@@ -1,3 +1,4 @@
+import type { ColleagueRequest } from "../../../../src/shared/colleague-messaging"
 import type { IndexStorageRequest } from "../../../../src/shared/index-storage"
 import type { RequestSessionSearchMessage } from "../../../../src/shared/session-mention"
 export type { RequestSessionSearchMessage } from "../../../../src/shared/session-mention"
@@ -61,6 +62,14 @@ export interface AbortRequest {
   operationId?: string
   messageID?: string
   sessionID: string
+}
+
+type StopSubmissionRequest = {
+  type: "stopSubmission"
+  messageID?: string
+  operationId: string
+  sessionID?: string
+  draftID?: string
 }
 
 export interface RevertSessionRequest {
@@ -128,10 +137,14 @@ export interface LoadMessagesRequest {
   mode?: MessageLoadMode
   before?: string
   limit?: number
+  requestId?: string
+  recoveryId?: string
 }
 
 export interface LoadSessionsRequest {
   type: "loadSessions"
+  requestId?: string
+  recoveryId?: string
 }
 
 export interface RequestSessionModelUsageMessage {
@@ -221,6 +234,7 @@ export interface SetOrganizationRequest {
 
 export interface WebviewReadyRequest {
   type: "webviewReady"
+  pageId?: string
   extensionVersion?: string
   motionBaseUri?: string
   reducedMotion?: boolean
@@ -1255,6 +1269,8 @@ export interface SaveCustomProviderMessage {
   config: ProviderConfig
   apiKey?: string
   apiKeyChanged?: boolean
+  label?: "only" | "unchanged"
+  baseline?: Record<string, unknown>
   activateModelID?: string
 }
 
@@ -1442,6 +1458,8 @@ export interface DismissAgentMigrationBannerMessage {
 }
 
 export type WebviewMessage =
+  | ColleagueRequest
+  | { type: "colleagueCancel"; id: string; keepPartial?: boolean }
   | IndexStorageRequest
   | { type: "preparePrAutopilot"; action: "bind" | "create"; url: string; head?: string; base?: string; title?: string; message?: string; sessionID?: string }
   | { type: "openMyPullRequests" }
@@ -1468,6 +1486,7 @@ export type WebviewMessage =
   | SessionSurfaceWebviewMessage
   | SendMessageRequest
   | AbortRequest
+  | StopSubmissionRequest
   | RevertSessionRequest
   | UnrevertSessionRequest
   | DeleteMessageRequest
@@ -1538,6 +1557,7 @@ export type WebviewMessage =
   | RequestSessionSearchMessage
   | RequestFilePickerMessage
   | RequestEditorReferenceMessage
+  | { type: "cancelTerminalContext"; requestId: string }
   | RequestTerminalContextMessage
   | RequestGitChangesContextMessage
   | ChatCompletionAcceptedMessage

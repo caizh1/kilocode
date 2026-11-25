@@ -158,9 +158,10 @@ describe("standalone Marketplace architecture", () => {
     expect(remove).not.toContain("McpMarketplaceItem")
   })
 
-  it("refreshes Skill caches without disposing active workspace sessions", () => {
+  it("refreshes Skill caches and verifies the exact installed copy", () => {
     expect(actions).toContain("client.chipmate.refreshSkills")
-    expect(panel).toContain("invalidateMarketplaceSkills(this.marketplaceCtx, selected.scope, dir)")
+    expect(panel).toContain("this.activateInstalledSkill(intent.skillId, selected.scope, dir, result.filePath)")
+    expect(panel).toContain("confirmMarketplaceSkillWrite(intent.skillId, result.skillWrite)")
     expect(panel).not.toContain("CLI skill invalidation after deep-link install failed")
     expect(bridge).toContain(".chipmate.refreshSkills")
     expect(bridge.indexOf(".chipmate.refreshSkills")).toBeLessThan(bridge.indexOf("await this.reply"))

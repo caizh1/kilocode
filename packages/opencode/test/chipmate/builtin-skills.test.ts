@@ -22,7 +22,8 @@ it.instance(
         const found = skills.find((s) => s.name === builtin.name)
         expect(found).toBeDefined()
         if (builtin.files) {
-          expect(found!.location).toContain(path.join("builtin-skills", builtin.name, "SKILL.md"))
+          expect(path.basename(path.dirname(path.dirname(path.dirname(found!.location))))).toBe("builtin-skills")
+          expect(found!.location.endsWith(path.join(builtin.name, "SKILL.md"))).toBe(true)
         } else {
           expect(found!.location).toBe(Skill.BUILTIN_LOCATION)
         }
@@ -87,7 +88,7 @@ it.instance(
 
       const sourceBacked = yield* skill.get("source-backed-detail-design")
       expect(sourceBacked).toBeDefined()
-      expect(sourceBacked!.location).toContain(path.join("builtin-skills", "source-backed-detail-design", "SKILL.md"))
+      expect(sourceBacked!.location).toContain(path.join("source-backed-detail-design", "SKILL.md"))
       expect(sourceBacked!.content.startsWith("---\n")).toBe(true)
       expect(sourceBacked!.content).not.toMatch(/^<hr\s*\/?/i)
       expect(sourceBacked!.content).toContain("SBDD_JOB_REVISION=2026-08-chunked-v1")

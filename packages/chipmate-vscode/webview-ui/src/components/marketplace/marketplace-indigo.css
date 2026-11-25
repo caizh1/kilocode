@@ -1,0 +1,339 @@
+:where(:root:not([data-chipmate-skin="night-city"]))
+  body.vscode-dark:not(.vscode-high-contrast, .vscode-high-contrast-light):has(.marketplace-view) {
+  :where(
+    .marketplace-view,
+    [data-slot="dialog-content"]:has(
+      .local-skill-import,
+      .install-modal-body,
+      .install-modal-result,
+      .dialog-confirm-body
+    ),
+    [data-component="select-content"]
+  ) {
+    --text-base: var(--titanium-text);
+    --text-strong: var(--titanium-text);
+    --text-weak: var(--titanium-muted);
+    --text-interactive-base: var(--chipmate-indigo-accent);
+    --surface-base-hover: var(--chipmate-indigo-hover);
+    --button-secondary-hover: var(--chipmate-indigo-hover);
+    --border-focus: var(--titanium-focus);
+    --vscode-focusBorder: var(--titanium-focus);
+    --border-hover: var(--titanium-focus);
+    --border-base: var(--titanium-line-strong);
+    --background-weak: var(--titanium-inset);
+    --background-stronger: var(--chipmate-indigo-card);
+    --surface-interactive-base: var(--chipmate-indigo-selection);
+    --text-on-interactive-base: var(--titanium-text);
+    --text-on-success-base: var(--vscode-testing-iconPassed, #79c997);
+    --border-success-base: color-mix(in srgb, var(--text-on-success-base) 45%, transparent);
+    color: var(--titanium-text);
+    accent-color: var(--chipmate-indigo-accent);
+
+    :is([data-component="button"], [data-slot="input-wrapper"], [data-slot="select-select-trigger"]) {
+      border-radius: 6px;
+    }
+
+    [data-component="button"][data-variant="primary"]:not(:where(.danger-btn, .aligned-marketplace-nav *)) {
+      font-weight: 600;
+    }
+
+    :is(button, [tabindex]):focus-visible {
+      outline: 2px solid var(--titanium-focus);
+      outline-offset: 2px;
+    }
+  }
+
+  .marketplace-view {
+    padding: 16px clamp(12px, 2vw, 24px);
+    background: var(--chipmate-indigo-canvas);
+
+    .marketplace-local-header {
+      align-items: center;
+      flex-direction: row;
+      flex-wrap: wrap;
+      gap: 12px 18px;
+      padding: 0 0 14px;
+      border: 0;
+      border-bottom: 1px solid var(--titanium-line);
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      backdrop-filter: none;
+    }
+
+    .marketplace-local-header__copy {
+      flex: 1 1 300px;
+
+      > div > :last-child {
+        white-space: normal;
+      }
+    }
+
+    .marketplace-local-header h1 {
+      margin: 0;
+      color: var(--titanium-text);
+      font-size: var(--chipmate-font-size-23);
+      font-weight: 600;
+      line-height: 1.25;
+    }
+
+    .marketplace-local-header__orb {
+      width: 28px;
+      height: 28px;
+      flex-basis: 28px;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      color: var(--chipmate-indigo-accent);
+
+      .codicon {
+        color: inherit;
+        font-size: var(--chipmate-font-size-22);
+      }
+    }
+
+    :where(
+      .marketplace-runtime-card,
+      .marketplace-card,
+      .aligned-marketplace-state,
+      .marketplace-batch-toolbar,
+      .marketplace-batch-result,
+      .marketplace-publication-result,
+      .aligned-marketplace [data-component="card"]:not([data-variant="error"], [data-variant="warning"])
+    ) {
+      background: var(--chipmate-indigo-card);
+      border-radius: 6px;
+      box-shadow: none;
+      backdrop-filter: none;
+    }
+
+    :where(
+      .marketplace-runtime-card,
+      .marketplace-card,
+      .marketplace-batch-result,
+      .marketplace-publication-result,
+      .aligned-marketplace
+        [data-component="card"]:not(.aligned-risk-panel, [data-variant="error"], [data-variant="warning"])
+    ) {
+      border-color: transparent;
+    }
+
+    .marketplace-runtime-card {
+      padding: 10px 14px;
+    }
+
+    .marketplace-tabs-root {
+      background: transparent;
+
+      [data-slot="tabs-trigger-wrapper"] {
+        border-radius: 6px;
+
+        &:has([data-selected]) {
+          background: var(--chipmate-indigo-selection);
+
+          [data-slot="tabs-trigger"] {
+            color: var(--chipmate-indigo-accent);
+          }
+        }
+      }
+    }
+
+    .aligned-marketplace {
+      padding-top: 0;
+    }
+
+    .aligned-marketplace-header {
+      padding: 0 0 8px;
+      border: 0;
+      border-bottom: 1px solid var(--titanium-line);
+      border-radius: 0;
+      background: transparent;
+    }
+
+    .aligned-marketplace-nav {
+      gap: 6px;
+
+      [data-component="button"] {
+        gap: 7px;
+        min-height: 32px;
+        padding-inline: 10px;
+      }
+
+      [data-component="button"][data-variant="primary"] {
+        background: var(--chipmate-indigo-selection);
+        color: var(--chipmate-indigo-accent);
+      }
+    }
+
+    .marketplace-list {
+      padding-top: 0;
+    }
+
+    .marketplace-search-field,
+    .marketplace-card-tags {
+      min-width: 0;
+    }
+
+    .marketplace-tag-filter {
+      border-radius: 6px;
+
+      [data-component="tag"] {
+        border-radius: inherit;
+        background: var(--chipmate-indigo-card);
+        color: var(--titanium-muted);
+        padding-inline: 8px;
+        text-transform: none;
+      }
+
+      &:hover [data-component="tag"] {
+        background: var(--chipmate-indigo-hover);
+        color: var(--titanium-text);
+      }
+
+      &.active [data-component="tag"] {
+        background: var(--chipmate-indigo-selection);
+        color: var(--chipmate-indigo-accent);
+      }
+    }
+
+    .marketplace-grid {
+      grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
+      max-width: none;
+    }
+
+    .marketplace-card {
+      padding: 14px;
+      overflow-wrap: anywhere;
+    }
+
+    .marketplace-card-footer {
+      flex-wrap: wrap;
+    }
+
+    .marketplace-card-actions {
+      flex: 0 1 auto;
+      flex-wrap: wrap;
+      margin-inline-start: auto;
+    }
+
+    :is(.marketplace-card-tags, .aligned-skill-tags) [data-component="tag"] {
+      border-radius: 4px;
+      background: var(--titanium-inset);
+      text-transform: none;
+    }
+
+    .marketplace-card[data-selected="true"] {
+      border-color: var(--chipmate-indigo-accent);
+      background: var(--chipmate-indigo-selection);
+    }
+
+    .marketplace-favorite-active {
+      color: var(--chipmate-indigo-accent);
+      background: var(--chipmate-indigo-selection);
+    }
+
+    .marketplace-skill-meta > span {
+      display: inline-flex;
+      align-items: center;
+      padding: 0;
+      border: 0;
+      background: none;
+    }
+
+    .aligned-skill-detail > [data-component="button"] {
+      align-self: flex-start;
+    }
+
+    .aligned-skill-hero h2 {
+      font-size: var(--chipmate-font-size-20);
+      font-weight: 600;
+    }
+
+    .aligned-skill-hero,
+    .aligned-skill-prose,
+    .aligned-skill-side [data-component="card"] {
+      padding: 14px;
+      overflow-wrap: anywhere;
+    }
+
+    @media (max-width: 480px) {
+      .marketplace-local-header__copy {
+        flex-basis: 100%;
+      }
+
+      :is(.marketplace-runtime-card__main, .marketplace-runtime-statuses, .marketplace-runtime-actions) {
+        align-items: center;
+        flex-direction: row;
+      }
+
+      .marketplace-runtime-status {
+        flex: 1 1 120px;
+      }
+
+      .marketplace-runtime-actions,
+      .marketplace-runtime-actions [data-component="button"] {
+        width: auto;
+      }
+
+      .marketplace-local-header h1 {
+        font-size: var(--chipmate-font-size-18);
+      }
+    }
+  }
+
+  [data-component="select-content"] {
+    border-color: var(--titanium-line-strong);
+    border-radius: 6px;
+  }
+
+  [data-component="dialog"]
+    [data-slot="dialog-content"]:has(
+      .local-skill-import,
+      .install-modal-body,
+      .install-modal-result,
+      .dialog-confirm-body
+    ) {
+    border: 1px solid var(--titanium-line-strong);
+    border-radius: 8px;
+    background: var(--chipmate-indigo-card);
+    backdrop-filter: none;
+
+    :is(
+      .local-skill-import__source,
+      .local-skill-import__result,
+      .local-skill-import__summary,
+      .local-skill-import__scope,
+      .local-skill-import__candidate
+    ) {
+      border-color: var(--titanium-line);
+      border-radius: 6px;
+      background: var(--titanium-inset);
+      box-shadow: none;
+      backdrop-filter: none;
+    }
+
+    .local-skill-import__steps li {
+      border-radius: 6px;
+    }
+
+    .local-skill-import__steps li.active {
+      border-color: transparent;
+      background: var(--chipmate-indigo-selection);
+      color: var(--chipmate-indigo-accent);
+      box-shadow: none;
+    }
+
+    .local-skill-import__orb:not(.success, .warning) {
+      border-color: transparent;
+      border-radius: 6px;
+      background: var(--chipmate-indigo-selection);
+      color: var(--chipmate-indigo-accent);
+      box-shadow: none;
+    }
+
+    :is(.local-skill-import__check, .local-skill-import__conflict) input {
+      accent-color: var(--chipmate-indigo-accent);
+    }
+  }
+}

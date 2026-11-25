@@ -4,6 +4,7 @@ import { ConflictError } from "../server/routes/instance/httpapi/errors"
 import { GlobalBus, type GlobalEvent } from "../bus/global"
 import { editorService } from "./editor-service"
 import { hasEditorExecutions } from "./editor-ownership"
+import { LABEL_HEADER } from "./server/provider-save-lifecycle"
 
 const conflict = () => new ConflictError({ message: "共享后端仍有请求或会话正在执行，请结束后重试设置变更。" })
 
@@ -95,9 +96,11 @@ export const editorRequest = <A, E, R>(work: Effect.Effect<A, E, R>) =>
     // 长连接与健康检查不占用有限请求计数；会话执行另有独立占位。
     if (request.method === "GET" && ["/global/health", "/health", "/global/event", "/event"].includes(route.path))
       return yield* work
+    // 只有全局配置处理器核验过的显示名更新能在会话执行期间写入。
+    const label = request.method === "PATCH" && route.path === "/global/config" && request.headers[LABEL_HEADER] === "1"
     return yield* Effect.acquireUseRelease(
       Effect.try({
-        try: () => gate.acquire(editorMaintenanceRoute(request.method, route.path)),
+        try: () => gate.acquire(!label && editorMaintenanceRoute(request.method, route.path)),
         catch: () => conflict(),
       }),
       (release) => {

@@ -85,7 +85,9 @@ describe("agent requirement helpers", () => {
     expect(requirementDirectory({ ...base, requested: "/repo/.chipmate/worktrees/one", sessionID: "session-1" })).toBe(
       "/repo/.chipmate/worktrees/one",
     )
-    expect(requirementDirectory({ ...base, requested: "/repo/.chipmate/worktrees/two" })).toBe("/repo/.chipmate/worktrees/two")
+    expect(requirementDirectory({ ...base, requested: "/repo/.chipmate/worktrees/two" })).toBe(
+      "/repo/.chipmate/worktrees/two",
+    )
     expect(requirementDirectory({ ...base, requested: "/other" })).toBeUndefined()
   })
 
@@ -142,6 +144,25 @@ describe("AgentRequirementsController", () => {
     expect(
       posts.filter((message) => (message as { type?: string }).type === "agentRequirementsInvalidated"),
     ).toHaveLength(1)
+  })
+
+  it("手动补齐 Skill 后原会话发送时重新核对缺失项", async () => {
+    const posts: unknown[] = []
+    let installed = false
+    const backend = client(() =>
+      result({
+        state: installed ? "ready" : "blocked",
+        skills: [{ name: "openspec-propose", status: installed ? "ready" : "missing" }],
+      }),
+    )
+    const requirements = controller({ api: backend.api, posts })
+    await requirements.fetch({ agent: "demo", directory: root })
+    expect(posts.at(-1)).toMatchObject({ result: { state: "blocked" } })
+    installed = true
+    await expect(requirements.assertAgentRequirements("demo", root)).resolves.toBeUndefined()
+    await requirements.fetch({ agent: "demo", directory: root })
+    expect(posts.at(-1)).toMatchObject({ result: { state: "ready" } })
+    expect(backend.calls).toHaveLength(2)
   })
 
   it("posts scope mismatch errors for inactive directories", async () => {

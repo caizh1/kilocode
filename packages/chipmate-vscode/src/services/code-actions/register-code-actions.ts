@@ -120,15 +120,16 @@ export function registerCodeActions(
     registerEnterpriseCommand("chipmate.v2.addToContext", async () => {
       const ctx = getEditorContext()
       if (!ctx) return
+      const folder = vscode.workspace.getWorkspaceFolder(ctx.uri)
       const prompt = createPrompt("ADD_TO_CONTEXT", {
-        filePath: ctx.filePath,
+        filePath: (vscode.workspace.workspaceFolders?.length ?? 0) > 1 ? ctx.uri.fsPath : ctx.filePath,
         startLine: String(ctx.startLine),
         endLine: String(ctx.endLine),
         selectedText: ctx.selectedText,
       })
       const view = target()
       if (!(await revealTarget(view))) return
-      view.postMessage({ type: "appendChatBoxMessage", text: prompt })
+      view.postMessage({ type: "appendChatBoxMessage", text: prompt, workspaceFolder: folder?.uri.fsPath })
     }),
 
     registerEnterpriseCommand(

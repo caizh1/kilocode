@@ -1,9 +1,11 @@
+import type { LocalImportRegistry } from "./local-import-registry"
+import type { SkillWriteVersion } from "@opencode-ai/core/chipmate/skill-write"
 import * as vscode from "vscode"
 import { randomUUID } from "crypto"
 import { MarketplaceApiClient } from "./api"
 import { MarketplacePaths } from "./paths"
 import { InstallationDetector, type CliSkill } from "./detection"
-import { MarketplaceInstaller } from "./installer"
+import { MarketplaceInstaller, type MarketplaceInstallerOptions } from "./installer"
 import { mergeMarketplaceSkills } from "./skills"
 import { findSkillInstance, listSkillInstances, reconcileSkillInstances } from "./skill-instances"
 import { isInternalOfflineBuild } from "../../shared/internal-offline"
@@ -55,17 +57,17 @@ export class MarketplaceService {
   private installer: MarketplaceInstaller
   private scans = new Map<string, Promise<MarketplaceRelevanceMetadata>>()
 
-  constructor(root?: string) {
+  constructor(root?: string, recovery?: MarketplaceInstallerOptions["recoverLegacy"]) {
     this.paths = new MarketplacePaths(root)
     this.api = new MarketplaceApiClient(marketplaceApiOptions())
     this.detector = new InstallationDetector(this.paths)
-    this.installer = new MarketplaceInstaller(this.paths)
+    this.installer = new MarketplaceInstaller(this.paths, { recoverLegacy: recovery })
   }
 
-  async recoverSkillTransactions(workspaces: readonly string[]): Promise<void> {
-    await this.installer.recoverSkillTransactions("global")
+  async recoverSkillTransactions(workspaces: readonly string[], registry?: LocalImportRegistry): Promise<void> {
+    await this.installer.recoverSkillTransactions("global", undefined, registry && ((id) => registry.version(id, "global")))
     for (const workspace of new Set(workspaces)) {
-      await this.installer.recoverSkillTransactions("project", workspace)
+      await this.installer.recoverSkillTransactions("project", workspace, registry && ((id) => registry.version(id, "project", workspace)))
     }
   }
 
@@ -202,6 +204,9 @@ export class MarketplaceService {
           { id: item.id, revision: item.revision!, sha256: item.sha256!, url: item.content },
           scope,
           workspace,
+          item.type === "skill" && item.instanceId && item.localSha256
+            ? { card: { sha256: item.localSha256, token: item.localWriteToken } }
+            : { absent: true },
         )
       : await this.installer.install(item, options, workspace)
 
@@ -233,12 +238,17 @@ export class MarketplaceService {
     })
   }
 
+  skillWriteSnapshot(id: string, scope: "project" | "global", workspace?: string) {
+    return this.installer.skillWriteSnapshot(id, scope, workspace)
+  }
+
   installVerifiedSkill(
     item: { id: string; revision: number; sha256: string; url: string },
     scope: "project" | "global",
     workspace?: string,
+    snapshot?: SkillWriteVersion,
   ): Promise<InstallResult> {
-    return this.installer.installVerifiedSkill(item, scope, workspace)
+    return this.installer.installVerifiedSkill(item, scope, workspace, { snapshot })
   }
 
   consumeInstallIntent(token: string, apiKey: string) {
@@ -285,7 +295,7 @@ export class MarketplaceService {
   ): Promise<RemoveResult> {
     const result = await this.installer.remove(item, scope, workspace, location)
 
-    if (result.success) {
+    if (result.success && item.type !== "skill") {
       vscode.window.showInformationMessage(`Successfully removed ${item.name}`)
     }
 

@@ -1,10 +1,12 @@
 import { cancellable, pause, LOGIN_WAIT_MS, LoginRecoveryError } from "@opencode-ai/core/chipmate/login-recovery"
 import { join } from "node:path"
+import { EnterprisePresence } from "./enterprise-presence"
 import { AiStatistics } from "./ai-statistics"
 import type { AiStatisticsState } from "@opencode-ai/core/chipmate/ai-record"
 import * as vscode from "vscode"
-import { MarketplaceLoginError, sharedMarketplaceAuth } from "./marketplace/auth"
-import type { EnterpriseDeviceAuthorization } from "../shared/enterprise-auth"
+import { MarketplaceLoginError, MarketplaceReauthenticationRequired, renewalAt, sharedMarketplaceAuth } from "./marketplace/auth"
+import type { EnterpriseDeviceAuthorization, EnterpriseLoginPhase } from "../shared/enterprise-auth"
+import { editorAccount } from "@opencode-ai/core/chipmate/editor-service"
 import { resolveChipmateServer } from "./chipmate-server"
 import { AiRelay } from "./ai-relay"
 import { relayFetch } from "@opencode-ai/core/chipmate/ai-relay"
@@ -16,6 +18,11 @@ export type LoginState = {
   name?: string
   error?: string
   expired?: boolean
+  phase?: EnterpriseLoginPhase
+  accountScope?: string
+  loggedOut?: boolean
+  requestId?: string
+  reauthenticate?: boolean
   device?: EnterpriseDeviceAuthorization
   statistics?: AiStatisticsState
 }
@@ -54,7 +61,7 @@ export async function initializeEnterpriseLogin(context: vscode.ExtensionContext
 }
 class EnterpriseLogin {
   private readonly auth
-  private state: LoginState = { authenticated: false }
+  private state: LoginState = { authenticated: false, phase: "checking" }
   private readonly changed = new vscode.EventEmitter<LoginState>()
   readonly onDidChange = this.changed.event
   private readonly credentialsChanged = new vscode.EventEmitter<void>()
@@ -63,6 +70,7 @@ class EnterpriseLogin {
   private recovery?: Promise<NonNullable<EnterpriseLogin["verified"]>>
   readonly relay: AiRelay
   readonly statistics: AiStatistics
+  private readonly presence = new EnterprisePresence()
   private verified?: {
     token: string
     server: string
@@ -70,13 +78,15 @@ class EnterpriseLogin {
     name: string
     generation: number
     expiresAt: number
+    renewAt: number
+    renewalId: string
   }
-  private renewal?: ReturnType<typeof setInterval>
+  private renewal?: ReturnType<typeof setTimeout>
+  private attached?: string
   private actor: string | undefined
-  private pending:
-    | Promise<{ token: string; server: string; userId: string; name: string; generation: number; expiresAt: number }>
-    | undefined
+  private pending?: Promise<NonNullable<EnterpriseLogin["verified"]>>
   private loggingOut = false
+  private logoutPending = false
   private disposed = false
   private loginRun?: Promise<void>
   private epoch = 0
@@ -109,11 +119,7 @@ class EnterpriseLogin {
     await this.statistics.start().catch(() => {
       this.statistics.state.error = "统计存储不可用，AI 调用继续"
     })
-    this.renewal = setInterval(() => {
-      if (this.loggingOut || this.loginRun || (this.verified && this.verified.expiresAt - Date.now() > 45000)) return
-      void this.refresh().catch(() => undefined)
-    }, 15000)
-    this.renewal.unref()
+    this.schedule()
     this.status.command = "chipmate.v2.ldap.login"
     this.status.text = "$(account) LDAP 登录"
     this.status.show()
@@ -139,14 +145,15 @@ class EnterpriseLogin {
         if (event.affectsConfiguration("chipmate.v2.chipmateServer.baseUrl")) this.clear()
       }),
       this.context.secrets.onDidChange((event) => {
-        if (!event.key.startsWith("chipmate.v2.marketplace.ldap.") || (event.key.endsWith("active-origin") || event.key.endsWith("refresh-pending"))) return
+        if (!this.auth.matchesCredentialEvent(event.key) || this.loggingOut) return
+        const epoch = this.epoch
         void this.auth
           .user()
           .then((user) => {
-            if (this.disposed) return
+            if (this.disposed || epoch !== this.epoch) return
             if (
-              this.state.authenticated &&
-              (!user || (user.id ? user.id !== this.actor : user.name !== this.state.name))
+              this.actor &&
+              (!user || (user.id && user.id !== this.actor))
             ) {
               this.clear()
               return
@@ -155,10 +162,41 @@ class EnterpriseLogin {
             if (user && !this.loggingOut && !this.loginRun)
               void this.refresh().catch(() => undefined)
           })
-          .catch(() => this.clear())
+          .catch(() => {
+            if (epoch === this.epoch && !this.disposed) this.checkRenewal()
+          })
       }),
     )
+    this.checkRevocations()
     void this.require().catch(() => undefined)
+  }
+
+  private schedule() {
+    clearTimeout(this.renewal)
+    if (this.disposed) return
+    // 重试用固定间隔。下一代的实际续期时点由签发有效期决定。
+    const until = (this.verified?.renewAt ?? 0) - Date.now()
+    this.renewal = setTimeout(() => {
+      this.checkRenewal()
+      this.schedule()
+    }, until > 0 ? Math.min(until, 15_000) : this.state.phase === "required" ? 15_000 : 5_000)
+    this.renewal.unref()
+  }
+
+  checkRenewal() {
+    if (this.disposed || this.loggingOut || this.loginRun) return
+    this.checkRevocations()
+    if (this.verified && !this.retireLoggedOutCredentials() && this.verified.renewAt > Date.now()) return
+    void this.require().catch(() => undefined)
+  }
+
+  confirmCliCredentials(token: string) {
+    if (this.verified?.token !== token || this.loggingOut) return
+    this.attached = token
+    if (!this.state.authenticated || this.state.phase !== "recovering") return
+    diagnostic("共享 CLI 已接收 LDAP 凭据", { requestId: this.state.requestId, phase: "cli-attached" }, "INFO", "auth.ldap")
+    this.state = { ...this.state, phase: "ready", error: undefined }
+    this.changed.fire(this.snapshot())
   }
   login() {
     if (this.loginRun) return this.loginRun
@@ -176,22 +214,61 @@ class EnterpriseLogin {
     return pending
   }
   private async authenticate() {
+    const epoch = this.epoch
+    const controller = new AbortController()
+    let deadline = performance.now() + LOGIN_WAIT_MS
+    const timer = setInterval(() => {
+      if (this.auth.deviceAuthorization()) deadline = performance.now() + LOGIN_WAIT_MS
+      deadline = Math.max(deadline, this.auth.deviceCommitDeadline ?? 0)
+      if (performance.now() >= deadline)
+        controller.abort(new LoginRecoveryError("LDAP_WAIT_TIMEOUT", this.recoveryMessage()))
+    }, 1_000)
     try {
       secure(resolveChipmateServer().baseUrl)
-      if (!(await this.auth.access(true))) {
-        this.clear("已取消登录，可重新登录")
+      const signal = AbortSignal.any([controller.signal, this.lifetime.signal])
+      const verified = this.verified
+      const token = await this.retryLogin(() => verified && verified.expiresAt <= Date.now()
+        ? this.auth.reauthenticate(verified.renewalId, signal)
+        : this.auth.access(true, signal), epoch, signal)
+      if (epoch !== this.epoch) return
+      if (!token) {
+        if (this.actor) this.recovering("已取消登录，可重新登录", true)
+        else this.clear("已取消登录，可重新登录")
         return
       }
-      await this.require()
+      await this.retryLogin(() => this.refresh(), epoch, signal)
     } catch (error) {
+      if (epoch !== this.epoch) return
+      const message = error instanceof MarketplaceLoginError || error instanceof LoginRecoveryError
+        ? error.message
+        : "登录未完成，请检查服务连接和凭据存储，或导出诊断"
       diagnostic("LDAP 登录失败", {
-        reason: error instanceof MarketplaceLoginError ? error.message : "服务连接或凭据存储失败",
+        ...this.auth.recoveryStage,
+        reason: message,
         platform: process.platform,
         remoteName: vscode.env.remoteName ?? "local",
       }, "ERROR", "auth.ldap")
-      this.clear(
-        error instanceof MarketplaceLoginError ? error.message : "登录未完成，请检查服务连接和凭据存储，或导出诊断",
-      )
+      if (this.actor && (this.state.reauthenticate || error instanceof MarketplaceReauthenticationRequired ||
+          error instanceof LoginRecoveryError && error.code !== "LDAP_REQUIRED")) this.recovering(message, true)
+      else if (error instanceof LoginRecoveryError && error.code === "LDAP_WAIT_TIMEOUT") {
+        this.state = { authenticated: false, phase: "recovering", error: message, reauthenticate: true }
+        this.changed.fire(this.snapshot())
+      } else this.clear(message)
+    } finally {
+      clearInterval(timer)
+    }
+  }
+  private async retryLogin<T>(request: () => Promise<T>, epoch: number, signal: AbortSignal): Promise<T> {
+    while (true) {
+      signal.throwIfAborted()
+      if (epoch !== this.epoch) throw new LoginRecoveryError("LDAP_REQUIRED", "登录上下文已改变")
+      try {
+        return await cancellable(request(), signal)
+      } catch (error) {
+        if (signal.aborted || !(error instanceof LoginRecoveryError) || error.code !== "LDAP_RETRY") throw error
+        if (this.actor) this.recovering(error.message, true)
+        await pause(1_000, signal)
+      }
     }
   }
   openBrowser() {
@@ -211,40 +288,52 @@ class EnterpriseLogin {
     this.auth.cancelDeviceLogin()
   }
   async logout() {
+    if (this.loggingOut) return
     const actor = this.verified
     this.loggingOut = true
-    this.clear()
-    if (actor && actor.expiresAt > Date.now()) {
-      const signal = AbortSignal.timeout(2000)
-      const upload = async () => {
-        await this.statistics.flush(true, signal, actor)
-        if (!signal.aborted) await this.statistics.flush(true, signal, actor)
-      }
-      await Promise.race([
-        upload(),
-        new Promise<void>((resolve) => {
-          signal.addEventListener("abort", () => resolve(), { once: true })
-        }),
-      ])
-    }
+    this.clear("正在退出 LDAP…", true)
     try {
-      await this.auth.logout()
+      const complete = await this.auth.logout(actor)
+      this.logoutPending = !complete
+      this.clear(complete ? undefined : "本机已退出，服务端撤销待同步")
+    } catch {
+      this.clear("退出未完成，无法保存本机退出状态，请重试")
     } finally {
       this.loggingOut = false
     }
   }
-  clear(error?: string) {
-    this.auth.cancelDeviceLogin()
+
+  private checkRevocations() {
+    void this.auth.flushLogout().then((complete) => {
+      if (this.disposed || this.loggingOut || this.state.phase !== "required") return
+      if (this.logoutPending === !complete) return
+      this.logoutPending = !complete
+      this.clear(complete ? undefined : "本机已退出，服务端撤销待同步")
+    }).catch(() => {
+      diagnostic("LDAP 服务端撤销待同步", { phase: "revoke" }, "WARN", "auth.ldap")
+    })
+  }
+
+  private retireLoggedOutCredentials() {
+    const verified = this.verified
+    if (!verified || !this.auth.isLoggedOut(verified.server, verified.renewalId)) return false
+    this.clear(undefined, true)
+    return true
+  }
+  clear(error?: string, loggedOut = false) {
+    void this.presence.close()
+    this.auth.invalidate()
     this.lifetime.abort(new LoginRecoveryError("LDAP_REQUIRED", "登录上下文已结束"))
     this.lifetime = new AbortController()
     this.recovery = undefined
     this.epoch++
     this.actor = undefined
+    this.attached = undefined
     this.verified = undefined
     this.pending = undefined
     this.relay.cancel()
     this.statistics.cancelUpload()
-    this.state = { authenticated: false, ...(error ? { error } : {}) }
+    this.state = { authenticated: false, phase: "required", ...(error ? { error } : {}), ...(loggedOut ? { loggedOut } : {}) }
     this.status.text = "$(account) LDAP 登录"
     this.credentialsChanged.fire()
     this.changed.fire(this.snapshot())
@@ -252,7 +341,14 @@ class EnterpriseLogin {
   require(signal?: AbortSignal) {
     if (this.disposed || this.loggingOut)
       return Promise.reject(new LoginRecoveryError("LDAP_REQUIRED", "登录上下文已结束"))
-    if (this.verified && this.verified.expiresAt > Date.now()) return Promise.resolve(this.verified)
+    const verified = this.verified
+    if (this.retireLoggedOutCredentials())
+      return Promise.reject(new LoginRecoveryError("LDAP_REQUIRED", "LDAP 已退出"))
+    if (verified && verified.expiresAt > Date.now()) {
+      if (verified.renewAt <= Date.now() && !this.loginRun) void this.refresh().catch(() => undefined)
+      return Promise.resolve(verified)
+    }
+    if (this.actor && this.state.phase === "ready") this.recovering("正在恢复 LDAP 登录")
     const pending = this.recovery ??= this.recover(this.lifetime.signal).finally(() => {
       if (this.recovery === pending) this.recovery = undefined
     })
@@ -266,21 +362,37 @@ class EnterpriseLogin {
         try { return await cancellable(this.refresh(), signal) }
         catch (error) {
           if (!(error instanceof LoginRecoveryError) || error.code !== "LDAP_RETRY") throw error
-          this.state = { ...this.state, error: "正在恢复 LDAP 登录" }
-          this.changed.fire(this.snapshot())
+          this.recovering(error.message)
           await pause(1000, signal)
         }
       }
     } catch (error) {
       if (timeout.aborted && !lifetime.aborted) {
-        if (!this.loginRun) {
-          this.state = { authenticated: false, expired: true, error: "等待 LDAP 登录恢复超时，请稍后重试" }
-          this.changed.fire(this.snapshot())
-        }
-        throw new LoginRecoveryError("LDAP_WAIT_TIMEOUT", "等待 LDAP 登录恢复超时，请稍后重试")
+        const message = this.recoveryMessage()
+        diagnostic("LDAP 等待超时", { ...this.auth.recoveryStage, code: "LDAP_WAIT_TIMEOUT", duration: LOGIN_WAIT_MS }, "WARN", "auth.ldap")
+        if (!this.loginRun) this.recovering(message)
+        throw new LoginRecoveryError("LDAP_WAIT_TIMEOUT", message)
       }
       throw error
     }
+  }
+
+  private recoveryMessage() {
+    const phase = this.auth.recoveryStage?.phase
+    if (phase === "read-credentials") return "读取 LDAP 凭据超时，正在等待 VS Code 凭据存储恢复"
+    if (phase === "save-credentials") return "保存 LDAP 凭据超时，正在等待 VS Code 凭据存储恢复"
+    if (phase === "lock" || phase === "checkpoint") return "同步其他窗口的 LDAP 凭据超时，正在重试"
+    if (phase === "refresh-http") return "等待 LDAP 认证服务响应超时"
+    return "等待 LDAP 登录恢复超时，请稍后重试"
+  }
+
+  private recovering(error: string, reauthenticate = this.state.reauthenticate === true) {
+    const requestId = this.auth.recoveryStage?.requestId ?? this.state.requestId
+    this.state = {
+      ...this.state, authenticated: false, expired: true, phase: "recovering",
+      error, requestId, reauthenticate,
+    }
+    this.changed.fire(this.snapshot())
   }
   private refresh() {
     if (this.pending) return this.pending
@@ -294,21 +406,20 @@ class EnterpriseLogin {
   private async resolve(epoch: number) {
     try {
       const server = secure(resolveChipmateServer().baseUrl)
-      const token = await this.auth.access(false)
-      if (!token) throw new LoginRecoveryError("LDAP_REQUIRED", "请先登录 LDAP")
-      const saved = await this.auth.snapshot()
+      const stored = await this.auth.credentials()
+      if (!stored) throw new LoginRecoveryError("LDAP_REQUIRED", "请先登录 LDAP")
+      const token = stored.accessToken
       // 设备授权和刷新响应中的身份已经由服务端验证，可从受保护存储恢复。
       const user =
-        saved?.accessToken === token && saved.user.id
-          ? { id: saved.user.id, displayName: saved.user.name }
+        stored.user.id
+          ? { id: stored.user.id, displayName: stored.user.name }
           : await this.fetchUser(server, token, epoch)
-      if (!user.id || !user.displayName || epoch !== this.epoch) throw new Error("登录上下文已改变")
+      this.assertIdentity(user, epoch, server, stored.renewalId)
       if (this.actor && this.actor !== user.id) {
         this.clear()
         throw new Error("登录账号已切换，请重新启动任务")
       }
-      const stored = await this.auth.snapshot()
-      if (!stored || stored.accessToken !== token || epoch !== this.epoch) throw new Error("登录上下文已改变")
+      if (stored.accessExpiresAt <= Date.now()) throw new LoginRecoveryError("LDAP_RETRY", "正在等待可用的 LDAP 凭据")
       this.actor = user.id
       const credentialsChanged = this.verified?.token !== token
       this.verified = {
@@ -318,27 +429,51 @@ class EnterpriseLogin {
         name: user.displayName,
         generation: epoch,
         expiresAt: stored.accessExpiresAt,
+        renewAt: renewalAt(stored),
+        renewalId: stored.renewalId,
       }
-      if (credentialsChanged) this.credentialsChanged.fire()
       const notify = this.state.error !== undefined || this.state.expired === true || !this.state.authenticated || this.state.name !== user.displayName
-      this.state = { authenticated: true, name: user.displayName }
+      const waiting = this.state.phase === "recovering" && !!this.attached && this.attached !== token
+      this.state = {
+        authenticated: true, name: user.displayName, phase: waiting ? "recovering" : "ready",
+        accountScope: editorAccount(server, user.id), requestId: this.state.requestId,
+        ...(waiting ? { error: "正在同步共享 CLI 凭据" } : {}),
+      }
       this.status.text = `$(account) ${user.displayName}`
+      this.schedule()
+      if (credentialsChanged) this.credentialsChanged.fire()
       if (notify) this.changed.fire(this.snapshot())
+      this.presence.update({ ...this.verified, familyId: stored.host?.familyId })
       void this.statistics.flush()
       return this.verified
     } catch (error) {
-      this.failed(error, epoch)
+      await this.failed(error, epoch)
       throw error
     }
   }
-  private failed(error: unknown, epoch: number) {
-    if (this.loginRun || epoch !== this.epoch || (this.verified && this.verified.expiresAt > Date.now())) return
-    const retry = error instanceof LoginRecoveryError && error.code === "LDAP_RETRY"
-    this.state = {
-      authenticated: Boolean(this.verified && retry), expired: true,
-      error: error instanceof LoginRecoveryError ? error.message : "登录已到期，请恢复连接并重新登录",
+  private assertIdentity(user: { id?: string; displayName?: string }, epoch: number, server: string, family: string): asserts user is { id: string; displayName: string } {
+    if (!user.id || !user.displayName || epoch !== this.epoch) throw new Error("登录上下文已改变")
+    if (this.auth.isLoggedOut(server, family)) throw new LoginRecoveryError("LDAP_REQUIRED", "LDAP 已退出")
+  }
+
+  private async failed(error: unknown, epoch: number) {
+    if (this.loginRun || epoch !== this.epoch) return
+    if (error instanceof MarketplaceReauthenticationRequired) {
+      if (!this.verified || this.verified.expiresAt <= Date.now()) this.recovering(error.message, true)
+      return
     }
-    this.changed.fire(this.snapshot())
+    if (error instanceof LoginRecoveryError && error.code === "LDAP_REQUIRED") {
+      if (this.state.phase !== "required" || this.actor) this.clear(error.message)
+      return
+    }
+    if (this.verified && this.verified.expiresAt > Date.now()) return
+    const recovery = this.verified && await this.auth.expiredRenewal(this.verified.renewalId).catch(() => undefined)
+    if (this.loginRun || epoch !== this.epoch) return
+    if (recovery) {
+      this.recovering("续期结果未确认，请重新登录", true)
+      return
+    }
+    this.recovering(error instanceof LoginRecoveryError ? error.message : "LDAP 登录暂时无法验证，正在恢复")
   }
   private async fetchUser(server: string, token: string, epoch: number) {
     const response = await fetch(`${server}/api/v1/auth/me`, {
@@ -352,6 +487,7 @@ class EnterpriseLogin {
     }
     return (await response.json()) as { id?: string; displayName?: string }
   }
+  shutdownPresence() { return this.presence.dispose() }
   isDisposing() { return this.disposed }
   dispose() {
     this.disposed = true

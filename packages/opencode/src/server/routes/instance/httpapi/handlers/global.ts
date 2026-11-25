@@ -5,6 +5,7 @@ import { EffectBridge } from "@/effect/bridge"
 import { EventV2 } from "@opencode-ai/core/event"
 import { Installation } from "@/installation"
 import * as ProviderSave from "@/chipmate/server/provider-save-lifecycle" // chipmate_change
+import { isLegacyProviderSave } from "@/chipmate/provider/legacy-staged-auth" // chipmate_change
 import { disconnect } from "@/chipmate/server/sse" // chipmate_change
 import { disposeAllInstancesAndEmitGlobalDisposed } from "@/server/global-lifecycle"
 import { MemoryDebug } from "@/chipmate/memory-debug" // chipmate_change
@@ -14,6 +15,7 @@ import { Effect, Queue, Schema } from "effect"
 import * as Stream from "effect/Stream"
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder } from "effect/unstable/httpapi"
+import { HttpApiError } from "effect/unstable/httpapi" // chipmate_change
 import * as Sse from "effect/unstable/encoding/Sse"
 import { RootHttpApi } from "../api"
 import { GlobalUpgradeInput } from "../groups/global"
@@ -118,12 +120,33 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       return yield* config.getGlobal()
     })
 
+    // chipmate_change start - hot provider saves keep existing sessions and requests
+    const providerSave = Effect.fn("GlobalHttpApi.providerSave")(function* (ctx) {
+      const { operation, providerID, config: patch, credential, enable } = ctx.payload
+      if (!/^[a-zA-Z0-9._:-]{1,160}$/.test(operation) ||
+        !/^[a-zA-Z0-9_-]{1,120}$/.test(providerID) ||
+        ["__proto__", "constructor", "prototype"].includes(providerID) ||
+        Object.keys(patch).some((key) => !["provider", "model"].includes(key)) ||
+        Object.keys(patch.provider ?? {}).length !== 1 ||
+        !Object.hasOwn(patch.provider ?? {}, providerID) || !patch.provider?.[providerID] ||
+        (patch.model !== undefined && (typeof patch.model !== "string" || !patch.model.startsWith(`${providerID}/`))) ||
+        (credential.mode === "set" && (!credential.key.trim() || credential.key.length > 16_384))) {
+        return yield* new HttpApiError.BadRequest({})
+      }
+      const result = yield* config.updateGlobal(patch, { dispose: false, providerSave: {
+        id: providerID, enable, credential,
+      } })
+      return result.info
+    })
+    // chipmate_change end
     // chipmate_change start - ChipMate configuration saves own disposal and memory diagnostics
     const configUpdate = Effect.fn("GlobalHttpApi.configUpdate")(function* (ctx) {
       // chipmate_change start - correlate provider/settings saves without persisting request metadata
       const request = yield* HttpServerRequest.HttpServerRequest
       const operation = MemoryDebug.operation(request.headers)
-      const defer = ProviderSave.deferred(request.headers) // chipmate_change
+      const label = request.headers[ProviderSave.LABEL_HEADER] === "1"
+      if (label && !ProviderSave.labelOnly(ctx.payload)) return yield* new HttpApiError.BadRequest({})
+      const defer = !label && ProviderSave.deferred(request.headers)
       const keys = Object.keys(ctx.payload)
       const began = Date.now()
       yield* Effect.promise(() =>
@@ -131,8 +154,17 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       )
       // chipmate_change end
       // chipmate_change start - indexing settings are consumed by the indexing hot-reload path
-      const hot = isIndexingOnlyConfig(ctx.payload)
-      const result = yield* config.updateGlobal(ctx.payload, { ...ProviderSave.options(hot, defer), indexing: hot })
+      const indexing = isIndexingOnlyConfig(ctx.payload)
+      const hot = label || indexing
+      const providers = Object.keys(ctx.payload.provider ?? {})
+      const legacy = providers.length === 1 && isLegacyProviderSave(operation, defer) && ctx.payload.provider?.[providers[0]]
+        ? { id: providers[0], enable: true, credential: { mode: "preserve" as const }, legacyOperation: operation }
+        : undefined
+      // 兼容旧插件传回的全量禁用列表。锁内根据实际最新列表重新启用本次保存的供应商。
+      const { disabled_providers: _disabled, ...legacyPatch } = ctx.payload
+      const result = yield* config.updateGlobal(legacy ? legacyPatch : ctx.payload, {
+        ...ProviderSave.options(hot, defer), indexing, providerSave: legacy,
+      })
       // chipmate_change end
       // chipmate_change start
       if (result.changed && defer) {
@@ -253,6 +285,7 @@ export const globalHandlers = HttpApiBuilder.group(RootHttpApi, "global", (handl
       .handleRaw("event", event)
       .handle("configGet", configGet)
       .handle("configUpdate", configUpdate)
+      .handle("providerSave", providerSave) // chipmate_change
       .handle("dispose", dispose)
       .handleRaw("upgrade", upgradeRaw)
   }),

@@ -122,6 +122,7 @@ function instanceSkill(
     localScope: instance.scope,
     localLocation: instance.location,
     localSha256: instance.sha256,
+    localWriteToken: instance.writeToken ?? null,
     effective: instance.effective,
     ...(instance.shadowedBy ? { shadowedBy: instance.shadowedBy } : {}),
     uploadable: skillsFetched,

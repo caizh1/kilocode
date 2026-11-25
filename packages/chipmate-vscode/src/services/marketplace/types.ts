@@ -1,3 +1,4 @@
+import type { SkillWriteVersion } from "@opencode-ai/core/chipmate/skill-write"
 export interface McpParameter {
   name: string
   key: string
@@ -97,6 +98,7 @@ export interface SkillMarketplaceItem extends MarketplaceItemBase {
   instanceId?: string
   localLocation?: string
   localSha256?: string
+  localWriteToken?: string | null
   effective?: boolean
   shadowedBy?: string
 }
@@ -455,7 +457,10 @@ export interface BatchPublicationItem {
   error?: string
 }
 
+export type SkillWriteProof = SkillWriteVersion & { location: string }
+
 export interface InstallResult {
+  skillWrite?: SkillWriteProof
   success: boolean
   slug: string
   errorCode?: "skill-identity-mismatch"
@@ -465,6 +470,7 @@ export interface InstallResult {
 }
 
 export interface RemoveResult {
+  skillWrite?: SkillWriteProof
   success: boolean
   slug: string
   error?: string

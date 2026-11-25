@@ -160,6 +160,7 @@ export const AlignedSkillMarket = (props: Props) => {
               <Button
                 size="small"
                 variant={section() === item.id ? "primary" : "ghost"}
+                aria-current={section() === item.id ? "page" : undefined}
                 onClick={() => {
                   if (running()) return
                   props.onCloseDetail()
@@ -284,7 +285,7 @@ function SkillDetailView(props: {
               </div>
               <Show when={props.item}>
                 <div class="aligned-skill-actions">
-                  <Button size="small" onClick={() => props.install(props.item!)}>
+                  <Button size="small" variant="primary" onClick={() => props.install(props.item!)}>
                     {t("marketplace.card.install")}
                   </Button>
                   <Button size="small" variant="ghost" onClick={() => props.star(props.item!)}>

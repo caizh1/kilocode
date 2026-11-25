@@ -1,3 +1,4 @@
+import { submissionReceipts } from "./submission-receipts"
 import { createConversationRecorder } from "./conversation-trace"
 import type { ConversationTrace, WebviewTraceAck } from "../../../src/shared/conversation-trace"
 /**
@@ -42,7 +43,7 @@ interface VSCodeContextValue {
   hasConversationText: (id: string) => boolean
   conversationVisible: () => boolean
   traceConversationFrame: (record: ConversationTrace & { messageID: string }) => void
-  postMessage: (message: WebviewMessage) => void
+  postMessage: (message: WebviewMessage, account?: { scope?: string }) => void
   onMessage: (handler: (message: ExtensionMessage) => void) => () => void
   getState: <T>() => T | undefined
   setState: <T>(state: T) => void
@@ -56,6 +57,7 @@ const VSCodeContext = createContext<VSCodeContextValue>()
 export const VSCodeProvider: ParentComponent = (props) => {
   const api = getVSCodeAPI()
   const conversation = createConversationRecorder({ getState: () => api.getState(), setState: (state) => api.setState(state), postMessage: (message) => api.postMessage(message as unknown as WebviewMessage) })
+  const receipts = submissionReceipts(conversation.record)
   const handlers = new Set<(message: ExtensionMessage) => void>()
   const receivedText = new Map<string, "received" | "hidden" | "rendered">()
   const [conversationVisible, setConversationVisible] = createSignal(!document.hidden)
@@ -77,11 +79,18 @@ export const VSCodeProvider: ParentComponent = (props) => {
 
   // Listen for messages from the extension
   const messageListener = (event: MessageEvent) => {
-    const message = event.data as ExtensionMessage | WebviewTraceAck
+    const message = event.data as ExtensionMessage | WebviewTraceAck | { type: "diagnostics.sendReceived"; dispatchId: string }
+    if (message?.type === "diagnostics.sendReceived") {
+      receipts.receive(message.dispatchId)
+      return
+    }
     if (message?.type === "diagnostics.conversationAck") {
       conversation.acknowledge(message)
       return
     }
+    if ((message.type === "sendMessageAccepted" || message.type === "sendMessageFailed") && message.messageID) receipts.settle(message.messageID)
+    if (message.type === "sessionSurface.submissionResolved" && message.messageID &&
+      message.result !== "legacy-stop" && message.result !== "stop-unavailable") receipts.settle(message.messageID)
     if (message.type === "partUpdated") receiveText(message)
     if (message.type === "partsUpdated") for (const update of message.updates) receiveText(update)
     handlers.forEach((handler) => handler(message))
@@ -101,6 +110,7 @@ export const VSCodeProvider: ParentComponent = (props) => {
     window.removeEventListener("message", messageListener)
     document.removeEventListener("visibilitychange", visibility)
     handlers.clear()
+    receipts.dispose()
     conversation.dispose()
   })
 
@@ -115,17 +125,26 @@ export const VSCodeProvider: ParentComponent = (props) => {
       rememberText(record.messageID, status)
       conversation.record(record)
     },
-    postMessage: (message: WebviewMessage) => {
+    postMessage: (message: WebviewMessage, account) => {
       if ("operationId" in message && typeof message.operationId === "string" &&
-          ["sendMessage", "sendCommand", "importAndSend", "importAndSendCommand", "abort"].includes(message.type)) {
+          ["sendMessage", "sendCommand", "importAndSend", "importAndSendCommand", "abort", "stopSubmission"].includes(message.type)) {
+        const ordinary = message.type === "sendMessage" || message.type === "importAndSend"
+        const cancel = message.type === "abort" || message.type === "stopSubmission"
+        const dispatchId = cancel ? undefined :
+          receipts.start(message.operationId, "messageID" in message ? message.messageID : undefined, ordinary)
+        if (dispatchId) message = Object.assign({}, message, { dispatchId })
         conversation.record({
-          stage: message.type === "abort" ? "cancel-request" : "send-posted", operationId: message.operationId,
-          sessionID: "sessionID" in message ? message.sessionID : undefined,
+          stage: cancel ? "cancel-request" : "send-posted", requestId: dispatchId, operationId: "operationId" in message ? message.operationId : undefined,
+          sessionID: ("sessionID" in message ? message.sessionID : undefined) ??
+            (message.type === "stopSubmission" ? message.draftID : undefined),
           messageID: "messageID" in message ? message.messageID : undefined,
+          result: ordinary ? "普通消息" : undefined,
         })
       }
       const token = isSessionSurfaceMutation(message.type) ? sessionSurfaceCredential?.token : undefined
-      api.postMessage(token ? ({ ...message, sessionSurfaceToken: token } as unknown as WebviewMessage) : message)
+      const accountScope = account ? account.scope :
+        (api.getState() as { enterpriseAccountScope?: string } | undefined)?.enterpriseAccountScope
+      api.postMessage(Object.assign({}, message, { sessionSurfaceToken: token, accountScope }))
     },
     onMessage: (handler: (message: ExtensionMessage) => void) => {
       handlers.add(handler)
@@ -143,6 +162,28 @@ export const VSCodeProvider: ParentComponent = (props) => {
     },
   }
 
+  return <VSCodeContext.Provider value={value}>{props.children}</VSCodeContext.Provider>
+}
+
+export const AccountVSCodeProvider: ParentComponent<{ scope?: string; current: () => boolean }> = (props) => {
+  const vscode = useVSCode()
+  const account = { scope: props.scope }
+  let active = true
+  onCleanup(() => { active = false })
+  const current = () => active && props.current()
+  const value: VSCodeContextValue = {
+    ...vscode,
+    postMessage: (message) => { if (current()) vscode.postMessage(message, account) },
+    onMessage: (handler) => vscode.onMessage((message) => {
+      if (!current()) return
+      if ("accountScope" in message && message.accountScope !== account.scope) return
+      handler(message)
+    }),
+    setState: (state) => { if (current()) vscode.setState(state) },
+    setSessionSurfaceCredential: (credential) => {
+      if (current()) vscode.setSessionSurfaceCredential(credential)
+    },
+  }
   return <VSCodeContext.Provider value={value}>{props.children}</VSCodeContext.Provider>
 }
 

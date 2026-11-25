@@ -399,6 +399,7 @@ for (const item of targets) {
   const rootPath = path.resolve(dir, "../../node_modules/@opentui/core/parser.worker.js") // chipmate_change
   const parserWorker = fs.realpathSync(fs.existsSync(localPath) ? localPath : rootPath)
   const workerPath = "./src/cli/tui/worker.ts"
+  const colleagueWorkerPath = "./src/chipmate/session/colleague-snapshot-worker.ts" // chipmate_change
   const sessionExportWorkerPath = "./src/chipmate/session-export/worker.ts" // chipmate_change
   const indexingProcessName = item.os === "win32" ? "chipmate-indexer.exe" : "chipmate-indexer" // chipmate_change
   const codeGraphParserWorkerPath = "codegraph-parser-worker.mjs" // chipmate_change
@@ -434,7 +435,7 @@ for (const item of targets) {
     },
     // chipmate_change start - packages/app was removed; no embedded web UI
     files: {},
-    entrypoints: ["./src/index.ts", parserWorker, workerPath, sessionExportWorkerPath],
+    entrypoints: ["./src/index.ts", parserWorker, workerPath, sessionExportWorkerPath, colleagueWorkerPath],
     // chipmate_change end
     define: {
       FFF_LIBC: JSON.stringify(item.abi === "musl" ? "musl" : "gnu"),
@@ -442,6 +443,7 @@ for (const item of targets) {
       CHIPMATE_MODELS_DEV: generated.modelsData,
       OTUI_TREE_SITTER_WORKER_PATH: bunfsRoot + workerRelativePath,
       CHIPMATE_WORKER_PATH: workerPath,
+      CHIPMATE_COLLEAGUE_WORKER_PATH: colleagueWorkerPath, // chipmate_change
       CHIPMATE_SESSION_EXPORT_WORKER_PATH: sessionExportWorkerPath, // chipmate_change
       CHIPMATE_INDEXING_PROCESS_PATH: `'${indexingProcessName}'`, // chipmate_change
       CHIPMATE_CODEGRAPH_WORKER_PATH: codeGraphParserWorkerPath, // chipmate_change

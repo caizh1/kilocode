@@ -62,3 +62,37 @@ test("关闭只取消所属会话，迟到的历史不能复活，新一代仍�
   ])
   expect(provider.historyLoads.size).toBe(0)
 })
+
+test("设置页打开和关闭时不会重新分配聊天正文缓存", () => {
+  function panel(settings: boolean) {
+    const messages: ExtensionMessage[] = []
+    const provider = Object.assign(Object.create(ChipMateProvider.prototype), {
+      opts: settings ? { initialPanel: { view: "settings" } } : {},
+      isWebviewReady: true,
+      historyVisible: true,
+      postMessage: (message: ExtensionMessage) => messages.push(message),
+    }) as {
+      registerHistoryBudget(): void
+      postHistoryBudget(): void
+      historyBudget?: { dispose(): void }
+    }
+    return { provider, messages }
+  }
+
+  const chat = panel(false)
+  const settings = panel(true)
+  try {
+    chat.provider.registerHistoryBudget()
+    const initial = [...chat.messages]
+    expect(initial).toHaveLength(1)
+    settings.provider.registerHistoryBudget()
+    settings.provider.postHistoryBudget()
+    expect(chat.messages).toEqual(initial)
+    expect(settings.messages).toEqual([])
+    settings.provider.historyBudget?.dispose()
+    expect(chat.messages).toEqual(initial)
+  } finally {
+    settings.provider.historyBudget?.dispose()
+    chat.provider.historyBudget?.dispose()
+  }
+})

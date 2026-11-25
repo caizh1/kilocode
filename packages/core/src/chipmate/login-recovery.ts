@@ -8,8 +8,13 @@ export class LoginRecoveryError extends Error {
   }
 }
 
-export function cancellable<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted()
+export function cancellable<T>(pending: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return pending
+  if (signal.aborted) {
+    // 调用方传入的异步操作已经启动。取消后仍需消费迟到的拒绝，避免扩展宿主收到未处理异常。
+    void pending.catch(() => undefined)
+    signal.throwIfAborted()
+  }
   return new Promise<T>((resolve, reject) => {
     const abort = () => { signal.removeEventListener("abort", abort); reject(signal.reason) }
     signal.addEventListener("abort", abort, { once: true })

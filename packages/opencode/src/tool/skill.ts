@@ -34,9 +34,12 @@ export const SkillTool = Tool.define(
       parameters: Parameters,
       execute: (params: Schema.Schema.Type<typeof Parameters>, ctx: Tool.Context) =>
         Effect.gen(function* () {
-          const info = yield* skill
+          // chipmate_change start
+          const resolve = () => skill
             .require(params.name)
             .pipe(Effect.catchTag("Skill.NotFoundError", (error) => Effect.die(new Error(error.message))))
+          yield* resolve()
+          // chipmate_change end
 
           yield* ctx.ask({
             permission: "skill",
@@ -44,6 +47,7 @@ export const SkillTool = Tool.define(
             always: [params.name],
             metadata: {},
           })
+          const info = yield* resolve() // chipmate_change - pick up writes completed while waiting for permission
           // chipmate_change start - restore the canonical document root from persisted turns
           const messages = yield* Effect.gen(function* () {
             if (info.name !== "source-backed-detail-design") return ctx.messages

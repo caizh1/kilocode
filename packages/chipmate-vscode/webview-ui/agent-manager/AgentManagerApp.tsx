@@ -86,12 +86,7 @@ import {
   restoreTrackedTabs,
   trackedSessionInventory,
 } from "../src/utils/local-tabs"
-import {
-  deletePendingDraft,
-  discardPendingDraft,
-  isPendingSend,
-  promotePendingDraftDiscard,
-} from "../src/utils/draft-store"
+import { useDraftStore } from "../src/context/enterprise"
 import { reorderTabs, applyTabOrder, firstOrderedTitle } from "./tab-order"
 import { createTabOrderSync } from "./tab-order-sync"
 import { reportRemoteSessions, reportVisibleSession, visible } from "./remote-sessions"
@@ -195,6 +190,12 @@ const defaultBindings: Record<string, string> = {
 import { parseBindingTokens } from "./keybind-tokens"
 
 export const AgentManagerContent: Component = () => {
+  const {
+    deletePendingDraft,
+    discardPendingDraft,
+    isPendingSend,
+    promotePendingDraftDiscard,
+  } = useDraftStore()
   const internal = isInternalOfflineBuild()
   const { t } = useLanguage()
   const session = useSession()
