@@ -10,7 +10,7 @@ import { BlockedError as AgentRequirementError } from "@/chipmate/agent-requirem
 import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue" // chipmate_change
 import { acceptPrompt } from "@/chipmate/session/prompt-replay" // chipmate_change
 import { acceptCommand } from "@/chipmate/session/command-receipt" // chipmate_change
-import { traceConversationCancel } from "@/chipmate/session/conversation-diagnostics" // chipmate_change
+import { conversationDiagnostic, traceConversationCancel } from "@/chipmate/session/conversation-diagnostics" // chipmate_change
 import { CommandConflictError } from "@/chipmate/server/httpapi/command-error" // chipmate_change
 import { Database } from "@opencode-ai/core/database/database" // chipmate_change
 import { HistoryMigrationMaintenance } from "@/chipmate/history/maintenance" // chipmate_change
@@ -259,6 +259,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       params: { sessionID: SessionID }
       payload: { operationID?: string }
     }) {
+      const started = performance.now()
       HistoryMigrationMaintenance.assertAvailable()
       const original = yield* requireSession(ctx.params.sessionID)
       if (original.time.archived) return yield* new InvalidRequestError({ message: "主会话已归档" })
@@ -268,7 +269,10 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const side = yield* SessionError.mapFork(session.fork(input)).pipe(
         Effect.catchTag("NotFoundError", (error) => SessionError.mapStorageNotFound(Effect.fail(error))),
       )
-      yield* MessageV2.preloadSideContext(side.id).pipe(Effect.forkIn(scope))
+      conversationDiagnostic("side-created", {
+        operationId: input.operationID, sessionID: side.id, parentSessionID: original.id,
+        elapsed: performance.now() - started,
+      })
       return side
     })
     // chipmate_change end

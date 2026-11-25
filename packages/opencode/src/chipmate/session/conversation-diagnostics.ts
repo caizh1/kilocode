@@ -30,6 +30,8 @@ export function conversationDiagnostic(stage: string, input: {
   parentSessionID?: string
   directory?: string
   elapsed?: number
+  count?: number
+  partCount?: number
   attempt?: number
   hasText?: boolean
   role?: "user" | "assistant"
@@ -46,6 +48,6 @@ export function conversationDiagnostic(stage: string, input: {
     requestId: hash(input.requestId), operationId: hash(input.operationId),
     rootSessionID: hash(input.rootSessionID), parentSessionID: hash(input.parentSessionID),
     elapsed: input.elapsed === undefined ? undefined : Math.round(input.elapsed),
-    attempt: input.attempt, hasText: input.hasText, role: input.role, result: input.result,
+    count: input.count, partCount: input.partCount, attempt: input.attempt, hasText: input.hasText, role: input.role, result: input.result,
   })
 }

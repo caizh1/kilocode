@@ -1,4 +1,8 @@
 export const conversationStages = [
+  "side-open",
+  "side-input-ready",
+  "side-bound",
+  "side-send",
   "switch-click",
   "switch-save-skipped",
   "switch-skipped",

@@ -1,9 +1,18 @@
 import { afterAll, expect, test } from "bun:test"
+import { Effect, ManagedRuntime } from "effect"
+import { eq } from "drizzle-orm"
+import { memoMap } from "@opencode-ai/core/effect/memo-map"
+import { Database } from "@opencode-ai/core/database/database"
+import { MessageTable, PartTable } from "@opencode-ai/core/session/sql"
+import { AppNodeBuilderV1 } from "../../src/effect/app-node-builder-v1"
+import { ProviderV2 } from "@opencode-ai/core/provider"
+import { ModelV2 } from "@opencode-ai/core/model"
 import { HttpRouter } from "effect/unstable/http"
 import { createChipMateClient } from "@chipmate/sdk/v2/client"
 import { HttpApiApp } from "../../src/server/routes/instance/httpapi/server"
 import { ChipMateSessionPromptQueue } from "../../src/chipmate/session/prompt-queue"
-import { SessionID } from "../../src/session/schema"
+import type { MessageV2 } from "../../src/session/message-v2"
+import { MessageID, PartID, SessionID } from "../../src/session/schema"
 import { disposeAllInstances, tmpdir } from "../fixture/fixture"
 
 const directoryOptions = { throwOnError: true } as const
@@ -237,7 +246,7 @@ test("同一个父会话的两个历史版本在编辑与删除后仍分别可�
     git: true,
     init: async (folder) => {
       await Bun.write(`${folder}/opencode.json`, JSON.stringify({
-        enabled_providers: ["alibaba"], model: "alibaba/qwen-plus", permission: "allow",
+        enabled_providers: ["alibaba"], model: "alibaba/qwen-plus", permission: { "*": "allow" },
         provider: { alibaba: { options: { apiKey: "test-key", baseURL: `${model.url.origin}/v1` } } },
       }))
     },
@@ -306,5 +315,97 @@ test("同一个父会话的两个历史版本在编辑与删除后仍分别可�
   } finally {
     await server.dispose()
     model.stop(true)
+  }
+}, 30_000)
+
+test("多轮压缩后的侧聊只持久化分界，首发读取最后成功摘要和保留尾部", async () => {
+  const question = "验证侧聊的首条请求"
+  const prompt = Promise.withResolvers<string>()
+  const provider = Bun.serve({
+    port: 0, hostname: "127.0.0.1",
+    async fetch(request) {
+      const raw = JSON.stringify(await request.json())
+      if (raw.includes(question)) prompt.resolve(raw)
+      return response("已读取固定背景")
+    },
+  })
+  const database = ManagedRuntime.make(AppNodeBuilderV1.build(Database.node), { memoMap })
+  const server = HttpRouter.toWebHandler(HttpApiApp.routes, { disableLogger: true, memoMap })
+  try {
+    await using dir = await tmpdir({
+      git: true,
+      config: {
+        enabled_providers: ["alibaba"], model: "alibaba/qwen-plus", permission: { "*": "allow" },
+        provider: { alibaba: { options: { apiKey: "test-key", baseURL: `${provider.url.origin}/v1` } } },
+      },
+    })
+    const directory = dir.path
+    const client = createChipMateClient({
+      baseUrl: "http://localhost", directory,
+      fetch: ((request: Request) => server.handler(request, HttpApiApp.context)) as unknown as typeof fetch,
+    })
+    const parent = (await client.session.create({ directory, title: "四轮压缩的长会话" }, directoryOptions)).data
+    const source = SessionID.make(parent.id)
+    const count = 4_000
+    const successful = new Set([1_000, 2_000, 3_000, 3_988])
+    const failed = 3_996
+    const messages = Array.from({ length: count }, () => MessageID.ascending())
+    const model = { providerID: ProviderV2.ID.make("alibaba"), modelID: ModelV2.ID.make("qwen-plus") }
+    const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+    await database.runPromise(Database.Service.use(({ db }) =>
+      db.transaction((tx) => Effect.gen(function* () {
+        for (let start = 0; start < count; start += 100) {
+          const chunk = messages.slice(start, start + 100)
+          yield* tx.insert(MessageTable).values(chunk.map((id, offset): typeof MessageTable.$inferInsert => {
+            const index = start + offset
+            const time = index + 1
+            const data = index % 2 === 0
+              ? ({ role: "user", time: { created: time }, agent: "code", model } satisfies Omit<MessageV2.User, "id" | "sessionID">)
+              : ({ role: "assistant", time: { created: time, completed: time }, parentID: messages[index - 1]!,
+                  agent: "code", mode: "code", providerID: model.providerID, modelID: model.modelID,
+                  summary: successful.has(index - 1) || index - 1 === failed ? true : undefined,
+                  finish: index - 1 === failed ? undefined : "stop", tokens, cost: 0,
+                  path: { cwd: directory, root: directory } } satisfies Omit<MessageV2.Assistant, "id" | "sessionID">)
+            return { id, session_id: source, time_created: time, data }
+          })).run()
+          yield* tx.insert(PartTable).values(chunk.map((id, offset): typeof PartTable.$inferInsert => {
+            const index = start + offset
+            const data = successful.has(index) || index === failed
+              ? ({ type: "compaction", auto: true, tail_start_id: messages[index - 4] } satisfies Omit<MessageV2.CompactionPart, "id" | "messageID" | "sessionID">)
+              : { type: "text" as const, text: index === 3_989 ? "最近成功的摘要" :
+                  index === 3_984 ? "摘要保留的首条消息" : index < 3_984 ? "已压缩的旧正文" : `当前内容 ${index}` }
+            return { id: PartID.ascending(), session_id: source, message_id: id, time_created: index + 1, data }
+          })).run()
+        }
+      })).pipe(Effect.orDie),
+    ))
+    const operationID = crypto.randomUUID()
+    const open = async () => (await client.session.sideChat({
+      directory, sessionID: parent.id, operationID,
+    }, directoryOptions)).data
+    const [side, duplicate] = await Promise.all([open(), open()])
+    expect(side.id).toBe(duplicate.id)
+    const id = SessionID.make(side.id)
+    const counts = await database.runPromise(Database.Service.use(({ db }) => Effect.all([
+      db.select({ id: MessageTable.id }).from(MessageTable).where(eq(MessageTable.session_id, id)).all(),
+      db.select({ id: PartTable.id }).from(PartTable).where(eq(PartTable.session_id, id)).all(),
+    ]).pipe(Effect.orDie)))
+    expect(counts.map((set) => set.length)).toEqual([1, 1])
+    await client.session.promptAsync({
+      directory, sessionID: id, agent: "code", parts: [{ type: "text", text: question }],
+    }, directoryOptions)
+    const raw = await prompt.promise
+    expect(raw).toContain("最近成功的摘要")
+    expect(raw).toContain("摘要保留的首条消息")
+    expect(raw).not.toContain("已压缩的旧正文")
+    expect(raw.indexOf("最近成功的摘要")).toBeLessThan(raw.indexOf("摘要保留的首条消息"))
+    await eventually(async () => {
+      const own = await client.session.messages({ directory, sessionID: id, ownOnly: "true" }, directoryOptions)
+      return own.data.find((item) => item.parts.some((part) => part.type === "text" && part.text === "已读取固定背景"))
+    }, "侧聊自己的回复")
+  } finally {
+    await server.dispose()
+    await database.dispose()
+    provider.stop(true)
   }
 }, 30_000)

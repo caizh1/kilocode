@@ -1568,6 +1568,13 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         case "openMarketplacePanel":
           this.openMarketplacePanel(message.directory)
           break
+        case "sideChat.composerReady": {
+          const pending = this.opts.pendingSideChat
+          if (pending) this.recordStreamDiagnostic({
+            stage: "side-input-ready", operationId: pending.operationID, sessionID: pending.parent,
+          }, pending.directory)
+          break
+        }
         case "sideChat.composerSend":
           await this.sendEarlySideChat(message.text, message.messageID)
           break
@@ -2487,7 +2494,10 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         }
       }
       const operationID = this.sideChatOperations.get(source) ?? crypto.randomUUID()
-      if (!message.sideID) this.sideChatOperations.set(source, operationID)
+      if (!message.sideID) {
+        this.sideChatOperations.set(source, operationID)
+        this.recordStreamDiagnostic({ stage: "side-open", operationId: operationID, sessionID: source }, directory)
+      }
       const prepare = async () => {
         const connected = this.client
         const attemptGeneration = this.connectionGeneration
@@ -2515,6 +2525,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         "chipmate.v2.openPendingSideChat", {
           parent: source, operationID, directory, prepare, quote: selection,
           onBound: () => {
+            this.recordStreamDiagnostic({ stage: "side-bound", operationId: operationID, sessionID: source }, directory)
             if (this.sideChatOperations.get(source) === operationID) this.sideChatOperations.delete(source)
           },
         },
@@ -4473,6 +4484,8 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     if (!pending || !surface || this.earlySideSending || typeof text !== "string" || !text.trim() ||
         typeof messageID !== "string" || !/^msg_[a-f0-9]{48}$/.test(messageID)) return
     this.earlySideSending = true
+    const operationId = pending.operationID
+    this.recordStreamDiagnostic({ stage: "side-send", operationId, sessionID: pending.parent, messageID }, pending.directory)
     const generation = this.sideChatAccountGeneration
     try {
       const side = await this.preparedSideBackend

@@ -162,26 +162,31 @@ export namespace ChipMateSessionPromptQueue {
     if (ids?.size === 0) reservations.delete(sessionID)
   }
 
-  export function hasSnapshotScope(sessionID: SessionID) {
-    return targets.has(sessionID) || Boolean(reservations.get(sessionID)?.size)
+  export function historyVisibility(sessionID: SessionID, freeze = false) {
+    const reserved = freeze ? new Set(reservations.get(sessionID)) : reservations.get(sessionID) ?? new Set<MessageID>()
+    const target = targets.get(sessionID)
+    const pending = new Set(waiting.get(sessionID))
+    const known = freeze ? new Set(history.get(sessionID)) : history.get(sessionID)
+    const orderedLast = target ? new Set([target.base, ...target.extras]) : new Set<MessageID>()
+    return {
+      reserved, base: target?.base, pending, orderedLast,
+      hides(id: MessageID, time: number, baseTime?: number) {
+        if (!target || target.extras.has(id) || known?.has(id)) return false
+        const later = baseTime === undefined || time === baseTime ? id > target.base : time > baseTime
+        return pending.has(id) || later
+      },
+    }
   }
 
   export function scope(sessionID: SessionID, messages: MessageV2.WithParts[]) {
-    const reserved = reservations.get(sessionID)
-    const saved = reserved?.size ? messages.filter((item) => !reserved.has(item.info.id)) : messages
-    const target = targets.get(sessionID)
-    if (!target) return saved
+    const view = historyVisibility(sessionID)
+    const saved = view.reserved.size ? messages.filter((item) => !view.reserved.has(item.info.id)) : messages
+    if (!view.base) return saved
 
-    const pending = new Set(waiting.get(sessionID))
-    const known = history.get(sessionID)
-    const baseTime = saved.find((item) => item.info.id === target.base)?.info.time.created
-    const hidden = new Set(saved.flatMap(({ info }) => {
-      if (info.role !== "user" || target.extras.has(info.id) || known?.has(info.id)) return []
-      const later = baseTime === undefined || baseTime === info.time.created
-        ? info.id > target.base
-        : info.time.created > baseTime
-      return pending.has(info.id) || later ? [info.id] : []
-    }))
+    const baseTime = saved.find((item) => item.info.id === view.base)?.info.time.created
+    const hidden = new Set(saved.flatMap(({ info }) =>
+      info.role === "user" && view.hides(info.id, info.time.created, baseTime) ? [info.id] : [],
+    ))
     const visible = saved.filter((item) => {
       if (item.info.role === "user") return !hidden.has(item.info.id)
       if (item.info.role === "assistant") return !hidden.has(item.info.parentID)
@@ -197,7 +202,7 @@ export namespace ChipMateSessionPromptQueue {
     // follow-ups) plus their own turn's assistant messages to the end so the
     // request always ends with the queued user prompt (or its latest assistant
     // step).
-    const ownsID = (id: MessageID) => id === target.base || target.extras.has(id)
+    const ownsID = (id: MessageID) => view.orderedLast.has(id)
     const owns = (item: MessageV2.WithParts) => {
       if (item.info.role === "user") return ownsID(item.info.id)
       if (item.info.role === "assistant") return ownsID(item.info.parentID)

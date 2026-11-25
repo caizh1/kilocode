@@ -39,7 +39,8 @@ import { BackgroundProcess } from "@/chipmate/background-process"
 import * as SandboxInheritance from "@/chipmate/sandbox/inheritance"
 import { InteractiveTerminal } from "@/chipmate/interactive-terminal"
 import { ChipMateSession } from "@/chipmate/session"
-import { sideChatBoundary, sideChatKey, sideChatSource } from "@/chipmate/session/side-chat" // chipmate_change
+import { sideChatBoundary, sideChatKey, sideChatPart, sideChatSource, useSideSnapshot } from "@/chipmate/session/side-chat" // chipmate_change
+import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue" // chipmate_change
 import * as SideHistory from "@/chipmate/session/side-chat-history" // chipmate_change
 import { chipmateSessionFork } from "@/chipmate/session/fork-command"
 import { ChipMateSessionEvent } from "@/chipmate/session/event"
@@ -1021,10 +1022,15 @@ ${sideChatBoundary}` : sideChatBoundary,
         return yield* failFork(input, "invalid-boundary", "messageID and afterMessageID are mutually exclusive")
       }
 
+      const side = input.sideConversation
       if (sideChatSource(original.metadata)) {
         return yield* failFork(input, "invalid-boundary", "请从主会话创建新的侧边对话")
       }
-      const all = yield* messages({ sessionID: input.sessionID })
+      if (side && (original.directory !== ctx.directory || original.parentID || original.time.archived)) {
+        return yield* failFork(input, "invalid-boundary", "当前会话无法打开侧边对话")
+      }
+      const history = yield* messages({ sessionID: input.sessionID })
+      const all = side ? ChipMateSessionPromptQueue.scope(input.sessionID, history) : history
       const point = input.afterMessageID ?? input.messageID
       const index = point ? all.findIndex((item) => item.info.id === point) : -1
       if (point && index < 0) return yield* failFork(input, "invalid-boundary", `Fork boundary not found: ${point}`)
@@ -1101,11 +1107,13 @@ ${sideChatBoundary}` : sideChatBoundary,
         directory: ctx.directory,
         path: sessionPath(ctx.worktree, ctx.directory),
         workspaceID: original.workspaceID,
-        title: getForkedTitle(original.title),
+        title: side ? "侧边对话" : getForkedTitle(original.title),
         metadata: {
           ...baseMetadata,
           ...(operation && { [forkMetadataKey]: operation }),
+          ...(side && { [sideChatKey]: { sourceSessionID: original.id } }),
         },
+        ...(side && { agent: lastUser?.info.role === "user" ? lastUser.info.agent : original.agent, permission: original.permission }),
         model,
         sourceID: input.sessionID,
         sandboxFallback,
@@ -1120,10 +1128,10 @@ ${sideChatBoundary}` : sideChatBoundary,
         const graph = retained.map((item) => ({
           item,
           parts: item.parts
-            .map(ChipMateSession.prepareForkedPart)
+            .map(side ? sideChatPart : ChipMateSession.prepareForkedPart)
             .filter((part): part is SessionV1.Part => part !== undefined),
         }))
-        const frozenChildren = yield* ChipMateSession.freezeChildren({
+        const frozenChildren = side ? new Map() : yield* ChipMateSession.freezeChildren({
           messages: graph.map((entry) => ({ info: entry.item.info, parts: entry.parts })),
           ops: { get, messages },
         })
@@ -1139,6 +1147,10 @@ ${sideChatBoundary}` : sideChatBoundary,
             id: newID,
             ...(entry.item.info.role === "assistant" && { cost: 0 }),
             ...(parentID && { parentID }),
+            ...(side && entry.item.info.role === "assistant" && !entry.item.info.time.completed && {
+              finish: "stop",
+              time: { ...entry.item.info.time, completed: Date.now() },
+            }),
           })
           for (const prepared of entry.parts) {
             const part: SessionV1.Part = {
@@ -1151,6 +1163,42 @@ ${sideChatBoundary}` : sideChatBoundary,
             if (part.type === "compaction" && part.tail_start_id) part.tail_start_id = idMap.get(part.tail_start_id)
             yield* updatePart(part)
           }
+        }
+
+        if (side) {
+          const user = lastUser?.info.role === "user" ? lastUser.info : undefined
+          const boundaryID = MessageID.ascending()
+          const boundaryTime = Date.now()
+          if (model) {
+            yield* updateMessage({
+              role: "user",
+              id: boundaryID,
+              sessionID: session.id,
+              time: { created: boundaryTime },
+              agent: user?.agent ?? original.agent ?? "code",
+              model: { providerID: model.providerID, modelID: model.id, variant: model.variant },
+            })
+            const active = retained.some((item) => item.info.role === "assistant" && !item.info.time.completed)
+            yield* updatePart({
+              id: PartID.ascending(),
+              sessionID: session.id,
+              messageID: boundaryID,
+              type: "text",
+              synthetic: true,
+              metadata: { sideChatBoundary: true },
+              text: active ? `主会话在快照结束时仍在运行。
+${sideChatBoundary}` : sideChatBoundary,
+            })
+          }
+          yield* patch(session.id, {
+            metadata: {
+              ...session.metadata,
+              ...(operation && { [forkMetadataKey]: { ...operation, state: "complete" } }),
+              [sideChatKey]: { sourceSessionID: original.id, boundaryID, boundaryTime },
+            },
+            time: { updated: Date.now() },
+          })
+          return yield* get(session.id)
         }
 
         const historical = Boolean(input.messageID || input.afterMessageID)
@@ -1218,7 +1266,7 @@ ${sideChatBoundary}` : sideChatBoundary,
           const flight = { operationID: input.operationID, boundary, done } satisfies ForkFlight
           forkFlights.set(key, flight)
           yield* Effect.gen(function* () {
-            const exit = yield* restore(input.sideConversation ? referenceFork(input) : copyFork(input)).pipe(Effect.exit)
+            const exit = yield* restore(input.sideConversation && useSideSnapshot() ? referenceFork(input) : copyFork(input)).pipe(Effect.exit)
             if (forkFlights.get(key) === flight) forkFlights.delete(key)
             yield* Deferred.done(done, exit)
           }).pipe(Effect.forkIn(scope, { startImmediately: true }))

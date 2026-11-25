@@ -86,6 +86,7 @@ export function sideChatComposer(nonce: string, chinese: boolean, quote?: string
       });
       input.value = ${initial};
       input.focus();
+      api.postMessage({ type: "sideChat.composerReady" });
       input.setSelectionRange(input.value.length, input.value.length);
     })();
   </script>`

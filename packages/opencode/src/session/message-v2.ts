@@ -1,3 +1,4 @@
+import { conversationDiagnostic } from "@/chipmate/session/conversation-diagnostics" // chipmate_change
 import * as SideHistory from "@/chipmate/session/side-chat-history" // chipmate_change
 import { readHistoryParts } from "@/chipmate/session/history-body" // chipmate_change
 import { readContextPage, type ContextMarker } from "@/chipmate/session/context-page" // chipmate_change
@@ -558,10 +559,14 @@ export function toModelMessages(
 
 // chipmate_change start - expose the frozen parent prefix without materializing it in the child
 function hydrateSideHistory(
-  id: SessionID, snapshot: SideHistory.Snapshot, rows: SideHistory.HistoricalRow[], bodyLimit?: number,
+  id: SessionID, snapshot: SideHistory.Snapshot, rows: SideHistory.HistoricalRow[], bodyLimit?: number, trace = false,
 ) {
   return Effect.gen(function* () {
+    const started = performance.now()
     const parts = yield* SideHistory.parts(snapshot, rows.map((row) => row.id))
+    if (trace) conversationDiagnostic("side-context-read", {
+      sessionID: id, elapsed: performance.now() - started, count: rows.length, partCount: parts.length,
+    })
     const byMessage = new Map<string, Part[]>()
     for (const row of parts) {
       const decoded = part({
@@ -582,7 +587,7 @@ function hydrateSideHistory(
     return rows.map((row) => {
       const message = info({ ...row, id: row.id as MessageID, session_id: id, data: JSON.parse(row.data) })
       const frozen = message.role === "assistant" && !message.time.completed
-        ? { ...message, finish: "stop", time: { ...message.time, completed: message.time.created } }
+        ? { ...message, finish: message.summary ? undefined : "stop", time: { ...message.time, completed: message.time.created } }
         : message
       return { info: frozen, parts: byMessage.get(row.id) ?? [] }
     })
@@ -763,24 +768,24 @@ export function filterCompacted(msgs: Iterable<WithParts>) {
   // chipmate_change end
   result.reverse()
   ChipMateSessionMessageOrder.annotate(result) // chipmate_change - preserve chronology before retained-tail projection
+  const summaries = new Map<MessageID, number>()
+  for (const [index, msg] of result.entries()) {
+    if (msg.info.role === "assistant" && msg.info.summary && msg.info.finish && !msg.info.error &&
+        !summaries.has(msg.info.parentID!)) {
+      summaries.set(msg.info.parentID!, index)
+    }
+  }
   const compactionIndex = result.findLastIndex(
-    (msg) =>
+    (msg, index) =>
       msg.info.role === "user" &&
+      (summaries.get(msg.info.id) ?? -1) > index &&
       msg.parts.some((item): item is CompactionPart => item.type === "compaction" && item.tail_start_id !== undefined),
   )
   const compaction = result[compactionIndex]
   const part = compaction?.parts.find(
     (item): item is CompactionPart => item.type === "compaction" && item.tail_start_id !== undefined,
   )
-  const summaryIndex = compaction
-    ? result.findIndex(
-        (msg, index) =>
-          index > compactionIndex &&
-          msg.info.role === "assistant" &&
-          msg.info.summary &&
-          msg.info.parentID === compaction.info.id,
-      )
-    : -1
+  const summaryIndex = compaction ? (summaries.get(compaction.info.id) ?? -1) : -1
   const tailIndex = part?.tail_start_id ? result.findIndex((msg) => msg.info.id === part.tail_start_id) : -1
   if (tailIndex >= 0 && tailIndex < compactionIndex && summaryIndex > compactionIndex) {
     return [
@@ -792,51 +797,13 @@ export function filterCompacted(msgs: Iterable<WithParts>) {
   return result
 }
 
-// chipmate_change start - load the frozen prefix by page and use the same compaction boundary
-const inheritedContext = Effect.fnUntraced(function* (
-  sessionID: SessionID, snapshot: SideHistory.Snapshot, stop: ReturnType<typeof compactionBoundary>, preload = false,
-) {
-  const recent: WithParts[] = []
-  let before: { id: string; time: number } | undefined
-  let remaining = 8 * 1024 * 1024
-  if (preload && !(yield* SideHistory.fitsPreload(snapshot, remaining))) return undefined
-  // 确认预加载大小后批量读取，减少数据库往返。正常读取仍按压缩边界分页。
-  const limit = preload ? 4001 : 100
-  while (true) {
-    const rows = yield* SideHistory.messages(snapshot, { before, limit })
-    if (preload && rows.length === limit) return undefined
-    const page = yield* hydrateSideHistory(sessionID, snapshot, rows)
-    for (const item of page) {
-      recent.push(item)
-      if (preload) {
-        remaining -= JSON.stringify(item).length
-        if (remaining <= 0 || recent.length > 4000) return undefined
-      }
-      if (snapshot.ordered_last === "[]" && stop(item)) return recent
-    }
-    const tail = rows.at(-1)
-    if (!tail || rows.length < limit) break
-    before = { id: tail.id, time: tail.time_created }
-  }
-  return SideHistory.moveActiveToEnd(recent.reverse(), snapshot).reverse()
-})
-
-export const preloadSideContext = Effect.fnUntraced(function* (sessionID: SessionID) {
-  const snapshot = yield* SideHistory.getSnapshot(sessionID)
-  if (snapshot) yield* SideHistory.preloadContext(sessionID, inheritedContext(sessionID, snapshot, compactionBoundary(), true))
-})
-// chipmate_change end
-
 export const filterCompactedEffect = Effect.fnUntraced(function* (sessionID: SessionID) {
   const local = yield* stream(sessionID, true) // chipmate_change
   // chipmate_change start
   const snapshot = yield* SideHistory.getSnapshot(sessionID)
   const stop = compactionBoundary()
   if (!snapshot || local.some(stop)) return filterCompacted(local)
-  const prepared = local.some((item) => item.parts.some(({ type }) => type === "compaction"))
-    ? undefined
-    : yield* SideHistory.preparedContext(sessionID)
-  const inherited = prepared ?? (yield* inheritedContext(sessionID, snapshot, stop)) ?? []
+  const inherited = yield* SideHistory.context(snapshot, stop, (rows) => hydrateSideHistory(sessionID, snapshot, rows, undefined, true))
   return filterCompacted(local.concat(inherited))
   // chipmate_change end
 })
