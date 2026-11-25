@@ -1,6 +1,6 @@
 import { enterpriseLogin, initializeEnterpriseLogin, registerEnterpriseCommand } from "./services/enterprise-login"
 import type { PendingSideChat } from "./chipmate-provider/options"
-import { sideChatMetadata } from "./shared/side-chat"
+import { SIDE_PENDING_PREFIX, sideChatMetadata } from "./shared/side-chat"
 import { initializeDiagnostics, diagnostic } from "./services/diagnostics/record"
 import { initializeDiagnosticService } from "./services/diagnostics/service"
 import { disposeAppearance } from "./appearance"
@@ -456,7 +456,7 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
     "chipmate.v2.openPendingSideChat",
     async (pendingSideChat: PendingSideChat) => {
       const { directory, operationID } = pendingSideChat
-      const key = { kind: "draft", id: `side-pending:${operationID}` } as const
+      const key = { kind: "draft", id: `${SIDE_PENDING_PREFIX}${operationID}` } as const
       const result: { side?: Awaited<ReturnType<PendingSideChat["prepare"]>> } = {}
       const opened = await openMainEditor(key, {
         beside: true, pendingSideChat, bindSide: (side) => { result.side = side },

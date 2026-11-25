@@ -1,3 +1,5 @@
+import { SIDE_PENDING_PREFIX } from "../../../src/shared/side-chat"
+
 export const PENDING_TAB_PREFIX = "sidebar-pending:"
 
 export interface LocalTabState {
@@ -46,7 +48,7 @@ export interface LocalTabReconcileResult {
   forget: string[]
 }
 
-export const isPendingTab = (id: string) => id.startsWith(PENDING_TAB_PREFIX)
+export const isPendingTab = (id: string) => id.startsWith(PENDING_TAB_PREFIX) || id.startsWith(SIDE_PENDING_PREFIX)
 
 export const showTabStrip = (ids: readonly string[]) => ids.length > 1
 

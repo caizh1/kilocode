@@ -48,6 +48,7 @@ describe("SessionSurface 初始绑定", () => {
         "sidebar-stale-pinned",
         "main-session",
         "main-draft",
+        "main-side-pending-restored",
         "sidebar-explicit-draft",
         "commit-queued",
         "commit-unconfirmed",

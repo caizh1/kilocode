@@ -11,7 +11,7 @@ import { PromptPredictions } from "./chipmate-provider/prompt-prediction"
 import { windowHistoryBudget } from "./chipmate-provider/history-budget"
 import { enterpriseLogin, type LoginState } from "./services/enterprise-login"
 import { bindEnterpriseAccountTitle } from "./chipmate-provider/enterprise-account-title"
-import { sideChatMetadata } from "./shared/side-chat"
+import { SIDE_PENDING_PREFIX, sideChatMetadata } from "./shared/side-chat"
 import type { ChipmateUpdateStateMessage } from "./shared/update-check"
 import { focusChatSurface, clearChatSurface } from "./services/code-actions/focused-surface"
 import { diagnosticsService } from "./services/diagnostics/service"
@@ -4773,19 +4773,22 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     const sameAccount = this.currentAccount()
     try {
       const side = await this.preparedSideBackend
-      const client = this.client
-      if (!side || !client) {
-        throw new Error("侧边对话还未就绪，草稿已保留。")
-      }
-      const check = () => {
-        if (this.sessionExportDisposed || !sameAccount() || this.client !== client) {
+      if (!side) throw new Error("侧边对话还未就绪，草稿已保留。")
+      const checkOwnership = () => {
+        if (this.sessionExportDisposed || !sameAccount()) {
           throw new Error("连接已切换，草稿已保留。")
         }
         const state = surface.coordinator.stateForSurface(surface.id)
         if (state?.ownerSurfaceId !== surface.id || state.storageMaintenance ||
-            (state.key.kind === "session" ? state.key.id !== side.id : state.key.id !== `side-pending:${pending.operationID}`)) {
+            (state.key.kind === "session" ? state.key.id !== side.id : state.key.id !== `${SIDE_PENDING_PREFIX}${pending.operationID}`)) {
           throw new Error("会话暂不可写入，请重试。草稿已保留。")
         }
+      }
+      checkOwnership()
+      const client = this.client ?? await this.connectionService.getClientAsync(side.directory)
+      const check = () => {
+        checkOwnership()
+        if (this.client !== client) throw new Error("连接已切换，草稿已保留。")
       }
       check()
       const model = side.model && { providerID: side.model.providerID, modelID: side.model.id }
