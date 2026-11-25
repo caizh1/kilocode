@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { mkdtemp, mkdir, readFile, readlink, realpath, rm, writeFile, symlink, chmod } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { build } from "esbuild"
 import {
   storageLocation,
   relocatedPath,
@@ -34,6 +35,39 @@ function options(root: string, source: string) {
 }
 
 describe("独立数据目录迁移", () => {
+  test("旧版 VS Code 扩展宿主可以原子写入延后迁移提示", async () =>
+    fixture(async (root) => {
+      const output = path.join(root, "extension.cjs")
+      await build({
+        stdin: {
+          contents: 'export { durable } from "@opencode-ai/core/chipmate/storage-migration/files"',
+          resolveDir: path.resolve(import.meta.dir, "../.."),
+        },
+        outfile: output,
+        bundle: true,
+        platform: "node",
+        format: "cjs",
+      })
+      const notice = path.join(root, "control", "deferred-notice.json")
+      const result = Bun.spawnSync([
+        "node",
+        "-e",
+        `const { readFileSync } = require("node:fs")
+        const { compileFunction } = require("node:vm")
+        const record = { exports: {} }
+        compileFunction(readFileSync(process.argv[1], "utf8"), ["module", "exports", "require"])(record, record.exports, require)
+        record.exports.durable(process.argv[2], { message: "当前继续使用原有数据" }).catch((error) => {
+          console.error(error)
+          process.exitCode = 1
+        })`,
+        output,
+        notice,
+      ])
+      expect(result.stderr.toString()).toBe("")
+      expect(result.exitCode).toBe(0)
+      expect(JSON.parse(await readFile(notice, "utf8"))).toEqual({ message: "当前继续使用原有数据" })
+    }))
+
   test("中断的跨盘备份保留完整只读文件并修复不完整副本", async () =>
     fixture(async (root, source) => {
       const target = path.join(root, "backup")

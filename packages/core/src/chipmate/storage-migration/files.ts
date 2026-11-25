@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { createReadStream } from "node:fs"
-import { chmod, copyFile, lstat, mkdir, open, opendir, readlink, symlink, utimes } from "node:fs/promises"
+import { chmod, copyFile, lstat, mkdir, open, opendir, readlink, rename, symlink, unlink, utimes } from "node:fs/promises"
 import path from "node:path"
 import { createInterface } from "node:readline"
 import { relocatedPath } from "./location"
@@ -118,7 +118,6 @@ export async function durable(file: string, value: unknown) {
 
 export async function renameDurable(source: string, target: string) {
   if (process.platform === "win32" && process.versions.bun) return renameWindows(source, target)
-  const { rename } = await import("node:fs/promises")
   await rename(source, target)
   if (process.platform === "win32") return
   for (const directory of new Set([path.dirname(source), path.dirname(target)])) {
@@ -152,7 +151,6 @@ export async function copyTree(
           if (!current.isFile() || current.nlink > 1) throw new Error(`备份文件类型冲突：${entry.name}`)
           retained = current.size === entry.bytes && (await hash(from)) === (await hash(to))
           if (!retained) {
-            const { unlink } = await import("node:fs/promises")
             if (process.platform === "win32") await chmod(to, 0o600)
             await unlink(to)
           }
