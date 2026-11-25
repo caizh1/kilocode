@@ -28,3 +28,13 @@ export function createSideChatPrompt(sessionID: () => string | undefined, draft:
     return true
   }
 }
+
+export function restoreSideChatCursor(
+  field: HTMLTextAreaElement,
+  state: { focused?: boolean; selectionStart?: number; selectionEnd?: number },
+) {
+  if (state.focused) field.focus()
+  if (state.selectionStart !== undefined) {
+    field.setSelectionRange(state.selectionStart, state.selectionEnd ?? state.selectionStart)
+  }
+}

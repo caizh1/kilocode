@@ -1,3 +1,5 @@
+export const SIDE_PENDING_PREFIX = "side-pending:"
+
 export function sideChatMetadata(metadata: Record<string, unknown> | undefined) {
   const side = metadata?.["chipmate.sideChat"]
   if (typeof side !== "object" || !side || !("sourceSessionID" in side) || !("boundaryID" in side)) return

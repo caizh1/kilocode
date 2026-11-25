@@ -1,3 +1,5 @@
+import { conversationDiagnostic } from "@/chipmate/session/conversation-diagnostics" // chipmate_change
+import * as SideHistory from "@/chipmate/session/side-chat-history" // chipmate_change
 import { readHistoryParts, type HistoryParts } from "@/chipmate/session/history-body" // chipmate_change
 import { readContextPage, type ContextMarker } from "@/chipmate/session/context-page" // chipmate_change
 import { colleagueSession, importedColleagueMessage } from "@/chipmate/session/colleague-history" // chipmate_change
@@ -102,6 +104,7 @@ export const Event = {
 
 const Cursor = Schema.Struct({
   id: MessageID,
+  origin: Schema.optional(Schema.Literals(["local", "inherited"])), // chipmate_change
   time: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
 })
 type Cursor = typeof Cursor.Type
@@ -555,9 +558,48 @@ export function toModelMessages(
   return Effect.runPromise(toModelMessagesEffect(input, model, options))
 }
 
+// chipmate_change start - expose the frozen parent prefix without materializing it in the child
+function hydrateSideHistory(
+  id: SessionID, snapshot: SideHistory.Snapshot, rows: SideHistory.HistoricalRow[], bodyLimit?: number, trace = false,
+) {
+  return Effect.gen(function* () {
+    const started = performance.now()
+    const parts = yield* SideHistory.parts(snapshot, rows.map((row) => row.id))
+    if (trace) conversationDiagnostic("side-context-read", {
+      sessionID: id, elapsed: performance.now() - started, count: rows.length, partCount: parts.length,
+    })
+    const byMessage = new Map<string, Part[]>()
+    for (const row of parts) {
+      const decoded = part({
+        ...row, id: row.id as Part["id"], message_id: row.message_id as MessageID,
+        session_id: id, data: JSON.parse(row.data),
+      })
+      const projected = SideHistory.projectPart(decoded, id)
+      if (!projected) continue
+      const result: Part = bodyLimit && row.data.length > bodyLimit ? {
+        id: projected.id, messageID: projected.messageID, sessionID: id, type: "text",
+        text: "较大内容已折叠，可按页查看完整内容。",
+        metadata: { chipmateBody: { characters: row.data.length, type: projected.type } },
+      } : projected
+      const list = byMessage.get(row.message_id)
+      if (list) list.push(result)
+      else byMessage.set(row.message_id, [result])
+    }
+    return rows.map((row) => {
+      const message = info({ ...row, id: row.id as MessageID, session_id: id, data: JSON.parse(row.data) })
+      const frozen = message.role === "assistant" && !message.time.completed
+        ? { ...message, finish: message.summary ? undefined : "stop", time: { ...message.time, completed: message.time.created } }
+        : message
+      return { info: frozen, parts: byMessage.get(row.id) ?? [] }
+    })
+  })
+}
+// chipmate_change end
+
 export const page = Effect.fn("MessageV2.page")(function* (input: {
   bodyLimit?: number // chipmate_change
   snapshotsOnly?: boolean // chipmate_change
+  ownOnly?: boolean // chipmate_change
   sessionID: SessionID
   limit: number
   before?: string
@@ -567,7 +609,11 @@ export const page = Effect.fn("MessageV2.page")(function* (input: {
   const where = before
     ? and(eq(MessageTable.session_id, input.sessionID), older(before))
     : eq(MessageTable.session_id, input.sessionID)
-  const rows = yield* db
+  // chipmate_change start
+  const snapshot = input.ownOnly ? undefined : yield* SideHistory.getSnapshot(input.sessionID)
+  const insideOwn = !snapshot || !before || before.origin === "local" || (before.origin === undefined && !!(yield* db.select({ id: MessageTable.id }).from(MessageTable)
+    .where(and(eq(MessageTable.id, before.id), eq(MessageTable.session_id, input.sessionID))).get().pipe(Effect.orDie)))
+  const own = () => db
     .select()
     .from(MessageTable)
     .where(where)
@@ -575,6 +621,23 @@ export const page = Effect.fn("MessageV2.page")(function* (input: {
     .limit(input.limit + 1)
     .all()
     .pipe(Effect.orDie)
+  const rows = insideOwn ? yield* own() : []
+  if (snapshot && rows.length <= input.limit) {
+    const inherited = yield* SideHistory.messages(snapshot, {
+      before: insideOwn ? undefined : before, limit: input.limit - rows.length + 1,
+    })
+    const more = rows.length + inherited.length > input.limit
+    const selected = inherited.slice(0, input.limit - rows.length)
+    const inheritedItems = yield* hydrateSideHistory(input.sessionID, snapshot, selected, input.bodyLimit)
+    const ownItems = yield* hydrate(rows, { limit: input.bodyLimit, projection: input.snapshotsOnly ? "snapshots" : undefined })
+    const tail = selected.at(-1) ?? rows.at(-1)
+    return {
+      items: ownItems.concat(inheritedItems).reverse(),
+      more,
+      cursor: more && tail ? cursor.encode({ id: tail.id as MessageID, time: tail.time_created, origin: selected.length ? "inherited" : "local" }) : undefined,
+    }
+  }
+  // chipmate_change end
   if (rows.length === 0) {
     const row = yield* db
       .select({ id: SessionTable.id })
@@ -597,7 +660,7 @@ export const page = Effect.fn("MessageV2.page")(function* (input: {
   return {
     items,
     more,
-    cursor: more && tail ? cursor.encode({ id: tail.id, time: tail.time_created }) : undefined,
+    cursor: more && tail ? cursor.encode({ id: tail.id, time: tail.time_created, ...(snapshot && { origin: "local" as const }) }) : undefined, // chipmate_change
   }
 })
 
@@ -635,7 +698,7 @@ export function stream(sessionID: SessionID, compacted = false, projection?: "pr
         continue
       }
       // chipmate_change end
-      const next = yield* page({ sessionID, limit: size, before }).pipe(
+      const next = yield* page({ sessionID, limit: size, before, ownOnly: compacted }).pipe(
         Effect.catchIf(NotFoundError.isInstance, () =>
           Effect.succeed({ items: [] as WithParts[], more: false, cursor: undefined }),
         ),
@@ -678,7 +741,17 @@ export const get = Effect.fn("MessageV2.get")(function* (input: { sessionID: Ses
     .where(and(eq(MessageTable.id, input.messageID), eq(MessageTable.session_id, input.sessionID)))
     .get()
     .pipe(Effect.orDie)
-  if (!row) return yield* new NotFoundError({ message: `Message not found: ${input.messageID}` })
+  // chipmate_change start
+  if (!row) {
+    const snapshot = yield* SideHistory.getSnapshot(input.sessionID)
+    if (snapshot) {
+      const selected = yield* SideHistory.messages(snapshot, { limit: 1, messageID: input.messageID })
+      const [inherited] = yield* hydrateSideHistory(input.sessionID, snapshot, selected)
+      if (inherited) return inherited
+    }
+    return yield* new NotFoundError({ message: `Message not found: ${input.messageID}` })
+  }
+  // chipmate_change end
   return {
     info: info(row),
     parts: yield* parts(input.messageID),
@@ -714,24 +787,24 @@ export function filterCompacted(msgs: Iterable<WithParts>) {
   // chipmate_change end
   result.reverse()
   ChipMateSessionMessageOrder.annotate(result) // chipmate_change - preserve chronology before retained-tail projection
+  const summaries = new Map<MessageID, number>()
+  for (const [index, msg] of result.entries()) {
+    if (msg.info.role === "assistant" && msg.info.summary && msg.info.finish && !msg.info.error &&
+        !summaries.has(msg.info.parentID!)) {
+      summaries.set(msg.info.parentID!, index)
+    }
+  }
   const compactionIndex = result.findLastIndex(
-    (msg) =>
+    (msg, index) =>
       msg.info.role === "user" &&
+      (summaries.get(msg.info.id) ?? -1) > index &&
       msg.parts.some((item): item is CompactionPart => item.type === "compaction" && item.tail_start_id !== undefined),
   )
   const compaction = result[compactionIndex]
   const part = compaction?.parts.find(
     (item): item is CompactionPart => item.type === "compaction" && item.tail_start_id !== undefined,
   )
-  const summaryIndex = compaction
-    ? result.findIndex(
-        (msg, index) =>
-          index > compactionIndex &&
-          msg.info.role === "assistant" &&
-          msg.info.summary &&
-          msg.info.parentID === compaction.info.id,
-      )
-    : -1
+  const summaryIndex = compaction ? (summaries.get(compaction.info.id) ?? -1) : -1
   const tailIndex = part?.tail_start_id ? result.findIndex((msg) => msg.info.id === part.tail_start_id) : -1
   if (tailIndex >= 0 && tailIndex < compactionIndex && summaryIndex > compactionIndex) {
     return [
@@ -744,7 +817,14 @@ export function filterCompacted(msgs: Iterable<WithParts>) {
 }
 
 export const filterCompactedEffect = Effect.fnUntraced(function* (sessionID: SessionID) {
-  return filterCompacted(yield* stream(sessionID, true)) // chipmate_change
+  const local = yield* stream(sessionID, true) // chipmate_change
+  // chipmate_change start
+  const snapshot = yield* SideHistory.getSnapshot(sessionID)
+  const stop = compactionBoundary()
+  if (!snapshot || local.some(stop)) return filterCompacted(local)
+  const inherited = yield* SideHistory.context(snapshot, stop, (rows) => hydrateSideHistory(sessionID, snapshot, rows, undefined, true))
+  return filterCompacted(local.concat(inherited))
+  // chipmate_change end
 })
 
 // filterCompacted reorders messages for model consumption

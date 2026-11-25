@@ -99,6 +99,9 @@ export type Event =
   | EventScheduledRunChanged
   | EventServerInstanceDisposed
   | EventSessionTurnChanges
+  | EventSessionTurnOpen
+  | EventSessionTurnClose
+  | EventSessionQueueChanged
   | EventSessionNetworkAsked
   | EventSessionNetworkReplied
   | EventSessionNetworkRejected
@@ -108,9 +111,6 @@ export type Event =
   | EventInteractiveTerminalUpdated
   | EventInteractiveTerminalData
   | EventInteractiveTerminalDeleted
-  | EventSessionTurnOpen
-  | EventSessionTurnClose
-  | EventSessionQueueChanged
   | EventSandboxStatusChanged
   | EventSuggestionShown
   | EventSuggestionAccepted
@@ -1427,6 +1427,9 @@ export type GlobalEvent = {
     | EventScheduledRunChanged
     | EventServerInstanceDisposed
     | EventSessionTurnChanges
+    | EventSessionTurnOpen
+    | EventSessionTurnClose
+    | EventSessionQueueChanged
     | EventSessionNetworkAsked
     | EventSessionNetworkReplied
     | EventSessionNetworkRejected
@@ -1436,9 +1439,6 @@ export type GlobalEvent = {
     | EventInteractiveTerminalUpdated
     | EventInteractiveTerminalData
     | EventInteractiveTerminalDeleted
-    | EventSessionTurnOpen
-    | EventSessionTurnClose
-    | EventSessionQueueChanged
     | EventSandboxStatusChanged
     | EventSuggestionShown
     | EventSuggestionAccepted
@@ -5617,6 +5617,36 @@ export type EventSessionTurnChanges = {
   }
 }
 
+export type EventSessionTurnOpen = {
+  id: string
+  type: "session.turn.open"
+  properties: {
+    sessionID: string
+  }
+}
+
+export type EventSessionTurnClose = {
+  id: string
+  type: "session.turn.close"
+  properties: {
+    sessionID: string
+    parentID?: string
+    reason: "completed" | "error" | "interrupted" | "superseded"
+    sourceMessageID?: string
+  }
+}
+
+export type EventSessionQueueChanged = {
+  id: string
+  type: "session.queue.changed"
+  properties: {
+    sessionID: string
+    queued: Array<string>
+    active?: string
+    revision?: number
+  }
+}
+
 export type EventSessionNetworkAsked = {
   id: string
   type: "session.network.asked"
@@ -5695,36 +5725,6 @@ export type EventInteractiveTerminalDeleted = {
   properties: {
     terminalID: string
     sessionID: string
-  }
-}
-
-export type EventSessionTurnOpen = {
-  id: string
-  type: "session.turn.open"
-  properties: {
-    sessionID: string
-  }
-}
-
-export type EventSessionTurnClose = {
-  id: string
-  type: "session.turn.close"
-  properties: {
-    sessionID: string
-    parentID?: string
-    reason: "completed" | "error" | "interrupted" | "superseded"
-    sourceMessageID?: string
-  }
-}
-
-export type EventSessionQueueChanged = {
-  id: string
-  type: "session.queue.changed"
-  properties: {
-    sessionID: string
-    queued: Array<string>
-    active?: string
-    revision?: number
   }
 }
 
@@ -14551,6 +14551,7 @@ export type SessionMessagesData = {
     sessionID: string
   }
   query?: {
+    ownOnly?: "true"
     bodyLimit?: string
     directory?: string
     workspace?: string

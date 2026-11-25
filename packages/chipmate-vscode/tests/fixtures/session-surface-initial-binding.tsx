@@ -156,14 +156,17 @@ type Posted = {
   clientSeq?: number
   sessionSurfaceToken?: Token
   sessionID?: string
+  sessionIDs?: string[]
   content?: DraftContent
 }
 
 const draftSwitch = scenario.startsWith("draft-switch") || scenario === "rapid-switch-200"
-const restored = scenario === "restored" || scenario === "sidebar-stale-pinned" || draftSwitch
+const sidePendingRestored = scenario === "main-side-pending-restored"
+const restored = scenario === "restored" || scenario === "sidebar-stale-pinned" || draftSwitch || sidePendingRestored
+const restoredTab = sidePendingRestored ? "side-pending:work" : "session-a"
 const [connected, setConnected] = createSignal(scenario === "ready-first" || restored)
 let state: Record<string, unknown> | undefined = restored
-  ? { sidebarSessionTabIDs: ["session-a"], sidebarActiveSessionTabID: "session-a" }
+  ? { sidebarSessionTabIDs: [restoredTab], sidebarActiveSessionTabID: restoredTab }
   : undefined
 const posted: Posted[] = []
 const selected: string[] = []
@@ -525,6 +528,24 @@ if (scenario === "restored" || scenario === "sidebar-stale-pinned") {
   assert.equal(probe().dataset.canMutate, "true", "恢复会话取得 token 后仍不可写")
   assert.equal(loaded, 1, "恢复标签未加载会话列表")
   assert.deepEqual(selected, ["session-a"], "恢复标签未加载正确会话")
+}
+
+if (sidePendingRestored) {
+  await settle()
+  assert.deepEqual(selected, [], "宿主确认草稿前不能将保存的侧聊占位符当作真实会话读取")
+  assert.equal(
+    posted.some((message) => message.type === "sidebar.openSessions" && message.sessionIDs?.includes(restoredTab)),
+    false,
+    "侧聊草稿不能作为已打开的后端会话上报",
+  )
+  bootstrap("main-editor", { kind: "draft", id: restoredTab })
+  await settle()
+  window.dispatchEvent(new window.MessageEvent("message", {
+    data: { type: "sessionSurface.select", key: { kind: "session", id: "session-side" } },
+  }))
+  await settle()
+  assert(selected.includes("session-side"), "真实侧聊绑定后必须加载历史")
+  assert(!selected.includes(restoredTab), "历史请求不能引用侧聊草稿")
 }
 
 if (scenario === "main-session" || scenario === "main-draft") {

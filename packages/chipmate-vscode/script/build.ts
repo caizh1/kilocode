@@ -25,7 +25,7 @@ import {
 } from "./chipmate-server-defaults"
 import { buildFreshReleaseCli, releaseCliPackages, verifyReleaseCliReceipt } from "./release-cli-build"
 import { verifyWebviewMotionContract } from "./webview-motion-contract"
-import { verifyWebviewModules } from "./webview-modules"
+import { verifySideChatHost, verifyWebviewModules } from "./webview-modules"
 
 type Target = {
   target: string
@@ -325,6 +325,7 @@ try {
       npm_config_ignore_scripts: "true",
     })
     await verifyPackageTarget(vsixPath, config.target)
+    verifySideChatHost((await $`unzip -p ${vsixPath} extension/dist/extension.js`.quiet()).text())
     await verifyWebviewModulesVsix(vsixPath)
     if ((config.vsceTarget ?? config.target) === "linux-x64") await verifyLinuxPopplerVsix(vsixPath)
     await verifyWebviewMotionVsix(vsixPath)

@@ -384,6 +384,13 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     }
   }
 
+  const selectFromHost = (key: SessionSurfaceKey) => {
+    if (kind() === "main-editor") setPinnedKey(key)
+    // 草稿提升后的重复选择不能中断提交。
+    if (sameSessionSurfaceKey(activeKey(), key) && canMutate()) return
+    setActive(key)
+  }
+
   const unsubscribe = vscode.onMessage((message) => {
     if (message.type === "sessionSurface.submission.restored") {
       if (recovery?.operationId === message.operationId) recovery.finish(message.restored)
@@ -428,10 +435,7 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
       applyState(message.state)
       return
     }
-    if (message.type === "sessionSurface.select") {
-      if (kind() === "main-editor") setPinnedKey(message.key)
-      setActive(message.key)
-    }
+    if (message.type === "sessionSurface.select") selectFromHost(message.key)
   })
   onCleanup(() => {
     recovery?.finish(false)

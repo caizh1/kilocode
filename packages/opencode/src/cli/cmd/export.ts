@@ -1,3 +1,5 @@
+import { getSnapshot, portableMessages } from "@/chipmate/session/side-chat-history" // chipmate_change
+import { sideChatCutoff } from "@/chipmate/session/side-chat" // chipmate_change
 import { Session } from "@/session/session"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { MessageV2 } from "../../session/message-v2"
@@ -295,7 +297,9 @@ const run = Effect.fn("Cli.export.body")(function* (args: { sessionID?: string; 
     const info = diffs.length && sessionInfo.summary ? {
       ...sessionInfo, summary: { ...sessionInfo.summary, diffs },
     } : sessionInfo
-    const exportData = { info, messages }
+    const marker = sideChatCutoff(sessionInfo.metadata)
+    const referenced = marker && (yield* getSnapshot(sessionInfo.id))
+    const exportData = { info, messages: referenced ? portableMessages(messages, marker.id, sessionInfo.id) : messages }
     // chipmate_change end
 
     process.stdout.write(JSON.stringify(args.sanitize ? sanitize(exportData) : exportData, null, 2))

@@ -4662,6 +4662,7 @@ export class Session2 extends HeyApiClient {
   public messages<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
+      ownOnly?: "true"
       bodyLimit?: string
       directory?: string
       workspace?: string
@@ -4676,6 +4677,7 @@ export class Session2 extends HeyApiClient {
         {
           args: [
             { in: "path", key: "sessionID" },
+            { in: "query", key: "ownOnly" },
             { in: "query", key: "bodyLimit" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
