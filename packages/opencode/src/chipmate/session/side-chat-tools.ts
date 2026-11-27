@@ -118,7 +118,7 @@ export const sideChatTools = Effect.fn("SideChat.tools")(function* (input: {
             const mode = part?.type === "text" && part.metadata?.sideChatDelivery
             if (mode === "current" || mode === "started") {
               const title = mode === "current" ? "已送达当前轮" : "已开始新一轮"
-              return { title, output: title, metadata: { sideChatDelivery: mode, turn: part?.type === "text" && part.metadata?.sideChatTurn } }
+              return { title: "已发送到主会话", output: title, metadata: { sideChatDelivery: mode, turn: part?.type === "text" && part.metadata?.sideChatTurn } }
             }
             return { title: "无法确认投递状态", output: "未重新发送，请查看主会话执行记录。", metadata: { sideChatDelivery: "unknown" } }
           }

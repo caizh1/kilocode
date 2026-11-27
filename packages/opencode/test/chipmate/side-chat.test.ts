@@ -292,7 +292,7 @@ test.each(["当前轮", "已有排队", "主轮已结束", "连续回传", "原�
               part.type === "tool" &&
               part.tool === "send_message_to_thread" &&
               part.state.status === "completed" &&
-              part.state.title === (idle ? "已开始新一轮" : "已送达当前轮"),
+              part.state.output === (idle ? "已开始新一轮" : "已送达当前轮"),
           ),
         ),
       "侧聊发送回执",
