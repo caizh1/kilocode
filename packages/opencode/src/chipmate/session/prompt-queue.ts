@@ -20,6 +20,7 @@ type Target = {
 }
 
 type Control = {
+  acceptsSteering?: () => boolean
   stopRequested: Effect.Effect<boolean>
   stop: Effect.Effect<void>
   stopped: Effect.Effect<void>
@@ -28,6 +29,7 @@ type Control = {
 type Running = {
   tasks: ReturnType<typeof trackTurn>
   target: MessageID
+  cancellation: AbortController
   stop: PromiseWithResolvers<void>
   settled: PromiseWithResolvers<void>
 }
@@ -52,6 +54,30 @@ export namespace ChipMateSessionPromptQueue {
   // remote clients can reconcile "Queued" badges.
   const waiting = new Map<SessionID, MessageID[]>()
   const running = new Map<SessionID, Running>()
+  // 接收窗口与正在运行的交互轮次共用生命周期。
+  const steering = new Map<SessionID, { turn: MessageID; ids: Set<MessageID>; pending: Set<MessageID> }>()
+  export function steeringState(sessionID: SessionID) {
+    return steering.get(sessionID)
+  }
+
+  export function closeSteering(sessionID: SessionID, turn: MessageID) {
+    if (steering.get(sessionID)?.turn === turn) steering.delete(sessionID)
+  }
+
+  export function cancellation(sessionID: SessionID) {
+    return running.get(sessionID)?.cancellation.signal
+  }
+
+  export function steer(sessionID: SessionID, id: MessageID, expected?: MessageID) {
+    const state = steering.get(sessionID)
+    if (!state || state.turn !== expected) return false
+    release(sessionID, id)
+    retarget(sessionID, id)
+    state.ids.add(id)
+    state.pending.add(id)
+    return true
+  }
+
   let seq = 0
 
   /** @internal - test-only helper */
@@ -98,6 +124,7 @@ export namespace ChipMateSessionPromptQueue {
 
   export function cancel(sessionID: SessionID) {
     return Effect.sync(() => {
+      running.get(sessionID)?.cancellation.abort()
       if (!tails.has(sessionID)) {
         versions.delete(sessionID)
         targets.delete(sessionID)
@@ -134,6 +161,8 @@ export namespace ChipMateSessionPromptQueue {
   export const stop = Effect.fnUntraced(function* (sessionID: SessionID, messageID: MessageID) {
     const turn = running.get(sessionID)
     if (turn?.target === messageID) {
+      turn.cancellation.abort()
+      closeSteering(sessionID, messageID)
       turn.tasks.stop()
       turn.stop.resolve()
       yield* Effect.promise(() => turn.settled.promise)
@@ -147,7 +176,8 @@ export namespace ChipMateSessionPromptQueue {
   ) {
     return Effect.acquireUseRelease(
       Effect.sync(() => {
-        const turn = { target, tasks: trackTurn(sessionID, target), stop: Promise.withResolvers<void>(), settled: Promise.withResolvers<void>() }
+        const turn = { target, cancellation: new AbortController(), tasks: trackTurn(sessionID, target), stop: Promise.withResolvers<void>(), settled: Promise.withResolvers<void>() }
+        if (control.acceptsSteering?.()) steering.set(sessionID, { turn: target, ids: new Set(), pending: new Set() })
         running.set(sessionID, turn)
         return turn
       }),
@@ -174,6 +204,7 @@ export namespace ChipMateSessionPromptQueue {
         }).pipe(Effect.onInterrupt(() => stop))
       },
       (turn) => Effect.sync(() => {
+        closeSteering(sessionID, target)
         turn.tasks.release()
         if (running.get(sessionID) === turn) running.delete(sessionID)
         turn.settled.resolve()
@@ -287,7 +318,6 @@ export namespace ChipMateSessionPromptQueue {
     cancelled: Effect.Effect<A, E>,
     reserved: Effect.Effect<void> = Effect.void,
     control?: Control,
-    expected?: MessageID,
   ): Effect.Effect<A, E> {
     const started = performance.now()
     return Effect.acquireUseRelease(
@@ -300,13 +330,6 @@ export namespace ChipMateSessionPromptQueue {
         // on the transition that actually mutates the waiting list.
         const startsImmediately = !tails.has(sessionID)
         release(sessionID, target)
-        // Show the message to the active loop at its next model step. The queued
-        // slot still owns delivery if the previous loop exits before consuming it.
-        const steering = expected && expected === active(sessionID) && (waiting.get(sessionID)?.length ?? 0) === 0
-        if (steering) {
-          retarget(sessionID, target)
-          activeSince.set(sessionID, mine)
-        }
         const previous = tails.get(sessionID) ?? Promise.resolve()
         const done = Promise.withResolvers<void>()
         // Keep later queued prompts moving; each caller still observes its own failure.

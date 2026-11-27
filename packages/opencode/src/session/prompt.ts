@@ -18,7 +18,7 @@ import { ChipMateSessionMessageOrder } from "@/chipmate/session/message-order" /
 import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue" // chipmate_change
 import * as TurnRecovery from "@/chipmate/session/turn-recovery" // chipmate_change
 import { sideChatBoundary, sideChatSource } from "@/chipmate/session/side-chat" // chipmate_change
-import { sideChatDelivery, delivered } from "@/chipmate/session/side-chat-delivery" // chipmate_change
+import { sideChatDelivery, delivered, withPendingSteering } from "@/chipmate/session/side-chat-delivery" // chipmate_change
 import * as Deferred from "effect/Deferred" // chipmate_change
 import { ChipMateSession } from "@/chipmate/session" // chipmate_change
 import { WorktreeFamily } from "@/chipmate/worktree-family" // chipmate_change
@@ -1503,6 +1503,24 @@ export const layer = Layer.effect(
         conversationDiagnostic("user-created", { sessionID: input.sessionID, messageID: message.info.id, role: "user" }) // chipmate_change
         const rateLimitRetryFor = rateLimit.enabled && !session.parentID ? message.info.id : undefined
         // chipmate_change end
+        // chipmate_change start - 依据原轮次保存侧聊回执，阻止迟到投递重启已停止的轮次。
+        const delivery = input.sideDelivery
+        const acknowledge = (mode: "current" | "started", turn: MessageID) => Effect.gen(function* () {
+          if (!delivery) return
+          const part = message.parts.find((p) => p.type === "text" && p.metadata?.sideChatSource === delivery.source)
+          if (!part || part.type !== "text") return yield* Effect.die("缺少已确认的侧聊消息")
+          yield* sessions.updatePart({ ...part, ignored: false, metadata: { ...part.metadata, sideChatDelivery: mode, sideChatTurn: turn } })
+          yield* Deferred.succeed(delivery.accepted, true)
+        })
+        if (delivery?.cancellation?.aborted) {
+          yield* Deferred.succeed(delivery.accepted, false)
+          return message
+        }
+        if (delivery?.expected && ChipMateSessionPromptQueue.steer(input.sessionID, message.info.id, delivery.expected)) {
+          yield* acknowledge("current", delivery.expected)
+          return message
+        }
+        // chipmate_change end
         yield* sessions.touch(input.sessionID)
 
         // chipmate_change start - a stopped submission is kept in history without starting work
@@ -1545,6 +1563,11 @@ export const layer = Layer.effect(
           message.info.id,
           bridge.run(
             Effect.gen(function* () {
+              if (delivery?.cancellation?.aborted) {
+                yield* Deferred.succeed(delivery.accepted, false)
+                return message
+              }
+              if (delivery) yield* acknowledge("started", message.info.id)
               yield* dismiss
               if (submission && !(yield* submission.claimDispatch)) {
                 if (yield* submission.stopRequested) yield* submission.stopped
@@ -1554,15 +1577,13 @@ export const layer = Layer.effect(
             }).pipe(Effect.orDie),
           ), // chipmate_change
           submission ? Effect.succeed(message) : bridge.run(lastAssistant(input.sessionID)),
-          input.sideDelivery ? Deferred.succeed(input.sideDelivery.accepted, true).pipe(Effect.asVoid) : Effect.void,
+          Effect.void,
           {
+            acceptsSteering: () => !session.parentID && !isScheduledTurn(input.sessionID, message.info.id),
             stopRequested: submission?.stopRequested ?? Effect.succeed(false),
-            stopped: submission?.stopped ?? Effect.void,
+            stopped: delivery ? Deferred.succeed(delivery.accepted, false).pipe(Effect.asVoid) : submission?.stopped ?? Effect.void,
             stop: bridge.run(state.cancel(input.sessionID, false)),
           },
-          input.sideDelivery?.expected && !isScheduledTurn(input.sessionID, input.sideDelivery.expected)
-            ? input.sideDelivery.expected
-            : undefined,
         )
         // chipmate_change end
       },
@@ -1628,6 +1649,10 @@ export const layer = Layer.effect(
       yield* syncWorkflowHistory(sessionID).pipe(Effect.provideService(Database.Service, database))
       // chipmate_change end
 
+      // chipmate_change start - 侧聊回传属于当前执行器，正常收尾与停止共用轮次边界。
+      const owner = ChipMateSessionPromptQueue.active(sessionID)
+      const steering = ChipMateSessionPromptQueue.steeringState(sessionID)
+      // chipmate_change end
       while (true) {
         yield* status.set(sessionID, { type: "busy" })
         yield* Effect.logInfo("loop", { "session.id": sessionID, step })
@@ -1648,7 +1673,9 @@ export const layer = Layer.effect(
         msgs = ChipMateSessionPrompt.trimBeforeLastSummary(msgs) // chipmate_change - trim on any completed summary (e.g. manual /compact against a text user)
 
         // chipmate_change start - select loop state by chronology after retained-tail projection
-        const latest = ChipMateSessionMessageOrder.latest(msgs, ChipMateSessionPromptQueue.current(sessionID))
+        if (steering?.pending.size) msgs = yield* withPendingSteering(msgs, steering.pending, sessionID, sessions)
+        const owners = steering?.ids.size ? msgs.filter((item) => !steering.ids.has(item.info.id)) : msgs
+        const latest = ChipMateSessionMessageOrder.latest(owners, ChipMateSessionPromptQueue.current(sessionID))
         const { user: lastUser, assistant: lastAssistant, finished: lastFinished, tasks } = latest
         // chipmate_change end
 
@@ -1697,6 +1724,7 @@ export const layer = Layer.effect(
         // chipmate_change end
 
         if (
+          !steering?.pending.size && // chipmate_change
           lastAssistant?.finish &&
           !["tool-calls"].includes(lastAssistant.finish) &&
           !hasToolCalls &&
@@ -1715,6 +1743,7 @@ export const layer = Layer.effect(
             })
           }
           yield* Effect.logInfo("exiting loop", { "session.id": sessionID })
+          if (steering?.pending.size) continue // chipmate_change - 收尾日志发出时仍可收到回传
           break
         }
 
@@ -1965,6 +1994,7 @@ export const layer = Layer.effect(
             )
             msgs = ChipMateSessionPromptQueue.scope(sessionID, msgs)
             msgs = ChipMateSessionPrompt.trimBeforeLastSummary(msgs)
+            if (steering?.pending.size) msgs = yield* withPendingSteering(msgs, steering.pending, sessionID, sessions)
             yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
             ChipMateSessionPrompt.injectEditorContext({ msgs, lastUser, sessionID, cache: envCache })
             msgs = ChipMateSessionPrompt.maybeStripHistoricalMedia(msgs)
@@ -1986,6 +2016,7 @@ export const layer = Layer.effect(
           const anchor = colleagueAnchor(msgs) // chipmate_change
           const question = anchor ? msgs.find((message) => message.info.id === lastUser.id) : undefined // chipmate_change
           const evidence = colleagueReplayProof(msgs, sessionID, lastUser.id) // chipmate_change
+          for (const msg of msgs) steering?.pending.delete(msg.info.id) // chipmate_change
           const result = yield* handle.process({
             // chipmate_change start - keep Ask/Plan tool filtering hardened against session allows
             user: lastUser,
@@ -2166,9 +2197,11 @@ export const layer = Layer.effect(
           })
         }
         // chipmate_change end
-        if (gated === "break") break
+        if (gated === "break" && !(steering?.pending.size && !council && !handle.message.error && !closeReasons.get(sessionID))) break // chipmate_change
         continue
       }
+
+      if (owner) ChipMateSessionPromptQueue.closeSteering(sessionID, owner) // chipmate_change
 
       // chipmate_change start - seal Embedded Review after the loop observes the terminal assistant
       // The final tool-free model step normally returns "continue"; the following loop iteration
@@ -2881,7 +2914,7 @@ export type PromptInput = Omit<Schema.Schema.Type<typeof PromptInput>, "parts" |
   parts: PartInputUnion[]
   editorContext?: MessageV2.EditorContext
   ephemeralTools?: Record<string, boolean>
-  sideDelivery?: { source: SessionID; expected?: MessageID; accepted: Deferred.Deferred<boolean> }
+  sideDelivery?: { source: SessionID; expected?: MessageID; cancellation?: AbortSignal; accepted: Deferred.Deferred<boolean> }
 }
 // chipmate_change end
 

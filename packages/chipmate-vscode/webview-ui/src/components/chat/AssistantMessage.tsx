@@ -292,6 +292,13 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
 
           // Active suggestion tool parts render the interactive SuggestBar inline
           const activeSuggestion = createMemo(() => matchToolRequest(part, "suggest", session.suggestions()))
+          const receipt = () => {
+            if (part.type !== "tool" || part.tool !== "send_message_to_thread" || part.state.status !== "completed") return
+            const mode = part.state.metadata?.sideChatDelivery
+            if (mode === "current") return language.t("chat.side.deliveredCurrent")
+            if (mode === "started") return language.t("chat.side.startedTurn")
+            if (mode === "unknown") return part.state.title
+          }
           const bash = createMemo(() => {
             if (part.type !== "tool") return
             const tool = part as unknown as ToolPart
@@ -384,6 +391,7 @@ export const AssistantMessage: Component<AssistantMessageProps> = (props) => {
                                             (part as unknown as ToolPart).state?.status === "running")
                                         }
                                       />
+                                      <Show when={receipt()}>{(title) => <span>{title()}</span>}</Show>
                                       <Show when={part.type === "tool"}>
                                         <DocumentArtifactCard part={part as unknown as WebToolPart} />
                                       </Show>

@@ -1,3 +1,4 @@
+import { useLanguage } from "../../context/language"
 import { AppearanceMessageIdentity } from "./AppearanceMessageIdentity"
 import { createMemo, type Component } from "solid-js"
 import { UserMessageDisplay } from "@chipmate/chipmate-ui/message-part"
@@ -18,6 +19,8 @@ interface VscodeUserMessageProps {
 
 export const VscodeUserMessage: Component<VscodeUserMessageProps> = (props) => {
   const text = createMemo(() => props.parts.find((part): part is TextPart => part.type === "text" && !part.synthetic))
+  const language = useLanguage()
+  const delivery = () => text()?.metadata?.sideChatSource && text()?.metadata?.sideChatDelivery
   const review = createMemo(() => {
     const part = text()
     if (!part) return undefined
@@ -35,13 +38,16 @@ export const VscodeUserMessage: Component<VscodeUserMessageProps> = (props) => {
       copyText={review() ? text()?.text : undefined}
       header={
         <>
+          {delivery() === "unconfirmed" && <span>{language.t("chat.side.unconfirmed")}</span>}
+          {delivery() === "current" && <span>{language.t("chat.side.deliveredCurrent")}</span>}
+          {delivery() === "started" && <span>{language.t("chat.side.startedTurn")}</span>}
           <TextSelectionAttachments selections={review()?.selections ?? []} onNavigate={props.onNavigateSelection} />
           {review()?.review && <ReviewComments comments={review()!.review!.data.comments} sessionID={props.message.sessionID} variant="message" />}
         </>
       }
       interrupted={props.interrupted}
-      queued={props.queued}
-      onDelete={props.onDelete}
+      queued={props.queued && !delivery()}
+      onDelete={delivery() ? undefined : props.onDelete}
       onRevert={props.onRevert}
     />
     </>

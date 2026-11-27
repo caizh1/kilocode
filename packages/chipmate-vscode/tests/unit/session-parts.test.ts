@@ -17,6 +17,14 @@ function value(parts: Part[], id: string) {
 }
 
 describe("mergeParts", () => {
+  it("用回执更新已有文本，较早的快照不能抹掉回执", () => {
+    const draft = { id: "p1", messageID: "m1", type: "text" as const, text: "改写 C", metadata: { sideChatSource: "side" } }
+    const bound = { ...draft, metadata: { ...draft.metadata, sideChatDelivery: "current", sideChatTurn: "active" } }
+    expect(sameParts([draft], [bound])).toBe(false)
+    expect(mergeParts([draft], [bound], 0)).toEqual([bound])
+    expect(mergeParts([bound], [draft], 0)).toEqual([bound])
+  })
+
   it("keeps a final streamed tail part created after the reconcile snapshot started", () => {
     const parts = mergeParts(
       [text("p1", "tool done", { end: 2 }), text("p2", "final summary", { start: 20, end: 30 })],

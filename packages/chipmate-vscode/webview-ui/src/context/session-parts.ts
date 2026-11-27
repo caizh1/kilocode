@@ -7,6 +7,12 @@ function stream(part: Part): part is Extract<Part, { type: "text" | "reasoning" 
 function newer(local: Part, snapshot: Part): Part {
   if (local.type !== snapshot.type) return snapshot
   if (!stream(local) || !stream(snapshot)) return snapshot
+  if (local.type === "text" && snapshot.type === "text" &&
+      local.metadata?.sideChatTurn && local.metadata.sideChatSource === snapshot.metadata?.sideChatSource &&
+      !snapshot.metadata?.sideChatTurn) {
+    return { ...snapshot, metadata: { ...snapshot.metadata,
+      sideChatTurn: local.metadata.sideChatTurn, sideChatDelivery: local.metadata.sideChatDelivery } }
+  }
   if (snapshot.time?.end !== undefined) return snapshot
   if (local.text.length <= snapshot.text.length) return snapshot
   if (!local.text.startsWith(snapshot.text)) return snapshot
@@ -19,6 +25,9 @@ export function sameParts(local: Part[] = [], snapshot: Part[] = []): boolean {
     const current = local[i]!
     if (current.id !== part.id || current.type !== part.type) return false
     if (!stream(current) || !stream(part)) continue
+    if (current.type === "text" && part.type === "text" &&
+        (current.metadata?.sideChatTurn !== part.metadata?.sideChatTurn ||
+         current.metadata?.sideChatDelivery !== part.metadata?.sideChatDelivery)) return false
     if (current.text !== part.text) return false
     if (current.time?.end !== part.time?.end) return false
   }

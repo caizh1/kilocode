@@ -25,8 +25,9 @@ function chunk(delta: Record<string, unknown>, finish: string | null = null) {
   })}\n\n`
 }
 
-function response(content: string, wait?: Promise<void>, call = false) {
+function response(content: string, wait?: Promise<void>, call?: { name: string; arguments: string }) {
   const encoder = new TextEncoder()
+  let cancelled = false
   return new Response(
     new ReadableStream<Uint8Array>({
       start(stream) {
@@ -38,18 +39,20 @@ function response(content: string, wait?: Promise<void>, call = false) {
                   index: 0,
                   id: "call_side_chat",
                   type: "function",
-                  function: { name: "send_message_to_thread", arguments: JSON.stringify({ text: content }) },
+                  function: call,
                 },
               ],
             })
           : chunk({ content })
         const finish = () => {
+          if (cancelled) return
           stream.enqueue(encoder.encode(body + chunk({}, call ? "tool_calls" : "stop") + "data: [DONE]\n\n"))
           stream.close()
         }
         if (wait) void wait.then(finish)
         else finish()
       },
+      cancel() { cancelled = true },
     }),
     { headers: { "content-type": "text/event-stream" } },
   )
@@ -67,17 +70,25 @@ async function eventually<T>(query: () => Promise<T | undefined>, label: string)
 
 afterAll(disposeAllInstances)
 
-test("运行中的主会话可分出侧聊，且一次人工确认让结论到达正在运行的模型", async () => {
+test.each(["当前轮", "已有排队", "主轮已结束", "连续回传", "原轮停止", "原审批等待", "原提问等待", "拒绝"])("侧聊回传：%s", async (scenario) => {
+  const queued = scenario === "已有排队"
+  const twice = scenario === "连续回传"
+  const secondPrompt = "回传第二条补充说明"
+  const secondText = "保留原轮次，校验标记 QA48"
+  const questionWait = scenario === "原提问等待"
+  const approvalWait = scenario === "原审批等待"
+  const idle = scenario === "主轮已结束"
   const parentStarted = Promise.withResolvers<void>()
   const finishParent = Promise.withResolvers<void>()
   const received = Promise.withResolvers<{ active?: string; body: string }>()
-  const receivedText = "唯一的回传结论 ZK17"
+  const receivedText = "跳过 B，改写 C，校验标记 ZK17"
   const parentPrompt = "主会话的背景材料 ORIGIN-K3"
   const sidePrompt = "把验证结论发给主会话"
   let parentID: string | undefined
   let sideFirst: string | undefined
   let deliveries = 0
   let parentCalls = 0
+  let folder = ""
   const provider = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -86,23 +97,31 @@ test("运行中的主会话可分出侧聊，且一次人工确认让结论到�
       const body = (await request.json()) as { messages: Array<{ role: string; content: unknown }> }
       const raw = JSON.stringify(body)
       const last = body.messages.findLast((item) => item.role !== "system")
+      if (JSON.stringify(last?.content)?.includes(secondPrompt)) return response("", undefined, { name: "send_message_to_thread", arguments: JSON.stringify({ text: secondText }) })
       if (JSON.stringify(last?.content)?.includes(sidePrompt)) {
         sideFirst = raw
-        return response(receivedText, undefined, true)
+        return response("", undefined, { name: "send_message_to_thread", arguments: JSON.stringify({ text: receivedText }) })
       }
-      if (last?.role === "tool") return response("侧聊收到发送回执")
+      if (raw.includes(sidePrompt)) return response("侧聊收到发送回执")
+      if (JSON.stringify(last?.content)?.includes("普通任务 D")) return response("普通任务完成")
+      if (raw.includes("执行写入")) return response("主会话已经采用这条结论")
       if (raw.includes(receivedText)) {
         deliveries++
         received.resolve({
           active: (parentID && ChipMateSessionPromptQueue.active(SessionID.make(parentID))) || undefined,
           body: raw,
         })
-        return response("主会话已经采用这条结论")
+        return response("", undefined, { name: "write", arguments: JSON.stringify({ filePath: folder + "/c.txt", content: "执行写入" }) })
       }
       if (raw.includes(parentPrompt)) {
         parentCalls++
         parentStarted.resolve()
-        return response("主会话第一步", finishParent.promise)
+        if (parentCalls > 1 && idle) return response("原任务自然结束")
+        if (parentCalls > 1) return response("", undefined, { name: "write", arguments: JSON.stringify({ filePath: folder + "/b.txt", content: "执行写入" }) })
+        if (questionWait) return response("", finishParent.promise, { name: "question", arguments: JSON.stringify({
+          questions: [{ header: "原任务", question: "是否继续？", options: [{ label: "是", description: "继续原任务" }] }],
+        }) })
+        return response("", finishParent.promise, { name: "read", arguments: JSON.stringify({ filePath: folder + "/a.txt" }) })
       }
       return response("额外调用")
     },
@@ -117,13 +136,15 @@ test("运行中的主会话可分出侧聊，且一次人工确认让结论到�
           JSON.stringify({
             enabled_providers: ["alibaba"],
             model: "alibaba/qwen-plus",
-            permission: "allow",
+            permission: approvalWait ? { "*": "allow", read: "ask" } : "allow",
             provider: { alibaba: { options: { apiKey: "test-key", baseURL: `${provider.url.origin}/v1` } } },
           }),
         )
       },
     })
     const directory = dir.path
+    folder = directory
+    await Bun.write(folder + "/a.txt", "主会话检查 A")
     const client = createChipMateClient({
       baseUrl: "http://localhost",
       directory,
@@ -181,6 +202,29 @@ test("运行中的主会话可分出侧聊，且一次人工确认让结论到�
     expect((await findApproval())?.id).toBe(approval.id)
     expect(JSON.stringify(await readParent())).not.toContain(receivedText)
 
+    if (scenario === "拒绝") {
+      await client.permission.reply({ requestID: approval.id, directory, reply: "reject", interactive: true }, directoryOptions)
+      await eventually(async () => ChipMateSessionPromptQueue.active(SessionID.make(side.id)) === undefined || undefined, "侧聊处理拒绝")
+      expect(JSON.stringify(await readParent())).not.toContain(receivedText)
+      expect(deliveries).toBe(0)
+      return
+    }
+    if (idle) {
+      finishParent.resolve()
+      await eventually(async () => !ChipMateSessionPromptQueue.active(SessionID.make(parent.id)) || undefined, "主轮自然结束")
+    }
+    const pendingRead = async () => (await client.permission.list({ directory }, directoryOptions)).data
+      .find((item) => item.sessionID === parent.id && item.permission === "read")
+    const pendingQuestion = async () => (await client.question.list({ directory }, directoryOptions)).data.find((item) => item.sessionID === parent.id)
+    if (approvalWait || questionWait) finishParent.resolve()
+    const originalQuestion = questionWait ? await eventually(pendingQuestion, "原提问") : undefined
+    const originalApproval = approvalWait ? await eventually(pendingRead, "主会话读取审批") : undefined
+    const waiting = MessageID.ascending()
+    if (queued) {
+      await client.session.promptAsync({ sessionID: parent.id, directory, messageID: waiting,
+        parts: [{ type: "text", text: "普通任务 D" }] }, directoryOptions)
+      await eventually(async () => ChipMateSessionPromptQueue.snapshot(SessionID.make(parent.id)).includes(waiting) || undefined, "普通任务排队")
+    }
     await client.permission.reply(
       { requestID: approval.id, directory, reply: "once", interactive: true },
       directoryOptions,
@@ -192,10 +236,45 @@ test("运行中的主会话可分出侧聊，且一次人工确认让结论到�
         ),
       "主会话收到结论",
     )
+    if (scenario === "原轮停止") {
+      await client.session.stopPromptSubmission({ sessionID: parent.id, directory, messageID: active! }, directoryOptions)
+      finishParent.resolve()
+      await eventually(async () => !ChipMateSessionPromptQueue.active(SessionID.make(parent.id)) || undefined, "原轮停止")
+      expect(deliveries).toBe(0)
+      expect(await Bun.file(folder + "/c.txt").exists()).toBe(false)
+      return
+    }
+    if (originalQuestion) {
+      expect((await pendingQuestion())?.id).toBe(originalQuestion.id)
+      expect(deliveries).toBe(0)
+      await client.question.reply({ requestID: originalQuestion.id, directory, answers: [["是"]] }, directoryOptions)
+    }
+    if (originalApproval) {
+      expect((await pendingRead())?.id).toBe(originalApproval.id)
+      expect(deliveries).toBe(0)
+      await client.permission.reply({ requestID: originalApproval.id, directory, reply: "once", interactive: true }, directoryOptions)
+    }
+    if (queued) {
+      await client.permission.reply({ requestID: approval.id, directory, reply: "once", interactive: true })
+    }
+    if (twice) {
+      await client.session.promptAsync({ sessionID: side.id, directory, agent: "code",
+        parts: [{ type: "text", text: secondPrompt }] }, directoryOptions)
+      const second = await eventually(findApproval, "第二条回传确认")
+      expect(second.metadata.message).toBe(secondText)
+      await client.permission.reply({ requestID: second.id, directory, reply: "once", interactive: true }, directoryOptions)
+      await eventually(async () => (await readParent()).find((item) => item.parts.some((part) =>
+        part.type === "text" && part.text.includes(secondText) && part.metadata?.sideChatDelivery === "current")), "第二条回执")
+    }
+    expect(ChipMateSessionPromptQueue.snapshot(SessionID.make(parent.id))).toEqual(queued ? [waiting] : [])
     finishParent.resolve()
     const actual = await received.promise
-    expect(actual.active).toBe(active)
+    if (idle) {
+      expect(actual.active).toBeDefined()
+      expect(actual.active).not.toBe(active)
+    } else expect(actual.active).toBe(active)
     expect(actual.body).toContain(receivedText)
+    if (twice) expect(actual.body.indexOf(secondText)).toBeGreaterThan(actual.body.indexOf(receivedText))
     await eventually(
       async () =>
         (await readParent()).find((item) =>
@@ -213,13 +292,18 @@ test("运行中的主会话可分出侧聊，且一次人工确认让结论到�
               part.type === "tool" &&
               part.tool === "send_message_to_thread" &&
               part.state.status === "completed" &&
-              part.state.title === "已发送到主会话",
+              part.state.title === (idle ? "已开始新一轮" : "已送达当前轮"),
           ),
         ),
       "侧聊发送回执",
     )
+    if (queued) await eventually(async () => (await readParent()).find((item) =>
+      item.parts.some((part) => part.type === "text" && part.text === "普通任务完成")), "普通任务完成")
+    expect(await Bun.file(folder + "/b.txt").exists()).toBe(false)
+    expect(await Bun.file(folder + "/c.txt").text()).toBe("执行写入")
+    expect((await readParent()).flatMap((item) => item.parts).filter((p) => p.type === "tool" && p.tool === "write")).toHaveLength(1)
     expect(deliveries).toBe(1)
-    expect((await readParent()).filter((item) => item.info.role === "user")).toHaveLength(2)
+    expect((await readParent()).filter((item) => item.info.role === "user")).toHaveLength(queued || twice ? 3 : 2)
     const forged = (
       await client.session.update(
         {

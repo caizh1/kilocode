@@ -147,6 +147,14 @@ describe("completedTurnElapsed", () => {
 })
 
 describe("queuedUserMessageIDs", () => {
+  it("恢复队列快照前只把普通消息显示为排队", () => {
+    const steering = user("message_4")
+    steering.parts = [{ type: "text", id: "part_4", messageID: steering.id, text: "改写 C",
+      metadata: { sideChatSource: "side", sideChatDelivery: "current" } }]
+    const messages = [user("message_1"), assistant("message_2", "message_1", { finish: "tool-calls" }), user("message_3"), steering]
+    expect(queuedUserMessageIDs(messages, { type: "busy" })).toEqual(["message_3"])
+  })
+
   it("keeps follow-ups queued before the first assistant exists", () => {
     const messages = [user("message_1"), user("message_2")]
 

@@ -1,6 +1,7 @@
 import { Effect, Option, Schema } from "effect"
 import type { Session } from "@/session/session"
 import type { SessionStatus } from "@/session/status"
+import type { MessageV2 } from "@/session/message-v2"
 import { MessageID } from "@/session/schema"
 import { Tool } from "@/tool/tool"
 import { Identifier } from "@/id/id"
@@ -107,13 +108,22 @@ export const sideChatTools = Effect.fn("SideChat.tools")(function* (input: {
           const base = Identifier.create("msg", "ascending", Identifier.timestamp(ctx.messageID))
           const key = new Bun.CryptoHasher("sha256").update(`${side.id}\0${ctx.messageID}\0${ctx.callID}`).digest("hex")
           const id = MessageID.make(base.slice(0, 13) + "000" + key.slice(0, 14))
-          const existing = yield* sessions.findMessage(
+          const lookup = () => sessions.findMessage(
             source,
             ({ info, parts }) =>
               info.id === id && parts.some((part) => part.type === "text" && part.metadata?.sideChatSource === side.id),
           )
-          const sent = { title: "已发送到主会话", output: "主会话已收到这条消息。", metadata: {} }
-          if (Option.isSome(existing)) return sent
+          const receipt = (item: MessageV2.WithParts | undefined) => {
+            const part = item?.parts.find((p) => p.type === "text" && p.metadata?.sideChatSource === side.id)
+            const mode = part?.type === "text" && part.metadata?.sideChatDelivery
+            if (mode === "current" || mode === "started") {
+              const title = mode === "current" ? "已送达当前轮" : "已开始新一轮"
+              return { title, output: title, metadata: { sideChatDelivery: mode, turn: part?.type === "text" && part.metadata?.sideChatTurn } }
+            }
+            return { title: "无法确认投递状态", output: "未重新发送，请查看主会话执行记录。", metadata: { sideChatDelivery: "unknown" } }
+          }
+          const existing = yield* lookup()
+          if (Option.isSome(existing)) return receipt(existing.value)
 
           yield* ctx.ask({
             permission: "send_message_to_thread",
@@ -132,7 +142,7 @@ export const sideChatTools = Effect.fn("SideChat.tools")(function* (input: {
           const target = yield* parent()
           if (!target) return unavailable
           const delivered = yield* input.deliver({ target, source: side.id, id, text })
-          return delivered ? sent : { title: "发送未完成", output: "无法确认主会话已收到消息。", metadata: {} }
+          return delivered ? receipt(Option.getOrUndefined(yield* lookup())) : { title: "发送未完成", output: "无法确认主会话已收到消息。", metadata: {} }
         }).pipe(Effect.catchTag("NotFoundError", () => Effect.succeed(unavailable))),
     }),
   )

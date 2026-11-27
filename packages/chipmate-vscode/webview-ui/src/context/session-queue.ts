@@ -272,7 +272,11 @@ export function queuedUserMessageIDs(
   parts?: (msg: Message) => Message["parts"],
 ) {
   if (status.type === "idle") return []
-  const users = messages.filter((msg) => msg.role === "user")
+  const users = messages.filter((msg) =>
+    msg.role === "user" && !(parts?.(msg) ?? msg.parts)?.some((part) =>
+      part.type === "text" && part.metadata?.sideChatSource && part.metadata.sideChatDelivery === "current",
+    ),
+  )
   const running = active(messages, status, parts)
   if (running) {
     const idx = users.findIndex((msg) => msg.id === running)
