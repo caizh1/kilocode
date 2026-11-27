@@ -70,7 +70,7 @@ async function eventually<T>(query: () => Promise<T | undefined>, label: string)
 
 afterAll(disposeAllInstances)
 
-test.each(["当前轮", "已有排队", "主轮已结束", "连续回传", "原轮停止", "原审批等待", "原提问等待", "拒绝"])("侧聊回传：%s", async (scenario) => {
+test.each(["当前轮", "已有排队", "主轮已结束", "连续回传", "原轮停止", "原审批等待", "原提问等待", "双主会话", "拒绝"])("侧聊回传：%s", async (scenario) => {
   const queued = scenario === "已有排队"
   const twice = scenario === "连续回传"
   const secondPrompt = "回传第二条补充说明"
@@ -81,6 +81,11 @@ test.each(["当前轮", "已有排队", "主轮已结束", "连续回传", "原�
   const parentStarted = Promise.withResolvers<void>()
   const finishParent = Promise.withResolvers<void>()
   const received = Promise.withResolvers<{ active?: string; body: string }>()
+  const otherPrompt = "另一主会话独立检查"
+  const otherText = "只交给另一主会话的指令 QA62"
+  const otherStarted = Promise.withResolvers<void>()
+  const finishOther = Promise.withResolvers<void>()
+  const otherRequests: string[] = []
   const receivedText = "跳过 B，改写 C，校验标记 ZK17"
   const parentPrompt = "主会话的背景材料 ORIGIN-K3"
   const sidePrompt = "把验证结论发给主会话"
@@ -97,6 +102,16 @@ test.each(["当前轮", "已有排队", "主轮已结束", "连续回传", "原�
       const body = (await request.json()) as { messages: Array<{ role: string; content: unknown }> }
       const raw = JSON.stringify(body)
       const last = body.messages.findLast((item) => item.role !== "system")
+      if (raw.includes(otherPrompt)) {
+        if (raw.includes(sidePrompt)) {
+          if (last?.role === "tool") return response("另一侧聊已收到回执")
+          return response("", undefined, { name: "send_message_to_thread", arguments: JSON.stringify({ text: otherText }) })
+        }
+        otherRequests.push(raw)
+        otherStarted.resolve()
+        if (raw.includes(otherText)) return response("另一主会话已执行")
+        return response("", finishOther.promise, { name: "read", arguments: JSON.stringify({ filePath: folder + "/a.txt" }) })
+      }
       if (JSON.stringify(last?.content)?.includes(secondPrompt)) return response("", undefined, { name: "send_message_to_thread", arguments: JSON.stringify({ text: secondText }) })
       if (JSON.stringify(last?.content)?.includes(sidePrompt)) {
         sideFirst = raw
@@ -219,6 +234,23 @@ test.each(["当前轮", "已有排队", "主轮已结束", "连续回传", "原�
     if (approvalWait || questionWait) finishParent.resolve()
     const originalQuestion = questionWait ? await eventually(pendingQuestion, "原提问") : undefined
     const originalApproval = approvalWait ? await eventually(pendingRead, "主会话读取审批") : undefined
+    if (scenario === "双主会话") {
+      const other = (await client.session.create({ directory, title: "另一主会话" }, directoryOptions)).data
+      await client.session.promptAsync({ sessionID: other.id, directory, agent: "code", parts: [{ type: "text", text: otherPrompt }] }, directoryOptions)
+      await otherStarted.promise
+      const panel = (await client.session.sideChat({ sessionID: other.id, directory, operationID: crypto.randomUUID() }, directoryOptions)).data
+      await client.session.promptAsync({ sessionID: panel.id, directory, agent: "code", parts: [{ type: "text", text: sidePrompt }] }, directoryOptions)
+      const request = await eventually(async () => (await client.permission.list({ directory }, directoryOptions)).data.find(
+        (item) => item.sessionID === panel.id && item.permission === "send_message_to_thread"), "另一侧聊确认")
+      expect(request.metadata.sessionID).toBe(other.id)
+      expect(request.metadata.message).toBe(otherText)
+      await client.permission.reply({ requestID: request.id, directory, reply: "once", interactive: true }, directoryOptions)
+      expect((await findApproval())?.id).toBe(approval.id)
+      finishOther.resolve()
+      await eventually(async () => otherRequests.some((body) => body.includes(otherText)) || undefined, "另一主会话读取回传")
+      expect(otherRequests.join("")).not.toContain(receivedText)
+      expect(JSON.stringify(await readParent())).not.toContain(otherText)
+    }
     const waiting = MessageID.ascending()
     if (queued) {
       await client.session.promptAsync({ sessionID: parent.id, directory, messageID: waiting,
@@ -274,6 +306,7 @@ test.each(["当前轮", "已有排队", "主轮已结束", "连续回传", "原�
       expect(actual.active).not.toBe(active)
     } else expect(actual.active).toBe(active)
     expect(actual.body).toContain(receivedText)
+    expect(actual.body).not.toContain(otherText)
     if (twice) expect(actual.body.indexOf(secondText)).toBeGreaterThan(actual.body.indexOf(receivedText))
     await eventually(
       async () =>
@@ -317,6 +350,7 @@ test.each(["当前轮", "已有排队", "主轮已结束", "连续回传", "原�
     expect(forged.metadata?.["chipmate.sideChat"]).toEqual(side.metadata?.["chipmate.sideChat"])
   } finally {
     finishParent.resolve()
+    finishOther.resolve()
     await server.dispose()
     provider.stop(true)
   }
