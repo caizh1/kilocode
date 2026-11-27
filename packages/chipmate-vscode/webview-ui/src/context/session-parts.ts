@@ -19,15 +19,19 @@ function newer(local: Part, snapshot: Part): Part {
   return local
 }
 
+function sameDelivery(local: Part, snapshot: Part) {
+  if (local.type !== "text" || snapshot.type !== "text") return true
+  return local.metadata?.sideChatTurn === snapshot.metadata?.sideChatTurn &&
+    local.metadata?.sideChatDelivery === snapshot.metadata?.sideChatDelivery
+}
+
 export function sameParts(local: Part[] = [], snapshot: Part[] = []): boolean {
   if (local.length !== snapshot.length) return false
   for (const [i, part] of snapshot.entries()) {
     const current = local[i]!
     if (current.id !== part.id || current.type !== part.type) return false
     if (!stream(current) || !stream(part)) continue
-    if (current.type === "text" && part.type === "text" &&
-        (current.metadata?.sideChatTurn !== part.metadata?.sideChatTurn ||
-         current.metadata?.sideChatDelivery !== part.metadata?.sideChatDelivery)) return false
+    if (!sameDelivery(current, part)) return false
     if (current.text !== part.text) return false
     if (current.time?.end !== part.time?.end) return false
   }
