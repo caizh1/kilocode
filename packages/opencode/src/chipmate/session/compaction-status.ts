@@ -1,5 +1,5 @@
 import { SessionV1 } from "@opencode-ai/core/v1/session"
-import { Effect } from "effect"
+import { Effect, Semaphore } from "effect"
 import { MessageID, PartID, SessionID } from "@/session/schema"
 import type { ColleagueEvidence } from "./colleague-context"
 
@@ -20,6 +20,7 @@ export namespace ChipMateCompactionStatus {
     totalUnits?: number
     reduceDepth?: number
     activity?: Activity
+    rateLimit?: { next: number; turnID: MessageID }
   }
 
   export interface Value extends Progress {
@@ -54,6 +55,7 @@ export namespace ChipMateCompactionStatus {
       ...(progress.totalUnits === undefined ? {} : { totalUnits: progress.totalUnits }),
       ...(progress.reduceDepth === undefined ? {} : { reduceDepth: progress.reduceDepth }),
       ...(progress.activity === undefined ? {} : { activity: progress.activity }),
+      ...(progress.rateLimit === undefined ? {} : { rateLimit: progress.rateLimit }),
     } satisfies Progress
   }
 
@@ -76,6 +78,7 @@ export namespace ChipMateCompactionStatus {
     const totalUnits = metadata.totalUnits
     const reduceDepth = metadata.reduceDepth
     const activity = metadata.activity
+    const rateLimit = metadata.rateLimit
     if (!(["running", "succeeded", "failed", "interrupted"] as const).includes(state as State)) return
     if (source !== "manual" && source !== "auto") return
     if (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt < 0) return
@@ -114,12 +117,51 @@ export namespace ChipMateCompactionStatus {
       ...(completedUnits === undefined ? {} : { completedUnits: completedUnits as number }),
       ...(totalUnits === undefined ? {} : { totalUnits: totalUnits as number }),
       ...(reduceDepth === undefined ? {} : { reduceDepth: reduceDepth as number }),
+      ...(state === "running" &&
+      record(rateLimit) &&
+      typeof rateLimit.next === "number" &&
+      Number.isFinite(rateLimit.next) &&
+      typeof rateLimit.turnID === "string" &&
+      rateLimit.turnID.startsWith("msg")
+        ? { rateLimit: { next: rateLimit.next, turnID: MessageID.make(rateLimit.turnID) } }
+        : {}),
       ...(activity === undefined ? {} : { activity: activity as Activity }),
     }
   }
 
   export function find(parts: readonly SessionV1.Part[]) {
     return parts.find((part): part is Part => value(part) !== undefined)
+  }
+
+  export type RateLimit = (worker: MessageID, next?: number) => Effect.Effect<void>
+
+  export function tracker(input: { part: Part | undefined; store: Store; turnID?: MessageID }) {
+    const lock = Semaphore.makeUnsafe(1)
+    const waits = new Map<MessageID, number>()
+    let latest: Progress | undefined
+    const write = (update: () => Progress | undefined) =>
+      lock.withPermits(1)(Effect.suspend(() => {
+        const value = update()
+        if (!value) return Effect.void
+        const next = Math.min(...waits.values())
+        return progress({
+          ...input,
+          value: { ...value, rateLimit: input.turnID && Number.isFinite(next) ? { next, turnID: input.turnID } : undefined },
+        }).pipe(Effect.asVoid)
+      }))
+    const report = (value: Progress) => write(() => {
+      latest = value
+      return value
+    })
+    const rateLimit: RateLimit | undefined = input.turnID
+      ? (worker, next) => write(() => {
+          if (waits.get(worker) === next) return
+          if (next === undefined) waits.delete(worker)
+          else waits.set(worker, next)
+          return latest
+        })
+      : undefined
+    return { report, rateLimit }
   }
 
   export function create(input: { sessionID: SessionID; messageID: MessageID; source: Source; now?: number }): Part {
@@ -191,12 +233,13 @@ export namespace ChipMateCompactionStatus {
     if (current?.type !== "text") return undefined
     const previous = value(current)
     if (!previous || terminal(previous.state)) return current
+    const { rateLimit: _, ...finished } = previous
     return yield* input.store.updatePart({
       ...current,
       metadata: {
         ...current.metadata,
         [key]: {
-          ...previous,
+          ...finished,
           state: input.state,
           completedAt: input.now ?? Date.now(),
           ...(input.summaryID ? { summaryID: input.summaryID } : {}),

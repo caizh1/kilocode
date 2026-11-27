@@ -931,6 +931,80 @@ describe("CodeIndexOrchestrator telemetry", () => {
     expect(events).toContain(`${created}:create`)
   })
 
+  test("commits the existing candidate after a burst of notifications without paths", async () => {
+    const ctx = await env()
+    const store = new Store(false)
+    let checks = 0
+    let sequence = 10
+    const scanner = Object.assign(new Scanner(1, 1, 1), {
+      async checkSourceChanges() {
+        checks++
+        if (checks === 1) sequence++
+        return { events: [], checked: 1 }
+      },
+    })
+    const watcher = Object.assign(new Watcher(), {
+      getSourceCheckSequence: () => sequence,
+      async drainPending() { return true },
+    })
+    const orchestrator = new CodeIndexOrchestrator(
+      createConfig(),
+      new CodeIndexStateManager(),
+      ctx.root,
+      { async clearCacheFile() {} } as unknown as CacheManager,
+      store as unknown as IVectorStore,
+      scanner as unknown as DirectoryScanner,
+      watcher as unknown as IFileWatcher,
+      ctx.cacheDirectory,
+      ctx.meta,
+    )
+
+    expect(await orchestrator.startIndexing()).toEqual({ state: "completed", pipeline: "rag" })
+    expect(checks).toBe(2)
+    expect(scanner.targets).toEqual(["rag"])
+    expect(store.initializeCount).toBe(1)
+    expect(store.completeCount).toBe(1)
+    expect(orchestrator.state).toBe("Indexed")
+    await orchestrator.shutdown()
+  })
+
+  test("cancels a source check on shutdown before promoting the candidate", async () => {
+    const ctx = await env()
+    const store = new Store(false)
+    const started = Promise.withResolvers<void>()
+    const scanner = Object.assign(new Scanner(1, 1, 1), {
+      async checkSourceChanges(_root: string, _progress: unknown, cancelled: () => boolean) {
+        started.resolve()
+        while (!cancelled()) await Bun.sleep(5)
+        return { events: [], checked: 0 }
+      },
+    })
+    const watcher = Object.assign(new Watcher(), {
+      getSourceCheckSequence: () => 1,
+      async drainPending() { return true },
+    })
+    const orchestrator = new CodeIndexOrchestrator(
+      createConfig(),
+      new CodeIndexStateManager(),
+      ctx.root,
+      { async clearCacheFile() {} } as unknown as CacheManager,
+      store as unknown as IVectorStore,
+      scanner as unknown as DirectoryScanner,
+      watcher as unknown as IFileWatcher,
+      ctx.cacheDirectory,
+      ctx.meta,
+    )
+
+    const run = orchestrator.startIndexing()
+    await started.promise
+    await orchestrator.shutdown()
+    expect(await run).toEqual({ state: "cancelled", pipeline: "rag" })
+    expect(store.completeCount).toBe(0)
+    const lock = await IndexingRunLock.acquire({ cacheDirectory: ctx.cacheDirectory, workspacePath: ctx.root })
+    expect(lock.status).toBe("acquired")
+    if (lock.status === "acquired") await lock.lock.release()
+  })
+
   test("does not mark the vector index complete until watcher reconciliation is stable", async () => {
     const ctx = await env()
     const store = new Store(false)

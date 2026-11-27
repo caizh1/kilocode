@@ -68,6 +68,9 @@ export class CodeIndexOrchestrator {
   private _followUpScanScheduled = false
   private _gapOverflows = 0
   private _active?: Promise<IndexingRunOutcome>
+  private _sourceChecked = 0
+  private _sourceTimer?: ReturnType<typeof setTimeout>
+  private _sourceTask?: Promise<void>
 
   constructor(
     private readonly configManager: CodeIndexConfigManager,
@@ -156,6 +159,7 @@ export class CodeIndexOrchestrator {
             workspacePath: this.workspacePath,
             totalInBatch,
           })
+          if (this._isProcessing) return
           if (totalInBatch > 0) {
             this.stateManager.setSystemState("Indexed", "File changes processed. Index up-to-date.")
           } else if (this.stateManager.state === "Indexing") {
@@ -164,6 +168,7 @@ export class CodeIndexOrchestrator {
         }
       }),
       this.fileWatcher.onDidFinishBatchProcessing.on((summary: BatchProcessingSummary) => {
+        this.scheduleSourceCheck()
         if (summary.batchError) {
           log.error("batch processing failed", { err: summary.batchError })
           this.overlay?.prepare()
@@ -338,9 +343,11 @@ export class CodeIndexOrchestrator {
 
   public startIndexing(trigger: IndexingTelemetryTrigger = "background"): Promise<IndexingRunOutcome> {
     if (this._active) return this._active
+    if (this._sourceTask) return this._sourceTask.then(() => this.startIndexing(trigger))
     this._documentsPending = false
     const task = this.runIndexing(trigger).finally(() => {
       if (this._active === task) this._active = undefined
+      this.scheduleSourceCheck()
     })
     this._active = task
     return task
@@ -539,6 +546,7 @@ export class CodeIndexOrchestrator {
         cumulativeFilesProcessed,
         totalFiles,
         filePath ? path.basename(filePath) : undefined,
+        mode === "incremental",
       )
     }
 
@@ -773,6 +781,7 @@ export class CodeIndexOrchestrator {
       }
     }
 
+    if (this.sourceCheckPending) return true
     if (events.length > SYNTHETIC_EVENT_LIMIT) {
       this._followUpScanRequested = true
       this._gapOverflows += 1
@@ -814,6 +823,109 @@ export class CodeIndexOrchestrator {
     return true
   }
 
+  private get sourceSequence(): number {
+    return this.fileWatcher.getSourceCheckSequence?.() ?? 0
+  }
+
+  private get sourceCheckPending(): boolean {
+    return this.sourceSequence > this._sourceChecked
+  }
+
+  private scheduleSourceCheck(): void {
+    if (!this.sourceCheckPending || !this._watcherCollecting || this._documentsPending ||
+        this._cancelRequested || this._isProcessing || this._sourceTimer || this._sourceTask) return
+    const token = this._watcherToken
+    this._sourceTimer = setTimeout(() => {
+      this._sourceTimer = undefined
+      if (token !== this._watcherToken || !this._watcherCollecting || this._documentsPending ||
+          this._active || this._cancelRequested) return
+      this._isProcessing = true
+      const task = this.checkSources(false).then((stable) => {
+        if (stable && !this._cancelRequested && this.stateManager.state !== "Error") {
+          this.stateManager.setSystemState("Indexed", this.watcherReadyMessage())
+        }
+        if (!stable && !this._cancelRequested) {
+          this._followUpScanRequested = true
+          this.scheduleFollowUpScan("background")
+        }
+      }).catch((error) => {
+        this.stateManager.setSystemState("Error", `Failed to reconcile file changes: ${sanitizeErrorMessage(String(error))}`)
+        this.emitError("orchestrator:source-check", error, "watcher")
+        this._followUpScanRequested = true
+        this.scheduleFollowUpScan("background")
+      }).finally(async () => {
+        await this.releaseLock()
+        this._sourceTask = undefined
+        this._isProcessing = false
+        this.scheduleSourceCheck()
+      })
+      this._sourceTask = task
+    }, 300)
+    this._sourceTimer.unref?.()
+  }
+
+  private async checkSources(hasLock: boolean): Promise<boolean> {
+    if (!this.sourceCheckPending) return true
+    let retry = 1000
+    const token = this._watcherToken
+    const cancelled = () => this._cancelRequested || token !== this._watcherToken
+    await this.fileWatcher.pauseCollection?.()
+    try {
+      while (!cancelled() && this.sourceCheckPending) {
+        const sequence = this.sourceSequence
+        let changes
+        try {
+          changes = await this.scanner.checkSourceChanges(
+            this.workspacePath,
+            (checked, total) => this.stateManager.reportFileProgress(checked, total, undefined, true),
+            cancelled,
+          )
+        } catch (error) {
+          log.warn("source check will retry", {
+            visible: true,
+            reason: sanitizeErrorMessage(String(error)),
+            retryAfterMs: retry,
+          })
+          // 短间隔检查取消，窗口退出不用等完整退避时长。
+          const until = Date.now() + retry
+          while (!cancelled() && Date.now() < until) await delay(100)
+          retry = Math.min(30_000, retry * 2)
+          continue
+        }
+        if (cancelled()) return false
+        if (changes.events.length && !hasLock) {
+          if (!(await this.acquireLock())) return false
+          hasLock = true
+        }
+        for (let start = 0; start < changes.events.length && !cancelled(); start += SYNTHETIC_EVENT_LIMIT) {
+          this.fileWatcher.enqueueSourceChanges?.(changes.events.slice(start, start + SYNTHETIC_EVENT_LIMIT))
+          if (!(await this.drainWatcher())) return false
+          await this.fileWatcher.pauseCollection?.()
+        }
+        if (cancelled()) return false
+        log.info("source check complete", {
+          visible: true,
+          workspacePath: this.workspacePath,
+          checked: changes.checked,
+          changed: changes.events.length,
+          notifications: sequence - this._sourceChecked,
+        })
+        this._sourceChecked = sequence
+        if (this.sourceCheckPending) await delay(100)
+      }
+    } finally {
+      if (!cancelled() && this._watcherCollecting) this.fileWatcher.setCollecting(true)
+    }
+    return !cancelled()
+  }
+
+  private async drainWatcher(): Promise<boolean> {
+    const watcher = this.fileWatcher as IFileWatcher & {
+      drainPending?: (limit?: number, timeout?: number, ownsLock?: boolean) => Promise<boolean>
+    }
+    return (await watcher.drainPending?.(SYNTHETIC_EVENT_LIMIT, 30_000, true)) ?? true
+  }
+
   private scheduleFollowUpScan(trigger: IndexingTelemetryTrigger): void {
     if (this._documentsPending || !this._followUpScanRequested || this._followUpScanScheduled) return
 
@@ -848,7 +960,7 @@ export class CodeIndexOrchestrator {
     trigger: IndexingTelemetryTrigger,
   ): Promise<boolean> {
     if (this._cancelRequested) return false
-    let stable = await this.sweepGap(summary)
+    let stable = this.sourceCheckPending || await this.sweepGap(summary)
     if (this._cancelRequested) return false
     this.enableWatcherCollection(trigger)
     if (stable) {
@@ -858,10 +970,10 @@ export class CodeIndexOrchestrator {
         workspacePath: this.workspacePath,
         pendingWatcherEvents: this.fileWatcher.getPendingEventCount?.() ?? 0,
       })
-      const watcher = this.fileWatcher as IFileWatcher & {
-        drainPending?: (limit?: number, timeout?: number, ownsLock?: boolean) => Promise<boolean>
+      stable = await this.drainWatcher()
+      while (stable && !this._cancelRequested && this.sourceCheckPending) {
+        stable = (await this.checkSources(true)) && await this.drainWatcher()
       }
-      stable = (await watcher.drainPending?.(SYNTHETIC_EVENT_LIMIT, 30_000, true)) ?? true
       log.info("watcher drain complete", {
         visible: true,
         workspacePath: this.workspacePath,
@@ -926,8 +1038,9 @@ export class CodeIndexOrchestrator {
   }
 
   public async freezeStorage(): Promise<void> {
-    await this._active
     this.deferWatcherCollection("storage-migration")
+    await this._active
+    await this._sourceTask
     await this.fileWatcher.shutdown?.()
   }
 
@@ -945,6 +1058,7 @@ export class CodeIndexOrchestrator {
     await finish(() => this.scanner.cancel())
     await finish(() => this.fileWatcher.setCollecting(false))
     await finish(() => this._active)
+    await finish(() => this._sourceTask)
     const start = this._watcherStart
     for (const sub of this._fileWatcherSubscriptions) await finish(() => sub.dispose())
     this._fileWatcherSubscriptions = []
@@ -960,6 +1074,8 @@ export class CodeIndexOrchestrator {
   public stopWatcher(): void {
     log.info("stopping file watcher", { workspacePath: this.workspacePath })
     this._documentsPending = false
+    if (this._sourceTimer) clearTimeout(this._sourceTimer)
+    this._sourceTimer = undefined
     this._watcherToken += 1
     this._watcherStart = undefined
     this._watcherReady = false
@@ -993,6 +1109,7 @@ export class CodeIndexOrchestrator {
       this._cancelRequested = true
       this.scanner.cancel()
       await this._active
+      await this._sourceTask
       this.stopWatcher()
       this._isProcessing = true
 

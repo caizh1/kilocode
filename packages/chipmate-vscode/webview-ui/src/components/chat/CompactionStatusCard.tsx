@@ -2,6 +2,7 @@
 import { type Component, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
 import { Icon } from "@chipmate/chipmate-ui/icon"
 import { Progress } from "@chipmate/chipmate-ui/progress"
+import { Button } from "@chipmate/chipmate-ui/button"
 import { useLanguage } from "../../context/language"
 import { useSession } from "../../context/session"
 import { type CompactionStatus, type CompactionState } from "../../context/compaction-activity"
@@ -20,6 +21,8 @@ export const CompactionStatusCard: Component<CompactionStatusCardProps> = (props
   const display = createMemo(() => session.compactionDisplay(props.messageID, props.status, now()))
   const state = createMemo(() => display().state)
   const running = () => state() === "running"
+  const rateLimit = () => running() && display().rateLimit
+  const remaining = (next: number) => Math.max(0, Math.ceil((next - now()) / 1000))
 
   createEffect(() => {
     if (!running()) return
@@ -42,6 +45,7 @@ export const CompactionStatusCard: Component<CompactionStatusCardProps> = (props
 
   const title = () => {
     if (state() === "running") {
+      if (rateLimit()) return language.t("session.compaction.rateLimit.waiting")
       if (retryingWithoutThinking()) return language.t("session.compaction.retryingWithoutThinking")
       if (session.statusInfo().type === "retry") return language.t("session.compaction.status.retrying")
       return language.t(
@@ -117,6 +121,20 @@ export const CompactionStatusCard: Component<CompactionStatusCardProps> = (props
           })}
         </span>
       </div>
+      <Show when={rateLimit()}>
+        {(retry) => (
+          <div class="compaction-status-meta">
+            <span class="compaction-retry-countdown">
+              {remaining(retry().next) > 0
+                ? language.t("session.compaction.rateLimit.countdown", { seconds: remaining(retry().next) })
+                : language.t("session.compaction.rateLimit.reconnecting")}
+            </span>
+            <Button variant="secondary" size="small" onClick={() => session.abort(undefined, undefined, retry().turnID)}>
+              {language.t("ui.sessionTurn.cancel")}
+            </Button>
+          </div>
+        )}
+      </Show>
       <Show when={running()}>
         <Progress
           class="compaction-status-progress"

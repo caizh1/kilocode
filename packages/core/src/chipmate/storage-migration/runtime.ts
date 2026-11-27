@@ -1,8 +1,9 @@
 import { readFileSync, existsSync } from "node:fs"
 import path from "node:path"
 import { createHash } from "node:crypto"
-import { storageLocator, type StorageLocation } from "./location"
+import { sameStoragePath, storageLocator, type StorageLocation } from "./location"
 import { durable } from "./files"
+import { StorageStartupError } from "./startup-error"
 
 let active: StorageLocation | undefined
 
@@ -13,19 +14,23 @@ export function assertStorageRuntime(root: string, source?: string, generation?:
   try {
     record = JSON.parse(readFileSync(path.join(path.dirname(source), ".chipmate-storage.json"), "utf8"))
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" && path.resolve(root) === path.resolve(source)) return
-    throw new Error("无法确认当前数据目录，已停止后端写入", { cause: error })
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && sameStoragePath(root, source)) return
+    throw new StorageStartupError(error instanceof SyntaxError ? "locator_invalid" : "locator_unreadable", { cause: error })
   }
-  const location = record.value
+  const location = record?.value
   if (
     !location ||
     location.schema !== 1 ||
     record.sha256 !== storageLocator(location).sha256 ||
-    path.resolve(root) !== path.join(location.directory, "v2") ||
-    generation !== String(location.generation)
+    typeof location.directory !== "string" ||
+    !path.isAbsolute(location.directory)
   ) {
-    throw new Error("后端数据目录或迁移代次已失效，已停止旧位置写入")
+    throw new StorageStartupError("locator_invalid")
   }
+  if (!sameStoragePath(root, path.join(location.directory, "v2")))
+    throw new StorageStartupError("directory_mismatch")
+  if (generation !== String(location.generation))
+    throw new StorageStartupError("generation_mismatch")
   active = location
 }
 

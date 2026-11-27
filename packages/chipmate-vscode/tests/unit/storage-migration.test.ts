@@ -7,6 +7,8 @@ import {
   storageLocation,
   relocatedPath,
   resolveStorageLocation,
+  sameStoragePath,
+  storageLocator,
 } from "@opencode-ai/core/chipmate/storage-migration/location"
 import { migrateStorage, readState } from "@opencode-ai/core/chipmate/storage-migration/transaction"
 import { copyTree, hash, verifyTree } from "@opencode-ai/core/chipmate/storage-migration/files"
@@ -234,6 +236,8 @@ describe("独立数据目录迁移", () => {
       await writeFile(path.join(source, "late.json"), "迟到数据")
       await expect(migrateStorage(input)).rejects.toThrow("原位置出现新的业务数据")
       expect(await readFile(path.join(source, "late.json"), "utf8")).toBe("迟到数据")
+      expect(await readFile(path.join(input.location.directory, "v2", "data", "unknown.bin")))
+        .toEqual(Buffer.from([0, 255, 1, 7]))
     }))
 
   test("切换后拒绝旧位置和旧代次的后端，新位置通过", async () =>
@@ -244,6 +248,32 @@ describe("独立数据目录迁移", () => {
         "迁移代次",
       )
       expect(() => assertStorageRuntime(path.join(result.directory, "v2"), path.join(source, "v2"), "1")).not.toThrow()
+    }))
+
+  test.skipIf(process.platform !== "win32")("后端读取已迁移的定位记录时接受盘符的四种组合", async () =>
+    fixture(async (root, source) => {
+      const result = await migrateStorage(options(root, source))
+      const pointer = path.join(source, ".chipmate-storage.json")
+      const drive = result.directory[0]!
+      expect(result.directory[1]).toBe(":")
+      for (const recorded of [drive.toUpperCase(), drive.toLowerCase()]) {
+        const location = {
+          ...result,
+          directory: recorded + result.directory.slice(1),
+          control: recorded + result.control.slice(1),
+        }
+        const contents = JSON.stringify(storageLocator(location))
+        await writeFile(pointer, contents)
+        for (const passed of [drive.toUpperCase(), drive.toLowerCase()]) {
+          const directory = passed + result.directory.slice(1)
+          expect(() => assertStorageRuntime(path.join(directory, "v2"), path.join(source, "v2"), "1")).not.toThrow()
+        }
+        expect(await readFile(pointer, "utf8")).toBe(contents)
+      }
+      const contents = storageLocator(result)
+      await writeFile(pointer, JSON.stringify({ ...contents, sha256: "损坏" }))
+      expect(() => assertStorageRuntime(path.join(result.directory, "v2"), path.join(source, "v2"), "1"))
+        .toThrow("数据定位记录校验失败")
     }))
 
   test("相对链接保留且不会展开外部目录", async () =>
@@ -300,6 +330,21 @@ describe("独立数据目录迁移", () => {
 })
 
 describe("存储身份和协调", () => {
+  test.each([
+    ["C:/data/v2", "C:/data/v2"],
+    ["C:/data/v2", "c:/data/v2"],
+    ["c:/data/v2", "C:/data/v2"],
+    ["c:/data/v2", "c:/data/v2"],
+    ["D:/data/v2", "d:/data/v2"],
+  ])("Windows 存储路径允许等价盘符 %s 和 %s", (first, second) => {
+    expect(sameStoragePath(first, second, "win32")).toBe(true)
+  })
+  test("Windows 存储路径仍区分不同磁盘、目录和目录名大小写", () => {
+    expect(sameStoragePath("C:/data/v2", "D:/data/v2", "win32")).toBe(false)
+    expect(sameStoragePath("C:/data/v2", "c:/other/v2", "win32")).toBe(false)
+    expect(sameStoragePath("C:/Data/v2", "c:/data/v2", "win32")).toBe(false)
+    expect(sameStoragePath("/C:/data/v2", "/c:/data/v2", "linux")).toBe(false)
+  })
   test("Windows 大小写归一且不同用户数据目录隔离", () => {
     const input = { platform: "win32" as const, home: "C:\\Users\\a", host: "pc", env: {} }
     expect(storageLocation("C:\\Code\\Storage", input).id).toBe(storageLocation("c:\\code\\storage", input).id)

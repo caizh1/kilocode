@@ -12,7 +12,7 @@ import { Agent } from "@/agent/agent"
 import { Plugin } from "@/plugin"
 import { Config } from "@/config/config"
 
-import { Cause, Effect, Layer, Context, Semaphore } from "effect"
+import { Cause, Effect, Layer, Context } from "effect" // chipmate_change
 import * as DateTime from "effect/DateTime" // chipmate_change
 import { InstanceState } from "@/effect/instance-state"
 import { isOverflow as overflow, usable } from "./overflow"
@@ -162,6 +162,7 @@ export interface Interface {
     sessionID: SessionID
     auto: boolean
     overflow?: boolean
+    rateLimitTurnID?: MessageID // chipmate_change
   }) => Effect.Effect<"continue" | "stop">
   readonly create: (input: {
     sessionID: SessionID
@@ -299,6 +300,7 @@ const layer = Layer.effect(
       sessionID: SessionID
       auto: boolean
       overflow?: boolean
+      rateLimitTurnID?: MessageID // chipmate_change
     }) {
       const parent = input.messages.findLast((m) => m.info.id === input.parentID)
       if (!parent || parent.info.role !== "user") {
@@ -426,12 +428,13 @@ const layer = Layer.effect(
         baseURL: billingProvider.options.baseURL ?? model.api.url,
         apiKey: billingProvider.key ?? billingProvider.options.apiKey,
       }
-      const progressLock = Semaphore.makeUnsafe(1)
+      const progress = ChipMateCompactionStatus.tracker({
+        part: compactionStatus,
+        store: session,
+        turnID: input.rateLimitTurnID,
+      })
       const updateProgress = (value: ChipMateCompactionStatus.Progress) =>
-        progressLock
-          .withPermits(1)(
-            ChipMateCompactionStatus.progress({ part: compactionStatus, value, store: session }).pipe(Effect.asVoid),
-          )
+        progress.report(value)
           .pipe(
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause)
@@ -515,6 +518,7 @@ const layer = Layer.effect(
                 sessionID: input.sessionID,
                 model: passModel,
                 billing,
+                compactionRateLimit: progress.rateLimit,
               })
               const result = yield* ChipMateCompactionPayloadRecovery.process({
                 processor,
@@ -593,6 +597,7 @@ const layer = Layer.effect(
               updateMessage: session.updateMessage,
               updatePart: session.updatePart,
               onProgress: (progress) => updateProgress(progress),
+              onRateLimit: progress.rateLimit,
             }).pipe(Effect.provideService(Database.Service, database))
           }
 
@@ -617,6 +622,7 @@ const layer = Layer.effect(
               updateMessage: session.updateMessage,
               updatePart: session.updatePart,
               onProgress: (progress) => updateProgress(progress),
+              onRateLimit: progress.rateLimit,
               replay: replayResult,
             }).pipe(Effect.provideService(Database.Service, database))
             if (compacted.kind !== "success") {

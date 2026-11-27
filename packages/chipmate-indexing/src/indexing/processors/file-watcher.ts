@@ -79,6 +79,17 @@ export class FileWatcher implements IFileWatcher {
     currentFile?: string
   }>()
   public readonly onDidFinishBatchProcessing = new Emitter<BatchProcessingSummary>()
+  private sourceCheckSequence = 0
+  private loggedMissingName = false
+
+  private requestSourceCheck(reason: string): void {
+    this.sourceCheckSequence++
+    if (reason === "missing-name" && !this.loggedMissingName) {
+      this.loggedMissingName = true
+      log.info("Windows watcher notification without a path", { visible: true, workspacePath: this.workspacePath })
+    }
+    if (this.collecting) this.onDidFinishBatchProcessing.fire({ processedFiles: [] })
+  }
 
   constructor(
     private workspacePath: string,
@@ -173,7 +184,11 @@ export class FileWatcher implements IFileWatcher {
           return !!relative && (FileIgnore.match(relative) || (this.ignoreInstance?.ignores(relative) ?? false))
         },
         event: (file, type) => this.handleFileEvent(file, type),
-        reconcile: () => {
+        reconcile: (reason) => {
+          if (process.platform === "win32" && this.target === "rag") {
+            this.requestSourceCheck(reason)
+            return
+          }
           if (this.reconcile) return
           this.reconcile = true
           if (this.collecting) this.onDidFinishBatchProcessing.fire({ processedFiles: [] })
@@ -300,6 +315,24 @@ export class FileWatcher implements IFileWatcher {
     const value = this.reconcile
     this.reconcile = false
     return value
+  }
+
+  getSourceCheckSequence(): number {
+    return this.sourceCheckSequence
+  }
+
+  async pauseCollection(): Promise<void> {
+    this.setCollecting(false)
+    await this.drainTask
+  }
+
+  enqueueSourceChanges(events: WatcherSyntheticEvent[]): void {
+    for (const event of events) {
+      // 保留核对期间收到的具名通知，以较新的事件为准。
+      if (this.accumulatedEvents.has(event.path)) continue
+      this.overlay?.block(event.path)
+      this.queue(event)
+    }
   }
 
   setMemoryPressure(pressure: IndexingPressure): void {
@@ -526,7 +559,8 @@ export class FileWatcher implements IFileWatcher {
 
   private queue(event: { path: string; type: "create" | "change" | "delete" }): boolean {
     if (!this.accumulatedEvents.has(event.path) && this.accumulatedEvents.size >= this.MAX_PENDING_EVENTS) {
-      this.reconcile = true
+      if (process.platform === "win32" && this.target === "rag") this.requestSourceCheck("queue-overflow")
+      else this.reconcile = true
       return false
     }
     this.accumulatedEvents.set(event.path, event)

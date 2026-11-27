@@ -354,6 +354,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           return true
         }),
         Effect.succeed(false),
+        Effect.void,
+        {
+          stopRequested: Effect.succeed(false),
+          stopped: Effect.void,
+          stop: runState.cancel(ctx.params.sessionID, false),
+        },
       )
       // chipmate_change end
     })

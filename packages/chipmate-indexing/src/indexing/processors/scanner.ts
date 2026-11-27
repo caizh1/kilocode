@@ -1,6 +1,6 @@
 import { stat, readFile, realpath } from "fs/promises"
 import path from "path"
-import { generateNormalizedAbsolutePath, generateRelativeFilePath } from "../shared/get-relative-path"
+import { generateNormalizedAbsolutePath, generateRelativeFilePath, generateRelativeIgnorePath } from "../shared/get-relative-path"
 import type {
   CodeBlock,
   ICodeParser,
@@ -10,6 +10,7 @@ import type {
   ICacheManager,
   ScanProgressEvent,
   IndexingScanTarget,
+  WatcherSyntheticEvent,
 } from "../interfaces"
 import { createHash } from "crypto"
 import pLimit, { type LimitFunction } from "p-limit"
@@ -38,6 +39,7 @@ import { discoverScanFiles, type DiscoveryResult } from "./discovery"
 import { constrained, type IndexingPressure } from "../memory"
 import type { IgnoreMatcher } from "../shared/load-ignore"
 import { isBinary } from "../shared/is-binary"
+import { missingIndexablePath, readIndexableSource } from "../shared/indexable-file"
 import { scannerExtensions } from "../shared/supported-extensions"
 
 const log = Log.create({ service: "indexing-scanner" })
@@ -282,6 +284,44 @@ export class DirectoryScanner implements IDirectoryScanner {
       ignoreInstance: this.ignoreInstance,
       extensions: this.extensions,
     })
+  }
+
+  public async checkSourceChanges(
+    directory: string,
+    progress: (checked: number, total: number) => void,
+    cancelled: () => boolean,
+  ): Promise<{ events: WatcherSyntheticEvent[]; checked: number }> {
+    const root = await realpath(directory)
+    const discovery = await this.discoverCandidateFiles(directory, "rag")
+    const hashes = this.cacheManager.getAllHashes()
+    const discovered = new Set(discovery.paths)
+    const files = [...new Set([...discovered, ...Object.keys(hashes)])]
+    const events: WatcherSyntheticEvent[] = []
+    let checked = 0
+    progress(checked, files.length)
+
+    while (checked < files.length && !cancelled()) {
+      const group = files.slice(checked, checked + this.parseConcurrency("rag"))
+      const changes = await Promise.all(group.map(async (file): Promise<WatcherSyntheticEvent | undefined> => {
+        let source
+        try {
+          const canonical = await realpath(file)
+          if (generateRelativeIgnorePath(canonical, root)) {
+            if (discovered.has(file)) source = await readIndexableSource(file)
+            else await stat(file) // 不把暂时无法读取的旧路径当成删除。
+          }
+        } catch (error) {
+          if (!missingIndexablePath(error)) throw error
+        }
+        if (!source || "reason" in source) return hashes[file] ? { path: file, type: "delete" } : undefined
+        if (hashes[file] === source.hash) return
+        return { path: file, type: hashes[file] ? "change" : "create" }
+      }))
+      for (const event of changes) if (event) events.push(event)
+      checked += group.length
+      progress(checked, files.length)
+    }
+    return { events, checked }
   }
 
   /**

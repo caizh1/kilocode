@@ -1746,6 +1746,13 @@ export const layer = Layer.effect(
             sessionID,
             auto: task.auto,
             overflow: task.overflow,
+            // chipmate_change start - bind waiting and cancellation to the active editor turn
+            rateLimitTurnID:
+              queued && !session.parentID && !isScheduledTurn(sessionID, queued) &&
+              (task.auto ? queued === input.rateLimitRetryFor : queued === task.messageID)
+                ? queued
+                : undefined,
+            // chipmate_change end
           })
           // chipmate_change start - compaction.process only returns "stop" after
           // setting ContextOverflowError on the summary message; surface as turn error

@@ -5,8 +5,9 @@ import path from "node:path"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { daemonHealth } from "@opencode-ai/core/chipmate/daemon-health"
 import { editorAccount, type EditorCredentials } from "@opencode-ai/core/chipmate/editor-service"
+import { storageStartupReason } from "@opencode-ai/core/chipmate/storage-migration/startup-error"
 import { spawn } from "../../util/process"
-import { parseServerPort } from "./server-utils"
+import { parseServerPort, ServerStartupError } from "./server-utils"
 import { MarketplaceReauthenticationRequired } from "../marketplace/auth"
 
 type State = {
@@ -131,12 +132,17 @@ async function waitForReady(file: string, state: State, signal?: AbortSignal, sp
   const timeout = AbortSignal.timeout(Math.max(1, Math.min(attachWait, remaining())))
   const active = signal ? AbortSignal.any([signal, timeout]) : timeout
   const root = path.dirname(file)
+  const logfile = path.join(root, "server.log")
   const buffer = Buffer.alloc(256 * 1024)
-  await using log = await open(path.join(root, "server.log"), "r")
+  await using log = await open(logfile, "r")
   while (!active.aborted) {
     const failure = spawnError?.()
     if (failure) throw failure
-    if (!await registeredProcessAlive(state)) throw new Error("共享后端在启动期间退出")
+    if (!await registeredProcessAlive(state)) {
+      const { bytesRead } = await log.read(buffer, 0, buffer.length, 0)
+      const reason = storageStartupReason(buffer.toString("utf8", 0, bytesRead)) ?? "共享后端在启动期间退出"
+      throw new ServerStartupError(reason, `${reason}\n后端日志：${logfile}`)
+    }
     const { bytesRead } = await log.read(buffer, 0, buffer.length, 0)
     const port = parseServerPort(buffer.toString("utf8", 0, bytesRead))
     if (port !== null && (await daemonHealth(`http://127.0.0.1:${port}`, state.password))?.healthy) {

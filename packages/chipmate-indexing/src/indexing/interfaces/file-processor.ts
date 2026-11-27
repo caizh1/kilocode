@@ -68,7 +68,10 @@ export interface IFileWatcher extends Disposable {
   updateBatchSegmentThreshold(newThreshold: number): void
   setCollecting(collecting: boolean): void
   enqueueSyntheticEvents?(events: WatcherSyntheticEvent[]): void
+  enqueueSourceChanges?(events: WatcherSyntheticEvent[]): void
   getPendingEventCount?(): number
+  getSourceCheckSequence?(): number
+  pauseCollection?(): Promise<void>
   takeReconciliationRequest?(): boolean
   setMemoryPressure?(pressure: IndexingPressure): void
   setRunContext?(runId: string, meta: import("../rag-checkpoint").RagCheckpointMeta): void

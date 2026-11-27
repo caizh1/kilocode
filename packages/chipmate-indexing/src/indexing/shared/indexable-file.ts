@@ -6,6 +6,11 @@ import { isBinary } from "./is-binary"
 
 export type IndexableSource = { content: string; hash: string }
 
+export function missingIndexablePath(error: unknown): boolean {
+  return !!error && typeof error === "object" && "code" in error &&
+    (error.code === "ENOENT" || error.code === "ENOTDIR")
+}
+
 // 文件大小可能在 stat 之后变化。多读一个字节即可识别超限。
 export async function readIndexableBytes(file: FileHandle, size: number): Promise<Buffer | undefined> {
   if (size > MAX_FILE_SIZE_BYTES) return

@@ -74,7 +74,7 @@ export async function prepareStorage(source: vscode.ExtensionContext): Promise<v
 
 async function fatal(error: unknown): Promise<never> {
   await vscode.window.showErrorMessage(
-    `本地数据恢复尚未完成：${error instanceof Error ? error.message : "未知错误"}。请保留独立数据目录及原始备份，处理提示原因后重载窗口。`,
+    `本地数据恢复尚未完成：${error instanceof Error ? error.message : "未知错误"}。请保留独立数据目录及原始备份，处理提示原因后重载窗口。日志见「输出 → Log (Extension Host)」。`,
   )
   throw error
 }

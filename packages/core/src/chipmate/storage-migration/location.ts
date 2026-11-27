@@ -3,6 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { readFile, realpath } from "node:fs/promises"
 import { realpathSync } from "node:fs"
+import { StorageStartupError } from "./startup-error"
 
 export type StorageLocation = {
   schema: 1
@@ -15,6 +16,15 @@ export type StorageLocation = {
 
 export function storageLocator(value: StorageLocation) {
   return { value, sha256: createHash("sha256").update(JSON.stringify(value)).digest("hex") }
+}
+
+export function sameStoragePath(first: string, second: string, platform = process.platform) {
+  const api = platform === "win32" ? path.win32 : path.posix
+  const identity = (value: string) => {
+    const resolved = api.resolve(value)
+    return platform === "win32" ? resolved.replace(/^[a-z]:/i, (drive) => drive.toLowerCase()) : resolved
+  }
+  return identity(first) === identity(second)
 }
 
 export function storageLocation(
@@ -108,11 +118,12 @@ export async function resolveStorageLocation(
   let stored: StorageLocation
   try {
     const envelope = JSON.parse(await readFile(path.join(expected.source, ".chipmate-storage.json"), "utf8"))
-    stored = envelope.value
-    if (!stored || storageLocator(stored).sha256 !== envelope.sha256) throw new Error("数据定位记录校验失败")
+    stored = envelope?.value
+    if (!stored || storageLocator(stored).sha256 !== envelope.sha256) throw new StorageStartupError("locator_invalid")
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return expected
-    throw error
+    if (error instanceof StorageStartupError) throw error
+    throw new StorageStartupError(error instanceof SyntaxError ? "locator_invalid" : "locator_unreadable", { cause: error })
   }
   const normalize = (value: string) => (process.platform === "win32" ? value.toLowerCase() : value)
   const sameSource =
@@ -123,13 +134,14 @@ export async function resolveStorageLocation(
     stored.schema !== 1 ||
     !/^[a-f0-9]{20}$/.test(stored.id) ||
     !sameSource ||
+    typeof stored.directory !== "string" ||
     !path.isAbsolute(stored.directory) ||
     path.basename(stored.directory) !== "data" ||
     stored.control !== path.join(path.dirname(stored.directory), "control") ||
     path.basename(path.dirname(stored.directory)) !== stored.id ||
     stored.generation !== 1
   ) {
-    throw new Error("数据定位记录无效，已保留原始记录并停止自动重定位")
+    throw new StorageStartupError("locator_invalid")
   }
   return stored
 }

@@ -12,12 +12,14 @@ import { PRODUCT } from "../../chipmate/identity"
 import { originalStorage } from "../../chipmate/storage"
 import { resolveLanceDBEnv, resolveLocalBwrapEnv, resolveTreeSitterEnv } from "./cli-resources"
 import { t } from "./i18n"
-import { parseServerPort } from "./server-utils"
+import { parseServerPort, ServerStartupError } from "./server-utils"
+import { storageStartupReason } from "@opencode-ai/core/chipmate/storage-migration/startup-error"
 import { internalOfflineEnv } from "../../shared/internal-offline"
 import { appendIndexingStderr, indexingOutput } from "../indexing-output"
 import * as MemoryDebug from "../memory-debug"
 import { chipmateServerEndpoints } from "../chipmate-server"
 export { isIndexingDiagnosticLine } from "../indexing-output"
+export { ServerStartupError } from "./server-utils"
 
 export interface ServerInstance {
   clientId?: string
@@ -721,17 +723,6 @@ function indexingControlEnv(internal: Record<string, string>): Record<string, st
   }
 }
 
-export class ServerStartupError extends Error {
-  readonly userMessage: string
-  readonly userDetails: string
-  constructor(userMessage: string, userDetails: string) {
-    super(userDetails)
-    this.name = "ServerStartupError"
-    this.userMessage = userMessage
-    this.userDetails = userDetails
-  }
-}
-
 function stripAnsi(str: string): string {
   return str.replace(/\x1b\[[0-9;]*m/g, "")
 }
@@ -855,6 +846,11 @@ export function toErrorMessage(
   error: string
 } {
   let lines = stderrLines.flatMap((line) => line.split("\n"))
+
+  const storageReason = storageStartupReason(lines.join("\n"))
+  if (storageReason) {
+    return { userMessage: storageReason, userDetails: `${storageReason}\n后端日志：输出 → Log (Extension Host)`, error }
+  }
 
   const errorLine = lines.map(stripAnsi).find((line) => /Error:\s+/.test(line))
   const userMessage = errorLine

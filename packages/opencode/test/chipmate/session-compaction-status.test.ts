@@ -9,6 +9,36 @@ const sessionID = SessionID.make("ses_compaction_status")
 const messageID = MessageID.make("msg_compaction_status")
 
 describe("ChipMateCompactionStatus", () => {
+  test("并发分块显示最早重试时间，结束后清除等待状态", async () => {
+    const part = ChipMateCompactionStatus.create({ sessionID, messageID, source: "manual", now: 1_000 })
+    let stored: SessionV1.Part = part
+    const store = {
+      getPart: () => Effect.succeed(stored),
+      updatePart: <T extends SessionV1.Part>(update: T) =>
+        Effect.sync(() => {
+          stored = update
+          return update
+        }),
+    }
+    const tracker = ChipMateCompactionStatus.tracker({ part, store, turnID: messageID })
+    const first = MessageID.ascending()
+    const second = MessageID.ascending()
+    await Effect.runPromise(Effect.gen(function* () {
+      yield* tracker.report({ attempt: 1, attemptMode: "selected", phase: "chunk", totalUnits: 3 })
+      yield* Effect.all([tracker.rateLimit!(first, 6_000), tracker.rateLimit!(second, 9_000)], { concurrency: 2 })
+      yield* tracker.report({ attempt: 1, attemptMode: "selected", phase: "chunk", totalUnits: 3, completedUnits: 1 })
+      expect(ChipMateCompactionStatus.value(stored)).toMatchObject({
+        completedUnits: 1, rateLimit: { next: 6_000, turnID: messageID },
+      })
+      yield* tracker.rateLimit!(first)
+      expect(ChipMateCompactionStatus.value(stored)?.rateLimit?.next).toBe(9_000)
+      yield* ChipMateCompactionStatus.transition({ part, store, state: "interrupted" })
+      yield* tracker.rateLimit!(second, 10_000)
+      expect(ChipMateCompactionStatus.value(stored)).toMatchObject({ state: "interrupted" })
+      expect(ChipMateCompactionStatus.value(stored)?.rateLimit).toBeUndefined()
+    }))
+  })
+
   test("keeps the first terminal result when a later abort races with committed success", async () => {
     let stored: SessionV1.Part = ChipMateCompactionStatus.create({
       sessionID,

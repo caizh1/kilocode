@@ -139,7 +139,9 @@ function equalCompaction(a: TranscriptCompactionRow, b: TranscriptCompactionRow)
     a.status.completedUnits === b.status.completedUnits &&
     a.status.totalUnits === b.status.totalUnits &&
     a.status.reduceDepth === b.status.reduceDepth &&
-    a.status.activity === b.status.activity
+    a.status.activity === b.status.activity &&
+    a.status.rateLimit?.next === b.status.rateLimit?.next &&
+    a.status.rateLimit?.turnID === b.status.rateLimit?.turnID
   )
 }
 

@@ -132,19 +132,22 @@ export class CodeIndexStateManager {
     this._progressEmitter.fire(this.getCurrentStatus())
   }
 
-  public reportFileProgress(processedFiles: number, totalFiles: number, currentFileBasename?: string): void {
+  public reportFileProgress(processedFiles: number, totalFiles: number, currentFileBasename?: string, checking = false): void {
     const complete = totalFiles > 0 && processedFiles >= totalFiles
     const percent = totalFiles > 0 ? Math.min(99, Math.round((processedFiles / totalFiles) * 100)) : 0
     const progressChanged =
       processedFiles !== this._processedFiles || totalFiles !== this._totalFiles || percent !== this._percent
 
-    if (!progressChanged && this._systemStatus === "Indexing") return
+    if (!progressChanged && this._systemStatus === "Indexing" &&
+        checking === this._statusMessage.startsWith("Checking source files")) return
 
     this._processedFiles = processedFiles
     this._totalFiles = totalFiles
     this._percent = percent
 
-    const message = complete
+    const message = checking
+      ? `Checking source files ${processedFiles} / ${totalFiles}.`
+      : complete
       ? `Finalizing vector index after processing ${processedFiles} / ${totalFiles} files (99%).`
       : totalFiles > 0
         ? `Processed ${processedFiles} / ${totalFiles} files (${percent}%).${currentFileBasename ? ` Current: ${currentFileBasename}` : ""}`

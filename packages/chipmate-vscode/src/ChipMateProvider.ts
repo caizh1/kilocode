@@ -769,12 +769,16 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     }
   }
 
-  private postConnectionState(error = this.connectionService.getConnectionError()): void {
+  private postConnectionState(error: unknown = this.connectionService.getConnectionError()): void {
     this.postMessage({
       type: "connectionState",
       state: this.connectionState,
       ...(this.connectionState === "error" && {
         error: getErrorMessage(error) || "Connection to CLI backend lost. Retry to reconnect.",
+        ...(error instanceof ServerStartupError && {
+          userMessage: error.userMessage,
+          userDetails: error.userDetails,
+        }),
       }),
     })
   }
@@ -2675,15 +2679,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     } catch (error) {
       console.error("[ChipMate New] ChipMateProvider: ❌ Failed to initialize connection:", error)
       this.connectionState = "error"
-      this.postMessage({
-        type: "connectionState",
-        state: "error",
-        error: getErrorMessage(error) || "Failed to connect to CLI backend",
-        ...(error instanceof ServerStartupError && {
-          userMessage: error.userMessage,
-          userDetails: error.userDetails,
-        }),
-      })
+      this.postConnectionState(error ?? new Error("Failed to connect to CLI backend"))
     }
   }
 

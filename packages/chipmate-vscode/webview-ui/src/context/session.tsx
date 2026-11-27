@@ -313,7 +313,7 @@ interface SessionContextValue extends SessionReadsUI {
     sessionSurfaceDraftRevision?: number,
     operationId?: string,
   ) => string | undefined
-  abort: (draft?: string, staged?: string) => void
+  abort: (draft?: string, staged?: string, turn?: string) => void
   compact: () => void
   respondToPermission: (
     permissionId: string,
@@ -2592,7 +2592,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     return messageID
   }
 
-  function abort(draft?: string, staged?: string) {
+  function abort(draft?: string, staged?: string, turn?: string) {
     const sessionID = currentSessionID()
     const scope = sessionID ?? draft ?? draftSessionID()
     if (!scope) return
@@ -2600,7 +2600,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     const state = queue(sessionID)
     const current = status()
     const pending = !state?.queued.length && (current === "idle" || current === "retry") ? messageID ?? staged : undefined
-    const target = state?.active ?? pending
+    const target = turn ?? state?.active ?? pending
     if (!sessionID && !target) return
     vscode.postMessage({
       type: "stopSubmission",

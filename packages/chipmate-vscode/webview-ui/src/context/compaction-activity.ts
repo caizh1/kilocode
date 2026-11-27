@@ -21,6 +21,7 @@ export interface CompactionStatus {
   totalUnits?: number
   reduceDepth?: number
   activity?: CompactionActivity
+  rateLimit?: { next: number; turnID: string }
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -46,6 +47,11 @@ function validAttempt(value: unknown): value is 1 | 2 | undefined {
 function validUnits(completed: unknown, total: unknown) {
   if (!optionalInteger(completed, 0) || !optionalInteger(total, 1)) return false
   return completed === undefined || total === undefined || completed <= total
+}
+
+function parseRateLimit(value: unknown): CompactionStatus["rateLimit"] {
+  if (!record(value) || typeof value.next !== "number" || !Number.isFinite(value.next)) return
+  if (typeof value.turnID === "string") return { next: value.next, turnID: value.turnID }
 }
 
 function parseCompactionStatus(metadata: Record<string, unknown>): CompactionStatus | undefined {
@@ -86,6 +92,7 @@ function parseCompactionStatus(metadata: Record<string, unknown>): CompactionSta
     totalUnits: totalUnits as number | undefined,
     reduceDepth,
     activity,
+    ...(state === "running" ? { rateLimit: parseRateLimit(metadata.rateLimit) } : {}),
   }
 }
 

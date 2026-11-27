@@ -1,5 +1,5 @@
 import { createHash } from "crypto"
-import { mkdir, mkdtemp, rm, symlink } from "fs/promises"
+import { mkdir, mkdtemp, rm, symlink, utimes } from "fs/promises"
 import ignore from "ignore"
 import { tmpdir } from "os"
 import { join } from "path"
@@ -295,6 +295,47 @@ class CleanupCrashStore extends Store {
 }
 
 describe("DirectoryScanner", () => {
+  test("read-only source reconciliation compares content and ignores index writes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "scanner-source-check-"))
+    try {
+      const cache = new CacheManager(join(root, ".chipmate-v2"), root)
+      const kept = join(root, "kept.ts")
+      const changed = join(root, "changed.ts")
+      const removed = join(root, "removed.ts")
+      const added = join(root, "added.ts")
+      const binary = join(root, "binary.ts")
+      const original = "export const value = 1\n"
+      const hash = createHash("sha256").update(original).digest("hex")
+      cache.seedHashes({ [kept]: hash, [changed]: hash, [removed]: hash, [binary]: hash })
+      const stamp = new Date("2025-01-01T00:00:00Z")
+      await Bun.write(kept, original)
+      await Bun.write(changed, original)
+      await utimes(changed, stamp, stamp)
+      await Bun.write(changed, original.replace("1", "2"))
+      await utimes(changed, stamp, stamp)
+      await Bun.write(added, original)
+      await Bun.write(binary, new Uint8Array([0, 0, 1, 0]))
+      await Bun.write(join(root, ".chipmate-v2", "ignored.ts"), original)
+      const embedder = new Emb()
+      const scanner = new DirectoryScanner(embedder, new Store(), new Parser(), cache, ignore(), 1, 1)
+
+      const result = await scanner.checkSourceChanges(root, () => {}, () => false)
+      expect(result.checked).toBe(5)
+      expect(result.events).toEqual(expect.arrayContaining([
+        { path: changed, type: "change" },
+        { path: added, type: "create" },
+        { path: removed, type: "delete" },
+        { path: binary, type: "delete" },
+      ]))
+      expect(result.events).toHaveLength(4)
+      expect(cache.getAllHashes()).toEqual({ [kept]: hash, [changed]: hash, [removed]: hash, [binary]: hash })
+      expect(embedder.batches).toEqual([])
+      await cache.flush()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("keeps current and legacy state ignores deterministic and deduplicated", () => {
     expect(new Set(FileIgnore.FOLDERS).size).toBe(FileIgnore.FOLDERS.length)
     expect(new Set(FileIgnore.PATTERNS).size).toBe(FileIgnore.PATTERNS.length)

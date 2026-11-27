@@ -294,6 +294,16 @@ describe("cli tree-sitter resources", () => {
 })
 
 describe("toErrorMessage", () => {
+  it("独立后端启动遇到存储校验错误时给出原因和输出日志入口", () => {
+    const result = toErrorMessage("启动失败", [
+      "CHIPMATE_STORAGE_STARTUP generation_mismatch",
+      "内部日志不用于界面提示",
+    ])
+    expect(result.userMessage).toBe("后端迁移代次与迁移记录不一致，已停止后端写入")
+    expect(result.userDetails).toContain("Log (Extension Host)")
+    expect(result.userDetails).not.toContain("内部日志")
+  })
+
   it("uses last non-empty stderr line as userMessage when no Error: line", () => {
     const result = toErrorMessage("startup failed", ["line one", "line two", ""])
     expect(result.userMessage).toBe("line two")

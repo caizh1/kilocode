@@ -8,6 +8,7 @@ import { ChipMateProvider } from "../../src/ChipMateProvider"
 import { PromptPredictions } from "../../src/chipmate-provider/prompt-prediction"
 import { MessageConfirmation, mapSSEEventToWebviewMessage, sessionToWebview } from "../../src/chipmate-provider-utils"
 import { SessionAbort } from "../../src/chipmate-provider/abort"
+import { SessionSurfaceCoordinator } from "../../src/services/session-surface/coordinator"
 
 export async function mountQa(
   suppliedBrowser: Browser,
@@ -95,10 +96,13 @@ export async function mountQa(
   const messages: string[] = []
   const incoming: string[] = []
   const aborts = new SessionAbort()
+  const coordinator = options.chatRetry
+    ? new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: join(dirname(directory), "extension-storage") } } as never)
+    : undefined
   // 只替代 VS Code 窗口和工作区上下文，发送及停止使用真实扩展处理器。
   const host = options.chatRetry ? Object.assign(Object.create(ChipMateProvider.prototype), {
     opts: {},
-    connectionService: { getClient: () => client, recordMessageSessionId: () => {} },
+    connectionService: { getClient: () => client, recordMessageSessionId: () => {}, sessionSurfaces: coordinator },
     confirmations: new MessageConfirmation(),
     checkpoints: { get: async () => {} },
     requirements: { assertAgentRequirements: async () => {} },
@@ -164,6 +168,7 @@ export async function mountQa(
       )
     }
     if (message.type === "abort" && host) await host.handleAbort(message.sessionID)
+    if (message.type === "stopSubmission" && host) await host.handleStopSubmission(message)
   })
   await page.addInitScript(() => {
     ;(window as any).acquireVsCodeApi = () => ({
@@ -223,6 +228,7 @@ export async function mountQa(
     post,
     close: async () => {
       predictions.dispose()
+      coordinator?.dispose()
       abort.abort()
       try {
         await page.close()
