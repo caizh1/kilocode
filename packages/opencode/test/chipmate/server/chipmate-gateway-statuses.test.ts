@@ -25,7 +25,19 @@ import { testEffect } from "../../lib/effect"
 
 const TestHttpApi = HttpApi.make("opencode-instance").addHttpApi(ChipMateGatewayApi)
 const auth = Layer.mock(Auth.Service)({
-  get: (id) => Effect.succeed(id === "no-auth" ? undefined : new Auth.Api({ type: "api", key: "test-token" })),
+  get: (id) => {
+    if (id === "no-auth") return Effect.succeed(undefined)
+    const origins: Record<string, string> = {
+      qwen: "https://options.test",
+      "qwen-rotated": "https://new.test",
+      mistral: "https://codestral.mistral.ai",
+      inception: "https://new.test",
+    }
+    const origin = origins[id]
+    return Effect.succeed(new Auth.Api({
+      type: "api", key: "test-token", ...(origin ? { metadata: { chipmateOrigin: origin } } : {}),
+    }))
+  },
 })
 const store = Layer.mock(InstanceStore.Service)({})
 const cache = Layer.mock(ModelCache.Service)({})
@@ -61,6 +73,17 @@ const providers = Layer.mock(Provider.Service)({
               npm: "@ai-sdk/openai-compatible",
               url: "https://model.test/v1/completions/",
             },
+            headers: {},
+          },
+        },
+      },
+      "qwen-rotated": {
+        id: "qwen-rotated",
+        options: { baseURL: "https://old.test/v1/" },
+        models: {
+          "qwen-coder-30b0": {
+            id: "qwen-coder-30b0",
+            api: { id: "qwen-coder-30b0", npm: "@ai-sdk/openai-compatible", url: "" },
             headers: {},
           },
         },
@@ -186,6 +209,36 @@ function post(path: string, body: Record<string, unknown>) {
 }
 
 describe("ChipMate gateway HttpApi statuses", () => {
+  it.live("keeps direct autocomplete credentials on their bound origin", () =>
+    Effect.gen(function* () {
+      const requests: string[] = []
+      yield* stub((input) => {
+        requests.push(String(input))
+        return new Response(null, { status: 200 })
+      })
+
+      const fim = { prefix: "prefix", suffix: "suffix" }
+      const codestral = yield* post(ChipMateGatewayPaths.fim, { ...fim, provider: "mistral", model: "codestral-2508" })
+      expect(codestral.status).toBe(200)
+      const inception = yield* post(ChipMateGatewayPaths.fim, { ...fim, provider: "inception", model: "mercury-edit-2" })
+      expect(inception.status).toBe(401)
+      const edit = yield* post(ChipMateGatewayPaths.edit, {
+        provider: "inception",
+        model: "mercury-next-edit",
+        currentFilePath: "demo.ts",
+        currentFileContent: "const value = 1",
+        cursorLine: 0,
+        cursorCharacter: 0,
+        editableRegionStartLine: 0,
+        editableRegionEndLine: 1,
+        recentlyViewedSnippets: [],
+        editDiffHistory: [],
+      })
+      expect(edit.status).toBe(401)
+      expect(requests).toEqual(["https://codestral.mistral.ai/v1/fim/completions"])
+    }),
+  )
+
   it.live("proxies configured Qwen FIM through the provider auth store", () =>
     Effect.gen(function* () {
       let body: Record<string, unknown> | undefined
@@ -244,6 +297,26 @@ describe("ChipMate gateway HttpApi statuses", () => {
 
       expect(response.status).toBe(200)
       expect(url).toBe("https://model.test/v1/completions")
+    }),
+  )
+
+  it.live("供应商地址仍为旧快照时拒绝已经绑定新源的密钥", () =>
+    Effect.gen(function* () {
+      let requests = 0
+      yield* stub(() => {
+        requests++
+        return new Response(JSON.stringify({ choices: [{ text: "ok" }] }))
+      })
+
+      const response = yield* post(ChipMateGatewayPaths.qwenFim, {
+        providerID: "qwen-rotated",
+        modelID: "qwen-coder-30b0",
+        prefix: "prefix",
+        suffix: "suffix",
+      })
+
+      expect(response.status).toBe(401)
+      expect(requests).toBe(0)
     }),
   )
 

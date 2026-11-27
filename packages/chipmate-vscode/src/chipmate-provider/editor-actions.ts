@@ -3,6 +3,7 @@ import { buildPreviewPath, getPreviewCommand, getPreviewDir, parseImage, trimEnt
 import { escapeGlob, isAbsolutePath } from "../path-utils"
 import { validateFiles } from "./file-links"
 import type { DiffVirtualFile, DiffVirtualProvider } from "../DiffVirtualProvider"
+import { storedPath } from "../chipmate/storage"
 
 type EditorOpenMessage = {
   type?: string
@@ -13,9 +14,13 @@ type EditorOpenMessage = {
   language?: string
 }
 
-function openExternal(url: unknown): void {
+function openExternal(url: unknown, storage?: vscode.Uri): void {
   if (typeof url !== "string") return
-  void vscode.env.openExternal(vscode.Uri.parse(url))
+  const uri = vscode.Uri.parse(url)
+  const target = uri.scheme === "file"
+    ? vscode.Uri.file(storedPath(uri.fsPath, storage)).with({ query: uri.query, fragment: uri.fragment })
+    : uri
+  void vscode.env.openExternal(target)
 }
 
 function openDiffVirtual(provider: DiffVirtualProvider | undefined, diff: unknown, initialDiffStyle?: unknown): void {
@@ -80,7 +85,7 @@ export function handleEditorAction(
   },
 ): boolean {
   if (message.type === "openFile") {
-    if (message.filePath) openFile(opts.dir(), message.filePath, message.line, message.column)
+    if (message.filePath) openFile(opts.dir(), storedPath(message.filePath, opts.storage), message.line, message.column)
     return true
   }
   if (message.type === "openContent") {
@@ -100,7 +105,7 @@ export function handleEditorAction(
     return true
   }
   if (message.type === "openExternal") {
-    openExternal(message.url)
+    openExternal(message.url, opts.storage)
     return true
   }
   if (message.type === "openDiffVirtual") {

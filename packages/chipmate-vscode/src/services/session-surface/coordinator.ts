@@ -1,3 +1,4 @@
+import { conversationDiagnostic, measureHostStall } from "../diagnostics/conversation"
 import * as crypto from "node:crypto"
 import * as fs from "node:fs/promises"
 import * as path from "node:path"
@@ -14,10 +15,44 @@ import {
   type SessionSurfacePhase,
   type SessionSurfaceState,
   type SessionSurfaceWebviewMessage,
+  hasDraftContent,
   isSessionSurfaceMutation,
+  sameSubmissionDraft,
   sameSessionSurfaceKey,
   sessionSurfaceKey,
 } from "../../shared/session-surface"
+import { PromptSubmissions, type RestoreDraft, type StoredDraft, type Submission } from "./submissions"
+import { draftStorageVersion, withDraftCleanup, withDraftStorage, writeDraftFile } from "./draft-storage"
+import { draftFile, isUnownedDraft } from "./legacy-drafts"
+
+type Draft = SessionSurfaceDraft & Pick<StoredDraft["draft"], "recovery" | "accountDirectory">
+
+function publicDraft(draft: Draft): SessionSurfaceDraft {
+  const { recovery: _, accountDirectory: __, ...snapshot } = draft
+  return snapshot
+}
+
+function packDraft(draft: StoredDraft["draft"]): StoredDraft {
+  return { draft, checksum: crypto.createHash("sha256").update(JSON.stringify(draft)).digest("hex") }
+}
+
+function preserveUnseenRestore(previous: Draft | undefined, seen: string | undefined) {
+  const recovery = previous?.recovery
+  if (!previous?.restoreId || !recovery || previous.restoreId === seen) return recovery
+  // 恢复时已经读回并核验过图片 blob。只引用现有 blob，避免再次写入图片。
+  const images = previous.content.images.map(({ dataUrl: _, sha256, ...image }) => ({ ...image, sha256: sha256! }))
+  return { ...recovery, parked: [...recovery.parked, {
+    id: `parked:${previous.restoreId}`, content: { ...previous.content, images }, missingAttachments: previous.missingAttachments,
+  }] }
+}
+
+function draftRecoveryFields(previous: Draft | undefined, seen: string | undefined, content: SessionSurfaceDraftContent) {
+  return {
+    recovery: preserveUnseenRestore(previous, seen),
+    missingAttachments: previous?.missingAttachments,
+    ...(previous?.legacyUnowned && !hasDraftContent(content) && { legacyUnowned: true }),
+  }
+}
 
 type Surface = {
   id: string
@@ -34,23 +69,9 @@ type RecordState = {
   draftRevision: number
   title?: string
   directory?: string
-  mode: "qa" | "deepseek-harness"
-  taskId?: string
   panel?: vscode.WebviewPanel
   panelSurfaceId?: string
-  dshLeaseSurfaceId?: string
   deleted: boolean
-}
-
-type PersistedImage = Omit<SessionSurfaceDraftContent["images"][number], "dataUrl"> & { sha256: string }
-
-type PersistedDraftValue = Omit<SessionSurfaceDraft, "content"> & {
-  content: Omit<SessionSurfaceDraftContent, "images"> & { images: PersistedImage[] }
-}
-
-type PersistedDraft = {
-  checksum: string
-  draft: PersistedDraftValue
 }
 
 type OpenMainHandler = (key: SessionSurfaceKey) => Promise<void>
@@ -64,7 +85,9 @@ type ReadyWaiter = {
   reject: (error: Error) => void
 }
 type FlushWaiter = { key: SessionSurfaceKey; resolve: () => void; reject: (error: Error) => void }
-type ProjectionWaiter = { key: SessionSurfaceKey; resolve: () => void; reject: (error: Error) => void }
+type SubmissionListener = (message: Extract<SessionSurfaceExtensionMessage, {
+  type: "sessionSurface.submissionResolved"
+}>) => void
 
 const EMPTY_CONTENT: SessionSurfaceDraftContent = {
   boxId: "prompt:default",
@@ -76,30 +99,98 @@ const EMPTY_CONTENT: SessionSurfaceDraftContent = {
 }
 
 export class SessionSurfaceCoordinator implements vscode.Disposable {
-  readonly generation = crypto.randomUUID()
+  generation = crypto.randomUUID()
+  private accountScope?: string
+  private submissionsConnection?: Parameters<PromptSubmissions["connect"]>[0]
+  submissions: PromptSubmissions
+
+  private createSubmissions() {
+    const generation = this.generation
+    const directory = this.draftDirectory()
+    const current = () => !this.disposed && generation === this.generation
+    return new PromptSubmissions(
+      () => directory,
+      (key) => { if (current()) this.publishSubmissions(key) },
+      (entry) => {
+        if (!current()) return Promise.reject(new Error("会话账号已切换"))
+        return this.acceptSubmission(entry)
+      },
+      (entry, request) => current() ? this.restoreSubmission(entry, request) : Promise.resolve(false),
+      (key) => current() ? this.resolveKey(key) : key,
+      (entry, result) => {
+        if (!current()) return
+        const message = { type: "sessionSurface.submissionResolved", key: this.resolveKey(entry.key), messageID: entry.messageID, result } as const
+        for (const surface of this.surfaces.values()) surface.post(message)
+        for (const listener of this.submissionListeners) listener(message)
+      },
+    )
+  }
+
+  private readonly submissionListeners = new Set<SubmissionListener>()
   private readonly surfaces = new Map<string, Surface>()
   private readonly active = new Map<string, SessionSurfaceKey>()
   private readonly records = new Map<string, RecordState>()
   private readonly aliases = new Map<string, SessionSurfaceKey>()
-  private readonly drafts = new Map<string, SessionSurfaceDraft>()
-  private readonly draftLoads = new Map<string, Promise<SessionSurfaceDraft | undefined>>()
-  private readonly clients = new Map<string, number>()
+  private readonly drafts = new Map<string, Draft>()
+  private readonly draftLoads = new Map<string, Promise<Draft | undefined>>()
+  private readonly clients = new Map<string, Map<string, number>>()
+  private readonly draftWrites = new Map<string, { revision: number; elapsed: number }>()
   private readonly writes = new Map<string, Promise<void>>()
   private readonly ready = new Map<string, { key: SessionSurfaceKey; revision: number; ownershipEpoch?: number }>()
   private readonly readyWaiters = new Map<string, Set<ReadyWaiter>>()
   private readonly flushWaiters = new Map<string, Set<FlushWaiter>>()
-  private readonly projectionWaiters = new Map<string, Set<ProjectionWaiter>>()
-  private readonly detachWaiters = new Map<string, Set<ProjectionWaiter>>()
-  private readonly draftOperations = new Map<string, Promise<void>>()
+  private readonly draftOperations = new Map<string, Promise<unknown>>()
   private openMainHandler?: OpenMainHandler
   private returnHandler?: ReturnHandler
   private focusHandler?: FocusHandler
   private sidebarSurfaceId?: string
-  private dshLease?: { surfaceId: string; recordId: string }
   private epoch = 0
   private disposed = false
+  private storageMaintenance = false
+  private readonly cleanupTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
-  constructor(private readonly context: vscode.ExtensionContext) {}
+  constructor(private readonly context: vscode.ExtensionContext) {
+    this.submissions = this.createSubmissions()
+  }
+
+  connectSubmissions(connection: Parameters<PromptSubmissions["connect"]>[0]) {
+    this.submissionsConnection = connection
+    if (this.accountScope !== "") this.submissions.connect(connection)
+  }
+
+  setAccount(scope?: string) {
+    const next = scope ?? ""
+    if (next === this.accountScope) return
+    this.accountScope = next
+    this.generation = crypto.randomUUID()
+    this.submissions.dispose()
+    this.submissions = this.createSubmissions()
+    const panels = [...this.records.values()].flatMap((record) => record.panel ? [record.panel] : [])
+    for (const id of new Set([...this.readyWaiters.keys(), ...this.flushWaiters.keys()]))
+      this.rejectWaiters(id, new Error("会话账号已切换"))
+    this.active.clear()
+    this.records.clear()
+    this.aliases.clear()
+    this.drafts.clear()
+    this.draftLoads.clear()
+    this.draftWrites.clear()
+    this.clients.clear()
+    this.ready.clear()
+    this.draftOperations.clear()
+    for (const panel of panels) panel.dispose()
+    if (next) {
+      if (this.submissionsConnection) this.submissions.connect(this.submissionsConnection)
+    }
+  }
+
+  isAccount(scope: string) {
+    return this.accountScope === scope
+  }
+
+  onSubmissionResolved(listener: SubmissionListener): vscode.Disposable {
+    this.submissionListeners.add(listener)
+    return { dispose: () => { this.submissionListeners.delete(listener) } }
+  }
 
   resolveKey(key: SessionSurfaceKey): SessionSurfaceKey {
     const seen = new Set<string>()
@@ -121,6 +212,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
   }
 
   registerSurface(surface: Surface): vscode.Disposable {
+    this.unregisterSurface(surface.id)
     if (surface.pinnedKey) surface.pinnedKey = this.resolveKey(surface.pinnedKey)
     this.surfaces.set(surface.id, surface)
     if (surface.kind === "sidebar") this.sidebarSurfaceId = surface.id
@@ -138,7 +230,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
       void this.sendDraft(surface, key)
     }
     return {
-      dispose: () => this.unregisterSurface(surface.id),
+      dispose: () => { if (this.surfaces.get(surface.id) === surface) this.unregisterSurface(surface.id) },
     }
   }
 
@@ -146,24 +238,15 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     const surface = this.surfaces.get(surfaceId)
     if (!surface) return
     this.surfaces.delete(surfaceId)
+    this.clients.delete(surfaceId)
     this.active.delete(surfaceId)
     this.ready.delete(surfaceId)
     this.rejectWaiters(surfaceId, new Error("会话界面已关闭"))
-    this.rejectProjectionWaiters(surfaceId, new Error("官方 DSH 会话界面已关闭"))
-    this.rejectDshDetachWaiters(surfaceId, new Error("官方 DSH 会话界面已关闭"))
     for (const record of this.records.values()) {
-      if (record.dshLeaseSurfaceId === surfaceId) this.clearDshLease(record)
       if (record.ownerSurfaceId !== surfaceId) continue
       record.ownerSurfaceId = this.sidebarSurfaceId
       record.phase = record.deleted ? "deleted" : "sidebar"
       record.epoch = this.nextEpoch()
-      if (
-        record.mode === "deepseek-harness" &&
-        this.sidebarSurfaceId &&
-        sameSessionSurfaceKey(this.active.get(this.sidebarSurfaceId), record.key)
-      ) {
-        this.assignDshLease(record, this.sidebarSurfaceId)
-      }
       this.broadcast(record)
     }
   }
@@ -171,7 +254,8 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
   bindSurface(
     surfaceId: string,
     key: SessionSurfaceKey,
-    metadata: Partial<Pick<RecordState, "title" | "directory" | "mode" | "taskId">> = {},
+    metadata: Partial<Pick<RecordState, "title" | "directory">> = {},
+    notify = true,
   ): SessionSurfaceState {
     key = this.resolveKey(key)
     const surface = this.surfaces.get(surfaceId)
@@ -186,12 +270,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     if (!sameSessionSurfaceKey(previous, key) && record.ownerSurfaceId === surfaceId) record.epoch = this.nextEpoch()
     if (metadata.title !== undefined) record.title = metadata.title
     if (metadata.directory !== undefined) record.directory = metadata.directory
-    if (metadata.mode !== undefined) record.mode = metadata.mode
-    if (metadata.taskId !== undefined) record.taskId = metadata.taskId
-    if (record.mode === "deepseek-harness" && record.ownerSurfaceId === surfaceId) {
-      this.assignDshLease(record, surfaceId)
-    }
-    if (surface) {
+    if (surface && notify) {
       this.sendState(surface, record)
       void this.sendDraft(surface, key)
     }
@@ -211,7 +290,6 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     if (record.deleted) return this.toState(record)
     record.phase = "restoring"
     record.ownerSurfaceId = undefined
-    this.clearDshLease(record)
     record.epoch = this.nextEpoch()
     this.broadcast(record)
     return this.toState(record)
@@ -221,7 +299,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     key: SessionSurfaceKey,
     panel: vscode.WebviewPanel,
     surfaceId: string,
-    metadata: Partial<Pick<RecordState, "title" | "directory" | "mode" | "taskId">> = {},
+    metadata: Partial<Pick<RecordState, "title" | "directory">> = {},
   ): boolean {
     const record = this.ensure(key)
     if (record.panel && record.panel !== panel) return false
@@ -242,8 +320,6 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
       sessionSurfaceVersion: 1,
       key: record.key,
       directory: record.directory,
-      mode: record.mode,
-      taskId: record.taskId,
       title: record.title,
       draftRevision: record.draftRevision,
     }
@@ -298,20 +374,22 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     return pending
   }
 
-  waitForDshProjection(surfaceId: string, key: SessionSurfaceKey): Promise<void> {
-    key = this.resolveKey(key)
-    return this.waitForAcknowledgement(this.projectionWaiters, surfaceId, { key }, "官方 DSH 投影准备超时")
-  }
-
-  detachDshOwner(key: SessionSurfaceKey): Promise<void> {
-    const record = this.ensure(key)
-    key = record.key
-    const surfaceId = record.dshLeaseSurfaceId
-    const surface = surfaceId ? this.surfaces.get(surfaceId) : undefined
-    if (!surfaceId || !surface || !record.taskId || !this.canUseDshTransport(surfaceId)) return Promise.resolve()
-    const pending = this.waitForAcknowledgement(this.detachWaiters, surfaceId, { key }, "官方 DSH 客户端释放超时")
-    surface.post({ type: "sessionSurface.dsh.detachRequested", key, taskId: record.taskId })
-    return pending
+  async pauseForStorageMigration(): Promise<() => void> {
+    if (this.storageMaintenance) throw new Error("数据优化已在等待重载")
+    this.storageMaintenance = true
+    const release = () => {
+      this.storageMaintenance = false
+      for (const record of this.records.values()) this.broadcast(record)
+    }
+    for (const record of this.records.values()) this.broadcast(record)
+    try {
+      for (const record of this.records.values()) await this.flushOwner(record.key)
+      await Promise.all(this.writes.values())
+      return release
+    } catch (error) {
+      release()
+      throw error
+    }
   }
 
   claimMain(key: SessionSurfaceKey, surfaceId: string): SessionSurfaceState {
@@ -322,7 +400,6 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     record.panelSurfaceId = surfaceId
     record.phase = "main"
     record.epoch = this.nextEpoch()
-    if (record.mode === "deepseek-harness") this.assignDshLease(record, surfaceId)
     this.broadcast(record)
     return this.toState(record, surfaceId)
   }
@@ -340,15 +417,6 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     record.ownerSurfaceId = this.sidebarSurfaceId
     record.phase = record.deleted ? "deleted" : "sidebar"
     record.epoch = this.nextEpoch()
-    if (
-      record.mode === "deepseek-harness" &&
-      this.sidebarSurfaceId &&
-      sameSessionSurfaceKey(this.active.get(this.sidebarSurfaceId), key)
-    ) {
-      this.assignDshLease(record, this.sidebarSurfaceId)
-    } else {
-      this.clearDshLease(record)
-    }
     this.broadcast(record)
     return this.toState(record, this.sidebarSurfaceId)
   }
@@ -376,16 +444,18 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     this.records.delete(beforeKey)
     this.records.set(afterKey, record)
     this.aliases.set(beforeKey, to)
+    void this.submissions.promote(from, to).catch(() =>
+      console.warn("[ChipMate New] 待核对对话提交的目标迁移未完成"))
     for (const [alias, target] of this.aliases) {
       if (sameSessionSurfaceKey(target, from)) this.aliases.set(alias, to)
     }
-    if (this.dshLease?.recordId === beforeKey) this.dshLease.recordId = afterKey
     const draft = this.drafts.get(beforeKey)
     if (draft) {
       this.drafts.delete(beforeKey)
       this.drafts.set(afterKey, { ...draft, key: to })
+      const generation = this.generation
       void this.persistDraft({ ...draft, key: to })
-        .then(() => this.removePersistedDraft(from))
+        .then(() => { if (generation === this.generation) return this.removePersistedDraft(from) })
         .catch(() => console.warn("[ChipMate New] 共享会话草稿 key 迁移持久化失败"))
     }
     for (const [surfaceId, key] of this.active) {
@@ -398,12 +468,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     for (const [surfaceId, current] of this.ready) {
       if (sameSessionSurfaceKey(current.key, from)) this.ready.set(surfaceId, { ...current, key: to })
     }
-    for (const collection of [
-      this.readyWaiters,
-      this.flushWaiters,
-      this.projectionWaiters,
-      this.detachWaiters,
-    ]) {
+    for (const collection of [this.readyWaiters, this.flushWaiters]) {
       for (const waiters of collection.values()) {
         for (const waiter of waiters) {
           if (sameSessionSurfaceKey(waiter.key, from)) waiter.key = to
@@ -423,10 +488,11 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     const record = this.ensure(key)
     if (record.deleted) return
     record.deleted = true
+    void this.submissions.drop(key).catch(() =>
+      console.warn("[ChipMate New] 已删除会话的待核对草稿清理未完成"))
     record.phase = "deleted"
     record.ownerSurfaceId = undefined
     record.epoch = this.nextEpoch()
-    this.clearDshLease(record)
     this.drafts.delete(sessionSurfaceKey(key))
     void this.removePersistedDraftAfterWrites(key).catch(() =>
       console.warn("[ChipMate New] 删除共享会话草稿持久化文件失败"),
@@ -441,24 +507,31 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     return record ? this.toState(record, surfaceId) : undefined
   }
 
-  async acceptDraft(surfaceId: string, key: SessionSurfaceKey, expectedRevision?: number): Promise<void> {
+  async acceptDraft(surfaceId: string, key: SessionSurfaceKey, expectedRevision?: number, strict = false, sent?: SessionSurfaceDraftContent): Promise<void> {
     if (expectedRevision === undefined) return
     key = this.resolveKey(key)
+    const generation = this.generation
     await this.enqueueSurfaceDraftOperation(surfaceId, async () => {
+      if (generation !== this.generation) return
       const id = sessionSurfaceKey(key)
       const record = this.records.get(id)
       const previous = this.drafts.get(id)
       if (!record || record.deleted || !previous || record.draftRevision !== expectedRevision) return
-      const draft: SessionSurfaceDraft = {
+      if (sent && !sameSubmissionDraft(previous.content, sent, true)) return
+      const draft: Draft = {
         ...previous,
         revision: expectedRevision + 1,
         updatedAt: Date.now(),
+        restoreId: undefined,
+        missingAttachments: undefined,
         content: {
           ...previous.content,
           text: "",
           reviewComments: [],
           images: [],
           references: [],
+          pastChats: [],
+          selections: [],
           inputScrollTop: 0,
         },
       }
@@ -466,18 +539,19 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
       this.drafts.set(id, draft)
       try {
         await this.persistDraft(draft)
-      } catch {
+      } catch (error) {
         if (this.drafts.get(id) === draft) {
           record.draftRevision = previous.revision
           this.drafts.set(id, previous)
         }
         console.warn("[ChipMate New] 后端接受消息后清空共享草稿失败，已保留原草稿")
+        if (strict) throw error
         return
       }
       if (record.deleted || this.records.get(id) !== record || this.drafts.get(id) !== draft) return
       for (const surface of this.surfaces.values()) {
         if (sameSessionSurfaceKey(this.active.get(surface.id), key)) {
-          surface.post({ type: "sessionSurface.draft.snapshot", draft })
+          surface.post({ type: "sessionSurface.draft.snapshot", draft: publicDraft(draft) })
         }
       }
       this.broadcast(record)
@@ -488,10 +562,112 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     return this.active.get(surfaceId)
   }
 
-  canUseDshTransport(surfaceId: string): boolean {
-    const key = this.active.get(surfaceId)
-    if (!key) return false
-    return this.dshLease?.surfaceId === surfaceId && this.dshLease.recordId === sessionSurfaceKey(key)
+  private async acceptSubmission(entry: Submission): Promise<void> {
+    if (this.disposed || this.storageMaintenance) throw new Error("草稿存储暂不可用")
+    const key = this.resolveKey(entry.key)
+    const generation = this.generation
+    if (!entry.snapshot || entry.revision === undefined) return
+    const draft = await this.getDraft(key)
+    if (generation !== this.generation) throw new Error("会话账号已切换")
+    if (draft.revision === entry.revision) {
+      // 提交记录可迁移到正式会话，快照保留原草稿键和校验和。
+      const sent = await this.decodeDraft(entry.snapshot, entry.snapshot.draft.key)
+      if (generation !== this.generation) throw new Error("会话账号已切换")
+      if (sent) await this.acceptDraft(this.ensure(key).ownerSurfaceId ?? sessionSurfaceKey(key), key, entry.revision, true, sent.content)
+    }
+  }
+
+  private restoreSubmission(entry: Submission, request?: RestoreDraft) {
+    return this.restoreDraft(entry.key, entry.messageID, request, entry.snapshot, entry.revision)
+  }
+
+  private async restoreDraft(
+    origin: SessionSurfaceKey,
+    messageID: string,
+    request?: RestoreDraft,
+    snapshot?: StoredDraft,
+    revision?: number,
+  ): Promise<boolean> {
+    if (this.disposed || this.storageMaintenance) return false
+    const key = this.resolveKey(origin)
+    const generation = this.generation
+    const id = sessionSurfaceKey(key)
+    const record = this.ensure(key)
+    return this.enqueueSurfaceDraftOperation(record.ownerSurfaceId ?? id, async () => {
+      const current = await this.getDraft(key)
+      const allowed = () => !this.storageMaintenance && generation === this.generation && !record.deleted &&
+        this.drafts.get(id) === current && (!request || request.authorized())
+      if (!allowed()) return false
+      if (snapshot && current.recovery?.taken.includes(messageID)) return true
+      if (request && request.revision !== current.revision) return false
+      const draft = await this.prepareDraftRecovery(current, messageID, !!request, snapshot, revision)
+      if (!draft || !allowed()) return false
+      return this.writeRestore(record, current, draft, generation)
+    })
+  }
+
+  private async prepareDraftRecovery(current: Draft, messageID: string, explicit: boolean, snapshot?: StoredDraft, revision?: number) {
+    const parked = current.recovery?.parked ?? []
+    const alternate = parked.find((draft) => draft.id === messageID)
+    const content = snapshot ? (await this.decodeDraft(snapshot, snapshot.draft.key))?.content
+      : alternate ? await this.decodeDraftContent(alternate.content, this.blobDirectory()) : undefined
+    if (!content) return
+    const same = sameSubmissionDraft(current.content, content, true)
+    const occupied = hasDraftContent(current.content)
+    if (!explicit && occupied && !same) return
+    const remaining = parked.filter((draft) => draft !== alternate)
+    if (explicit && occupied && !(same && current.revision === revision)) {
+      const stored = this.serializeDraft(publicDraft(current))
+      remaining.push({ id: `parked:${crypto.randomUUID()}`, content: stored.draft.content, missingAttachments: current.missingAttachments })
+    }
+    const taken = current.recovery?.taken ?? []
+    const recovered = snapshot?.draft ?? alternate
+    return {
+      ...current, revision: current.revision + 1, updatedAt: Date.now(), content, restoreId: crypto.randomUUID(),
+      missingAttachments: recovered!.missingAttachments,
+      recovery: { taken: snapshot && explicit ? [...taken, messageID] : taken, parked: remaining },
+    } satisfies Draft
+  }
+
+  private async writeRestore(record: RecordState, previous: Draft, draft: Draft, generation: string) {
+    const id = sessionSurfaceKey(draft.key)
+    // 暂存、取回标记与当前草稿在同一次原子替换中保存。
+    this.drafts.set(id, draft)
+    record.draftRevision = draft.revision
+    try {
+      await this.persistDraft(draft, undefined, previous)
+    } catch (error) {
+      if (this.drafts.get(id) === draft) {
+        this.drafts.set(id, previous)
+        record.draftRevision = previous.revision
+      }
+      throw error
+    }
+    if (generation !== this.generation || record.deleted) return false
+    if (this.drafts.get(id) !== draft) return true
+    for (const surface of this.surfaces.values()) {
+      if (sameSessionSurfaceKey(this.active.get(surface.id), draft.key)) {
+        surface.post({ type: "sessionSurface.draft.snapshot", draft: publicDraft(draft) })
+        this.sendState(surface, record)
+      }
+    }
+    this.publishSubmissions(draft.key)
+    return true
+  }
+
+  private publishSubmissions(key: SessionSurfaceKey): void {
+    const generation = this.generation
+    void this.submissions.views(key).then((entries) => {
+      if (generation !== this.generation || this.disposed) return
+      const recovery = this.drafts.get(sessionSurfaceKey(key))?.recovery
+      const views = [...entries.filter((entry) => !recovery?.taken.includes(entry.messageID) || !entry.canRestore),
+        ...(recovery?.parked ?? []).map((item) => ({ messageID: item.id, state: "parked" as const, canRestore: true }))]
+      for (const surface of this.surfaces.values()) {
+        if (sameSessionSurfaceKey(this.active.get(surface.id), key)) {
+          surface.post({ type: "sessionSurface.submissions", key, entries: views })
+        }
+      }
+    }).catch(() => console.warn("[ChipMate New] 未能读取待核对的对话提交"))
   }
 
   authorize(surfaceId: string, message: Record<string, unknown>): boolean {
@@ -501,8 +677,8 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     const record = this.records.get(sessionSurfaceKey(key))
     const token = message.sessionSurfaceToken as SessionOwnershipToken | undefined
     const target = mutationTarget(message)
-    const taskBound = isDshTaskBoundMutation(message.type)
-    const reason = this.mutationRejectionReason(surfaceId, record, target, taskBound, message.taskId, token)
+    const resolved = message.type === "stopSubmission" && target ? this.resolveKey(target) : target
+    const reason = this.mutationRejectionReason(surfaceId, record, resolved, token)
     if (reason && record) {
       this.surfaces.get(surfaceId)?.post({
         type: "sessionSurface.mutationRejected",
@@ -513,10 +689,6 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
         reason,
       })
     }
-    if (!reason && record) {
-      this.applyDeepSeekHarnessLifecycle(record, surfaceId, message)
-      this.applyDeepSeekHarnessProjection(record, surfaceId, message)
-    }
     return reason === undefined
   }
 
@@ -524,41 +696,76 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     surfaceId: string,
     record: RecordState | undefined,
     target: SessionSurfaceKey | undefined,
-    taskBound: boolean,
-    taskId: unknown,
     token: SessionOwnershipToken | undefined,
   ): SessionSurfaceMutationRejectionReason | undefined {
+    if (this.storageMaintenance) return "storage-maintenance"
     if (!record) return "invalid-token"
-    if (taskBound && (typeof taskId !== "string" || taskId !== record.taskId)) return "task-mismatch"
-    if (taskBound && !this.canUseDshTransport(surfaceId)) return "lease-mismatch"
     if (target && !sameSessionSurfaceKey(record.key, target)) return "target-mismatch"
     if (!this.validToken(surfaceId, record, token)) return "invalid-token"
     return undefined
   }
 
   async handleMessage(surfaceId: string, message: SessionSurfaceWebviewMessage): Promise<void> {
+    if (message.type.startsWith("sessionSurface.submission.")) return this.handleSubmissionDraft(surfaceId, message)
+    if (message.type === "sessionSurface.ready") {
+      const { key: reported, draftRevision, ownershipEpoch } = message
+      await this.enqueueSurfaceDraftOperation(surfaceId, async () => {
+        const key = this.resolveKey(reported)
+        const active = this.active.get(surfaceId)
+        // 就绪通知只确认当前绑定。切换目标由 active 消息或宿主发起的交接决定。
+        if (active && !sameSessionSurfaceKey(active, key)) return
+        if (!sameSessionSurfaceKey(key, reported)) {
+          this.surfaces.get(surfaceId)?.post({ type: "sessionSurface.select", key })
+        }
+        if (!active) this.bindSurface(surfaceId, key)
+        if (!sameSessionSurfaceKey(this.active.get(surfaceId), key)) return
+        this.ready.set(surfaceId, { key, revision: draftRevision, ownershipEpoch })
+        this.resolveReadyWaiters(surfaceId, key, draftRevision, ownershipEpoch)
+      })
+      return
+    }
     const key = this.resolveKey(message.key)
     if (!sameSessionSurfaceKey(key, message.key)) {
       message = { ...message, key }
       this.surfaces.get(surfaceId)?.post({ type: "sessionSurface.select", key })
     }
     if (message.type === "sessionSurface.active") {
-      await this.enqueueSurfaceDraftOperation(surfaceId, async () => {
-        this.bindSurface(surfaceId, message.key)
-      })
-      return
-    }
-    if (message.type === "sessionSurface.ready") {
-      await this.enqueueSurfaceDraftOperation(surfaceId, async () => {
-        this.bindSurface(surfaceId, message.key)
-        if (!sameSessionSurfaceKey(this.active.get(surfaceId), message.key)) return
-        this.ready.set(surfaceId, {
-          key: message.key,
-          revision: message.draftRevision,
-          ownershipEpoch: message.ownershipEpoch,
+      const { operationId, knownDraft } = message
+      const trace = (stage: "binding-received" | "binding-queue" | "binding-cache-hit" | "binding-loaded" | "binding-failed", elapsed?: number) => {
+        if (operationId) conversationDiagnostic({ stage, operationId, sessionID: key.id, elapsed })
+      }
+      const started = performance.now()
+      trace("binding-received")
+      const stop = operationId && measureHostStall(operationId, key.id)
+      try {
+        await this.enqueueSurfaceDraftOperation(surfaceId, async () => {
+          const surface = this.surfaces.get(surfaceId)
+          if (!surface) return
+          if (!operationId) {
+            this.bindSurface(surfaceId, key)
+            return
+          }
+          const reading = performance.now()
+          trace("binding-queue", reading - started)
+          const generation = this.generation
+          const draft = await this.getDraft(key)
+          if (generation !== this.generation || this.surfaces.get(surfaceId) !== surface) return
+          const state = this.bindSurface(surfaceId, key, {}, false)
+          const reuse = knownDraft?.generation === this.generation && knownDraft.revision === draft.revision
+          trace(reuse ? "binding-cache-hit" : "binding-loaded", performance.now() - reading)
+          surface.post({
+            type: "sessionSurface.binding", operationId, generation: this.generation, state,
+            draft: reuse ? undefined : publicDraft(draft),
+          })
+          this.publishSubmissions(key)
         })
-        this.resolveReadyWaiters(surfaceId, message.key, message.draftRevision, message.ownershipEpoch)
-      })
+      } catch (error) {
+        if (!operationId) throw error
+        trace("binding-failed", performance.now() - started)
+        this.surfaces.get(surfaceId)?.post({ type: "sessionSurface.bindingFailed", operationId, key })
+      } finally {
+        if (stop) stop()
+      }
       return
     }
     if (message.type === "sessionSurface.openMain") {
@@ -583,7 +790,31 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     }
   }
 
+  private async handleSubmissionDraft(surfaceId: string, message: SessionSurfaceWebviewMessage) {
+    if (message.type !== "sessionSurface.submission.restore" && message.type !== "sessionSurface.submission.abandon") return
+    const authorized = () => this.validToken(surfaceId, this.ensure(message.key), message.token)
+    if (message.type === "sessionSurface.submission.abandon") {
+      if (authorized()) await this.submissions.abandon(message.messageID, message.key)
+      return
+    }
+    const { key, messageID, operationId, revision } = message
+    const request = { authorized, revision }
+    let restored = false
+    try {
+      if (authorized()) restored = messageID.startsWith("parked:")
+        ? await this.restoreDraft(key, messageID, request)
+        : await this.submissions.restore(messageID, key, request)
+    } catch (error) {
+      console.warn("[ChipMate New] 取回草稿未完成", (error as NodeJS.ErrnoException)?.code ?? "unknown")
+    }
+    this.surfaces.get(surfaceId)?.post({ type: "sessionSurface.submission.restored", key, operationId, restored })
+  }
+
   dispose(): void {
+    this.submissions.dispose()
+    for (const timer of this.cleanupTimers.values()) clearTimeout(timer)
+    this.cleanupTimers.clear()
+    this.submissionListeners.clear()
     this.disposed = true
     this.surfaces.clear()
     this.active.clear()
@@ -591,14 +822,9 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     this.aliases.clear()
     this.drafts.clear()
     this.draftLoads.clear()
+    this.draftWrites.clear()
     for (const surfaceId of new Set([...this.readyWaiters.keys(), ...this.flushWaiters.keys()])) {
       this.rejectWaiters(surfaceId, new Error("会话协调器已关闭"))
-    }
-    for (const surfaceId of this.projectionWaiters.keys()) {
-      this.rejectProjectionWaiters(surfaceId, new Error("会话协调器已关闭"))
-    }
-    for (const surfaceId of this.detachWaiters.keys()) {
-      this.rejectDshDetachWaiters(surfaceId, new Error("会话协调器已关闭"))
     }
   }
 
@@ -613,11 +839,18 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
       ownerSurfaceId: this.sidebarSurfaceId,
       epoch: this.nextEpoch(),
       draftRevision: 0,
-      mode: "qa",
       deleted: false,
     }
     this.records.set(id, record)
     return record
+  }
+
+  private sequenceFor(surfaceId: string) {
+    const existing = this.clients.get(surfaceId)
+    if (existing) return existing
+    const sequences = new Map<string, number>()
+    this.clients.set(surfaceId, sequences)
+    return sequences
   }
 
   private async updateDraft(
@@ -627,13 +860,23 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     const surface = this.surfaces.get(surfaceId)
     if (!surface) return
     const record = this.ensure(message.key)
-    const clientKey = `${surfaceId}:${sessionSurfaceKey(message.key)}`
-    const last = this.clients.get(clientKey) ?? -1
+    const key = sessionSurfaceKey(message.key)
+    const sequences = this.sequenceFor(surfaceId)
+    const writeKey = `${surfaceId}:${key}:${message.clientSeq}`
+    const last = sequences.get(key) ?? -1
+    const operationId = message.operationId
+    const trace = (stage: "draft-write" | "draft-ack" | "draft-rejected", result?: string, elapsed?: number) => {
+      if (operationId) conversationDiagnostic({ stage, operationId, sessionID: message.key.id, surfaceId,
+        draftKind: "write", clientSeq: message.clientSeq, revision: record.draftRevision, result, elapsed })
+    }
     if (!this.validToken(surfaceId, record, message.token) || message.clientSeq <= last) {
+      trace("draft-rejected", "所有权或序号无效")
       surface.post({
         type: "sessionSurface.draft.rejected",
+        draftKind: "write",
         key: message.key,
         clientSeq: message.clientSeq,
+        ...(operationId && { operationId }),
         state: this.toState(record, surfaceId),
       })
       return
@@ -645,38 +888,55 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     try {
       normalized = this.normalizeImages(message.content)
     } catch {
+      trace("draft-rejected", "附件无效")
       surface.post({
         type: "sessionSurface.draft.rejected",
+        draftKind: "write",
         key: message.key,
         clientSeq: message.clientSeq,
+        ...(operationId && { operationId }),
         state: this.toState(record, surfaceId),
       })
       return
     }
-    this.clients.set(clientKey, message.clientSeq)
+    sequences.set(key, message.clientSeq)
     record.draftRevision = previousRevision + 1
-    const draft: SessionSurfaceDraft = {
+    const draft: Draft = {
       schemaVersion: 1,
       key: message.key,
       revision: record.draftRevision,
       updatedAt: Date.now(),
       content: normalized,
+      ...draftRecoveryFields(previousDraft, message.seenRestoreId, normalized),
     }
     this.drafts.set(sessionSurfaceKey(message.key), draft)
+    const generation = this.generation
+    const rollback = () => {
+      if (this.drafts.get(key) !== draft) return
+      record.draftRevision = previousRevision
+      if (previousDraft) this.drafts.set(key, previousDraft)
+      else this.drafts.delete(key)
+      if (previousClient < 0) sequences.delete(key)
+      else sequences.set(key, previousClient)
+    }
+    const started = performance.now()
     try {
-      await this.persistDraft(draft)
+      await this.persistDraft(draft, { messageID: message.submissionId, operationId })
+      if (generation !== this.generation) return
+      const elapsed = performance.now() - started
+      this.recordDraftWrite(writeKey, draft.revision, elapsed)
+      trace("draft-write", "已落盘", elapsed)
     } catch {
-      if (this.drafts.get(sessionSurfaceKey(message.key)) === draft) {
-        record.draftRevision = previousRevision
-        if (previousDraft) this.drafts.set(sessionSurfaceKey(message.key), previousDraft)
-        else this.drafts.delete(sessionSurfaceKey(message.key))
-        if (previousClient < 0) this.clients.delete(clientKey)
-        else this.clients.set(clientKey, previousClient)
-      }
+      if (generation !== this.generation) return
+      trace("draft-rejected", "落盘失败", performance.now() - started)
+      rollback()
+      if (this.surfaces.get(surfaceId) !== surface) return
       surface.post({
         type: "sessionSurface.draft.rejected",
+        draftKind: "write",
         key: message.key,
         clientSeq: message.clientSeq,
+        ...(operationId && { operationId }),
         state: this.toState(record, surfaceId),
       })
       console.warn("[ChipMate New] 共享会话草稿持久化失败，已保留 Webview 草稿")
@@ -686,17 +946,32 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
       await this.removePersistedDraftAfterWrites(message.key)
       return
     }
-    for (const target of this.surfaces.values()) {
-      const active = this.active.get(target.id)
-      if (sameSessionSurfaceKey(active, message.key)) target.post({ type: "sessionSurface.draft.snapshot", draft })
-    }
+    this.publishDraft(draft)
+    if (draft.recovery !== previousDraft?.recovery) this.publishSubmissions(message.key)
+    if (this.surfaces.get(surfaceId) !== surface) return
+    trace("draft-ack")
     surface.post({
       type: "sessionSurface.draft.ack",
+      draftKind: "write",
       key: message.key,
       clientSeq: message.clientSeq,
+      ...(operationId && { operationId }),
       revision: draft.revision,
     })
     this.broadcast(record)
+  }
+
+  private publishDraft(draft: Draft) {
+    const snapshot = publicDraft(draft)
+    for (const target of this.surfaces.values()) {
+      if (sameSessionSurfaceKey(this.active.get(target.id), snapshot.key)) target.post({ type: "sessionSurface.draft.snapshot", draft: snapshot })
+    }
+  }
+
+  private recordDraftWrite(key: string, revision: number, elapsed: number) {
+    this.draftWrites.set(key, { revision, elapsed })
+    const oldest = this.draftWrites.keys().next().value
+    if (this.draftWrites.size > 256 && oldest) this.draftWrites.delete(oldest)
   }
 
   private validToken(surfaceId: string, record: RecordState, token: SessionOwnershipToken | undefined): boolean {
@@ -718,14 +993,38 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
       { type: "sessionSurface.draft.update" | "sessionSurface.draft.flush" }
     >,
   ): Promise<void> {
-    await this.enqueueSurfaceDraftOperation(surfaceId, () => this.handleDraftOperation(surfaceId, message))
+    const { operationId, clientSeq } = message
+    const sessionID = message.key.id
+    const draftKind = message.type === "sessionSurface.draft.update" ? "write" : "barrier"
+    const observesWrite = message.type === "sessionSurface.draft.flush" && message.observesWrite === true
+    const evidence = { operationId, sessionID, surfaceId, draftKind, clientSeq, observesWrite } as const
+    const started = performance.now()
+    if (operationId) conversationDiagnostic({ stage: "draft-received", ...evidence })
+    if (operationId && message.type === "sessionSurface.draft.update" && message.submissionId) {
+      const record = this.records.get(sessionSurfaceKey(message.key))
+      if (record && this.validToken(surfaceId, record, message.token))
+        this.surfaces.get(surfaceId)?.post({ type: "sessionSurface.draft.saving", key: message.key, clientSeq, operationId, draftKind: "write" })
+    }
+    const stop = operationId && measureHostStall(operationId, sessionID)
+    try {
+      await this.enqueueSurfaceDraftOperation(surfaceId, () => {
+        if (operationId) conversationDiagnostic({ stage: "draft-queue", ...evidence, elapsed: performance.now() - started })
+        return this.handleDraftOperation(surfaceId, message)
+      })
+    } finally {
+      if (stop) stop()
+    }
   }
 
-  private async enqueueSurfaceDraftOperation(surfaceId: string, operation: () => Promise<void>): Promise<void> {
+  private async enqueueSurfaceDraftOperation<T>(surfaceId: string, operation: () => Promise<T>): Promise<T> {
+    const generation = this.generation
     const prior = this.draftOperations.get(surfaceId) ?? Promise.resolve()
-    const next = prior.catch(() => undefined).then(operation)
+    const next = prior.catch(() => undefined).then(() => {
+      if (generation !== this.generation || this.disposed) throw new Error("会话账号已切换")
+      return operation()
+    })
     this.draftOperations.set(surfaceId, next)
-    await next.finally(() => {
+    return await next.finally(() => {
       if (this.draftOperations.get(surfaceId) === next) this.draftOperations.delete(surfaceId)
     })
   }
@@ -738,39 +1037,64 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     >,
   ): Promise<void> {
     if (message.type === "sessionSurface.draft.update") {
+      const record = this.records.get(sessionSurfaceKey(message.key))
+      if (this.accountScope && record && this.validToken(surfaceId, record, message.token)) await this.getDraft(message.key)
       await this.updateDraft(surfaceId, message)
       return
     }
     const record = this.ensure(message.key)
     const surface = this.surfaces.get(surfaceId)
     if (!surface) return
+    const operationId = message.operationId
+    const trace = (stage: "draft-ack" | "draft-rejected", result?: string) => {
+      if (operationId) conversationDiagnostic({ stage, operationId, sessionID: message.key.id, surfaceId,
+        draftKind: "barrier", clientSeq: message.clientSeq, revision: record.draftRevision, result })
+    }
     if (!this.validToken(surfaceId, record, message.token)) {
+      trace("draft-rejected", "保存屏障未通过")
       surface.post({
         type: "sessionSurface.draft.rejected",
+        draftKind: "barrier",
         key: message.key,
         clientSeq: message.clientSeq,
+        ...(operationId && { operationId }),
         state: this.toState(record, surfaceId),
       })
       this.rejectFlushWaiters(surfaceId, message.key, new Error("草稿所有权已变化，已保留当前输入"))
       return
     }
-    const last = this.clients.get(`${surfaceId}:${sessionSurfaceKey(message.key)}`) ?? 0
+    const last = this.clients.get(surfaceId)?.get(sessionSurfaceKey(message.key)) ?? 0
     if (last < message.clientSeq) {
+      trace("draft-rejected", "保存屏障未通过")
       surface.post({
         type: "sessionSurface.draft.rejected",
+        draftKind: "barrier",
         key: message.key,
         clientSeq: message.clientSeq,
+        ...(operationId && { operationId }),
         state: this.toState(record, surfaceId),
       })
       this.rejectFlushWaiters(surfaceId, message.key, new Error("草稿保存未完成，已保留当前输入"))
       return
     }
-    const pendingWrite = this.writes.get(sessionSurfaceKey(message.key))
+    const generation = this.generation
+    const pendingWrite = this.writes.get(this.draftPath(message.key))
     if (pendingWrite) await pendingWrite
+    if (generation !== this.generation || this.surfaces.get(surfaceId) !== surface) return
+    if (operationId && message.observesWrite === true) {
+      const write = this.draftWrites.get(`${surfaceId}:${sessionSurfaceKey(message.key)}:${message.clientSeq}`)
+      if (write) conversationDiagnostic({
+        stage: "draft-linked-write", operationId, sessionID: message.key.id, surfaceId, draftKind: "barrier",
+        clientSeq: message.clientSeq, revision: write.revision, elapsed: write.elapsed,
+      })
+    }
+    trace("draft-ack")
     surface.post({
       type: "sessionSurface.draft.ack",
+      draftKind: "barrier",
       key: message.key,
       clientSeq: message.clientSeq,
+      ...(operationId && { operationId }),
       revision: record.draftRevision,
     })
     this.resolveFlushWaiters(surfaceId, message.key)
@@ -779,43 +1103,6 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
   private nextEpoch(): number {
     this.epoch++
     return this.epoch
-  }
-
-  private applyDeepSeekHarnessLifecycle(
-    record: RecordState,
-    surfaceId: string,
-    message: Record<string, unknown>,
-  ): void {
-    if (message.type === "chipmateDeepSeekHarness.activate") {
-      record.mode = "deepseek-harness"
-      if (typeof message.taskId === "string") record.taskId = message.taskId
-      this.assignDshLease(record, surfaceId)
-      this.broadcast(record)
-      return
-    }
-    if (message.type !== "chipmateDeepSeekHarness.deactivate" || record.dshLeaseSurfaceId !== surfaceId) return
-    record.mode = "qa"
-    record.taskId = undefined
-    this.clearDshLease(record)
-    this.broadcast(record)
-  }
-
-  private applyDeepSeekHarnessProjection(
-    record: RecordState,
-    surfaceId: string,
-    message: Record<string, unknown>,
-  ): void {
-    if (message.type === "chipmateDeepSeekHarness.projectionReady") {
-      this.resolveProjectionWaiters(surfaceId, record.key)
-      return
-    }
-    if (message.type === "chipmateDeepSeekHarness.projectionFailed") {
-      this.rejectProjectionWaiters(surfaceId, new Error("官方 DSH 投影失败"), record.key)
-      return
-    }
-    if (message.type === "chipmateDeepSeekHarness.detached") {
-      this.resolveDshDetachWaiters(surfaceId, record.key)
-    }
   }
 
   private toState(record: RecordState, targetSurfaceId?: string): SessionSurfaceState {
@@ -833,37 +1120,8 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
       draftRevision: record.draftRevision,
       title: record.title,
       directory: record.directory,
-      mode: record.mode,
-      taskId: record.taskId,
-      dshLease:
-        targetSurfaceId !== undefined &&
-        this.dshLease?.surfaceId === targetSurfaceId &&
-        this.dshLease.recordId === sessionSurfaceKey(record.key),
+      ...(this.storageMaintenance ? { storageMaintenance: true } : {}),
     }
-  }
-
-  private assignDshLease(record: RecordState, surfaceId: string): void {
-    const recordId = sessionSurfaceKey(record.key)
-    const previous = this.dshLease
-    if (previous?.surfaceId === surfaceId && previous.recordId === recordId) {
-      record.dshLeaseSurfaceId = surfaceId
-      return
-    }
-    if (previous) {
-      const old = this.records.get(previous.recordId)
-      if (old) {
-        old.dshLeaseSurfaceId = undefined
-        this.broadcast(old)
-      }
-    }
-    record.dshLeaseSurfaceId = surfaceId
-    this.dshLease = { surfaceId, recordId }
-  }
-
-  private clearDshLease(record: RecordState): void {
-    const recordId = sessionSurfaceKey(record.key)
-    record.dshLeaseSurfaceId = undefined
-    if (this.dshLease?.recordId === recordId) this.dshLease = undefined
   }
 
   private sendState(surface: Surface, record: RecordState): void {
@@ -878,20 +1136,39 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
   }
 
   private async sendDraft(surface: Surface, key: SessionSurfaceKey): Promise<void> {
+    const generation = this.generation
     const draft = await this.getDraft(key)
-    surface.post({ type: "sessionSurface.draft.snapshot", draft })
+    if (generation !== this.generation || this.surfaces.get(surface.id) !== surface) return
+    surface.post({ type: "sessionSurface.draft.snapshot", draft: publicDraft(draft) })
+    this.publishSubmissions(key)
   }
 
-  private async getDraft(key: SessionSurfaceKey): Promise<SessionSurfaceDraft> {
+  private async getDraft(key: SessionSurfaceKey): Promise<Draft> {
     key = this.resolveKey(key)
     const id = sessionSurfaceKey(key)
     const cached = this.drafts.get(id)
     if (cached) return cached
-    const pending = this.draftLoads.get(id) ?? this.loadPersistedDraft(key)
+    const generation = this.generation
+    const pending = this.draftLoads.get(id) ?? this.loadPersistedDraft(key).then(async (stored) => {
+      if ((stored && (stored.recovery || hasDraftContent(stored.content))) || generation !== this.generation || !this.accountScope || key.kind !== "session") return stored
+      const root = this.draftRoot()
+      try {
+        const raw = await fs.readFile(draftFile(root, key), "utf8")
+        const legacy = JSON.parse(raw) as StoredDraft
+        if (!legacy?.draft || legacy.draft.accountDirectory !== undefined ||
+          !await this.verifyDraft(legacy, key, path.join(root, "blobs"))) return stored
+        if (stored) return { ...stored, legacyUnowned: true }
+        return { schemaVersion: 1 as const, key, revision: 0, updatedAt: 0, content: EMPTY_CONTENT, legacyUnowned: true }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("[ChipMate New] 无法检查旧草稿的归属")
+        return stored
+      }
+    })
     this.draftLoads.set(id, pending)
     const loaded = await pending.finally(() => {
       if (this.draftLoads.get(id) === pending) this.draftLoads.delete(id)
     })
+    if (generation !== this.generation) return { schemaVersion: 1, key, revision: 0, updatedAt: 0, content: EMPTY_CONTENT }
     const updated = this.drafts.get(id)
     if (updated) return updated
     const draft =
@@ -904,110 +1181,191 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     return draft
   }
 
-  private draftDirectory(): string {
+  private draftRoot() {
     return path.join(this.context.globalStorageUri.fsPath, "session-surface-drafts")
   }
 
-  private draftPath(key: SessionSurfaceKey): string {
-    const digest = crypto.createHash("sha256").update(sessionSurfaceKey(key)).digest("hex")
-    return path.join(this.draftDirectory(), `${digest}.json`)
+  private accountDirectory(scope: string) {
+    return path.join(this.draftRoot(), "accounts", crypto.createHash("sha256").update(scope).digest("hex"))
   }
 
-  private previousDraftPath(key: SessionSurfaceKey): string {
-    return `${this.draftPath(key)}.previous`
+  private draftDirectory(): string {
+    return this.accountScope === undefined ? this.draftRoot() : this.accountDirectory(this.accountScope)
+  }
+
+  private draftPath(key: SessionSurfaceKey): string {
+    return draftFile(this.draftDirectory(), key)
   }
 
   private blobDirectory(): string {
     return path.join(this.draftDirectory(), "blobs")
   }
 
-  private async persistDraft(draft: SessionSurfaceDraft): Promise<void> {
+  private async persistDraft(draft: Draft, submission?: { messageID?: string; operationId?: string }, parked?: Draft): Promise<void> {
     if (this.disposed) return
-    const id = sessionSurfaceKey(draft.key)
-    const prior = this.writes.get(id) ?? Promise.resolve()
+    const dir = this.draftDirectory()
+    const target = this.draftPath(draft.key)
+    const receipts = this.submissions
+    const prior = this.writes.get(target) ?? Promise.resolve()
     const next = prior
       .catch(() => undefined)
       .then(async () => {
-        const dir = this.draftDirectory()
-        await fs.mkdir(dir, { recursive: true })
-        const target = this.draftPath(draft.key)
-        const temp = `${target}.${crypto.randomUUID()}.tmp`
-        const images: PersistedImage[] = []
-        await fs.mkdir(this.blobDirectory(), { recursive: true })
-        for (const image of draft.content.images) {
-          const data = imageData(image.dataUrl)
-          const sha256 = crypto.createHash("sha256").update(data).digest("hex")
-          const blob = path.join(this.blobDirectory(), sha256)
+        const blobs = path.join(dir, "blobs")
+        if (submission?.messageID && submission.operationId) {
+          await receipts.stage(submission.messageID, submission.operationId, () => this.encodeDraft(publicDraft(draft), blobs))
+        }
+        await withDraftStorage(dir, async () => {
+          if (parked) await this.encodeDraft(parked, blobs)
+          const persisted = await this.encodeDraft(draft, blobs)
+          const temp = `${target}.${crypto.randomUUID()}.tmp`
+          const serialized = JSON.stringify(persisted)
+          const previous = `${target}.previous`
+          const backup = `${temp}.previous`
           try {
-            await fs.writeFile(blob, data, { flag: "wx", mode: 0o600 })
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+            await fs.writeFile(temp, serialized, { mode: 0o600, flush: true })
+            if (await fs.readFile(temp, "utf8") !== serialized) throw new Error("草稿快照校验失败")
+            const copied = await fs.copyFile(target, backup).then(() => true, (error) => {
+              ignoreMissing(error)
+              return false
+            })
+            if (copied) {
+              {
+                await using file = await fs.open(backup, "r+")
+                await file.sync()
+              }
+              await fs.rename(backup, previous)
+            }
+            await fs.rename(temp, target)
+          } finally {
+            await Promise.all([fs.unlink(temp).catch(ignoreMissing), fs.unlink(backup).catch(ignoreMissing)])
           }
-          images.push({ id: image.id, filename: image.filename, mime: image.mime, sha256 })
-        }
-        const stored: PersistedDraftValue = {
-          ...draft,
-          content: { ...draft.content, images },
-        }
-        const payload = JSON.stringify(stored)
-        const persisted: PersistedDraft = {
-          checksum: crypto.createHash("sha256").update(payload).digest("hex"),
-          draft: stored,
-        }
-        await fs.writeFile(temp, JSON.stringify(persisted), { mode: 0o600 })
-        const previous = this.previousDraftPath(draft.key)
-        await fs.unlink(previous).catch(ignoreMissing)
-        await fs.rename(target, previous).catch(ignoreMissing)
-        try {
-          await fs.rename(temp, target)
-        } catch (error) {
-          await fs.rename(previous, target).catch(ignoreMissing)
-          await fs.unlink(temp).catch(ignoreMissing)
-          throw error
-        }
+        })
       })
-    this.writes.set(id, next)
+    this.writes.set(target, next)
     await next.finally(() => {
-      if (this.writes.get(id) === next) this.writes.delete(id)
+      if (this.writes.get(target) === next) this.writes.delete(target)
     })
   }
 
-  private async loadPersistedDraft(key: SessionSurfaceKey): Promise<SessionSurfaceDraft | undefined> {
-    for (const candidate of [this.draftPath(key), this.previousDraftPath(key)]) {
+  private serializeDraft(draft: Draft, directory = this.draftDirectory()): StoredDraft {
+    const { legacyUnowned: _, ...snapshot } = draft
+    return packDraft({
+      ...snapshot,
+      ...(path.dirname(directory).endsWith(`${path.sep}accounts`) && { accountDirectory: path.basename(directory) }),
+      content: {
+        ...draft.content,
+        images: draft.content.images.map(({ id, filename, mime, dataUrl }) => ({
+          id, filename, mime, sha256: crypto.createHash("sha256").update(imageData(dataUrl)).digest("hex"),
+        })),
+      },
+    })
+  }
+
+  private async encodeDraft(draft: Draft, directory: string): Promise<StoredDraft> {
+    const stored = this.serializeDraft(draft, path.dirname(directory))
+    await fs.mkdir(directory, { recursive: true })
+    for (const [index, image] of stored.draft.content.images.entries()) {
+      const data = imageData(draft.content.images[index].dataUrl)
+      const blob = path.join(directory, image.sha256)
+      const existing = await fs.readFile(blob).catch((error) => { ignoreMissing(error) })
+      if (existing?.equals(data)) continue
+      await writeDraftFile(blob, data, (saved) => saved.length === data.length &&
+        crypto.createHash("sha256").update(saved).digest("hex") === image.sha256)
+    }
+    return stored
+  }
+
+  async stageStandaloneSubmission(messageID: string, key: SessionSurfaceKey, content: SessionSurfaceDraftContent) {
+    const directory = this.blobDirectory()
+    await this.submissions.stage(messageID, undefined, () =>
+      this.encodeDraft({ schemaVersion: 1, key, revision: 0, updatedAt: Date.now(), content }, directory))
+  }
+
+  private async loadPersistedDraft(key: SessionSurfaceKey): Promise<Draft | undefined> {
+    const directory = this.blobDirectory()
+    const file = this.draftPath(key)
+    await this.writes.get(file)?.catch(() => undefined)
+    let damaged: StoredDraft | undefined
+    for (const candidate of [file, `${file}.previous`]) {
       try {
         const raw = await fs.readFile(candidate, "utf8")
-        const persisted = JSON.parse(raw) as PersistedDraft
-        const payload = JSON.stringify(persisted.draft)
-        const checksum = crypto.createHash("sha256").update(payload).digest("hex")
-        if (checksum !== persisted.checksum || persisted.draft.schemaVersion !== 1) continue
-        const images = await Promise.all(
-          persisted.draft.content.images.map(async (image) => {
-            const data = await fs.readFile(path.join(this.blobDirectory(), image.sha256))
-            const sha256 = crypto.createHash("sha256").update(data).digest("hex")
-            if (sha256 !== image.sha256) throw new Error("共享草稿附件校验失败")
-            return { ...image, dataUrl: `data:${image.mime};base64,${data.toString("base64")}` }
-          }),
-        )
-        return { ...persisted.draft, key, content: { ...persisted.draft.content, images } }
+        const saved = JSON.parse(raw) as StoredDraft
+        if (!await this.verifyDraft(saved, key, directory)) continue
+        const content = await this.decodeDraftContent(saved.draft.content, directory).catch((error) => {
+          damaged ??= saved
+          throw error
+        })
+        if (!damaged) return { ...saved.draft, key, content }
+        break
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT")
           console.warn("[ChipMate New] 共享会话草稿快照无效，正在尝试备份快照")
       }
     }
-    return
+    if (!damaged) return
+    const saved = damaged
+    const content = await this.decodeDraftContent(saved.draft.content, directory, true)
+    // 保留包含原始附件引用的快照，以便用户在附件找回后继续恢复。
+    await withDraftStorage(path.dirname(file), () =>
+      writeDraftFile(`${file}.damaged`, JSON.stringify(saved)))
+    return { ...saved.draft, key, content, recovery: undefined, missingAttachments: true }
+  }
+
+  private async decodeDraft(persisted: StoredDraft, key: SessionSurfaceKey, directory = this.blobDirectory()): Promise<Draft | undefined> {
+    if (!await this.verifyDraft(persisted, key, directory)) return
+    const content = await this.decodeDraftContent(persisted.draft.content, directory)
+    return { ...persisted.draft, key, content }
+  }
+
+  private async verifyDraft(persisted: StoredDraft, key: SessionSurfaceKey, directory: string) {
+    if (persisted?.draft?.schemaVersion !== 1 || !sameSessionSurfaceKey(key, persisted.draft.key) ||
+      !Array.isArray(persisted.draft.content?.images) || typeof persisted.draft.content.text !== "string") return false
+    const checksum = crypto.createHash("sha256").update(JSON.stringify(persisted.draft)).digest("hex")
+    if (checksum !== persisted.checksum) return false
+    return !path.dirname(path.dirname(directory)).endsWith(`${path.sep}accounts`) ||
+      !await isUnownedDraft(this.draftRoot(), path.dirname(directory), persisted)
+  }
+
+  private async decodeDraftContent(content: StoredDraft["draft"]["content"], directory: string, partial = false): Promise<SessionSurfaceDraftContent> {
+    const images = await Promise.all(content.images.map(async (image) => {
+      try {
+        if (!/^[a-f0-9]{64}$/.test(image.sha256)) throw new Error("共享草稿附件校验失败")
+        const data = await fs.readFile(path.join(directory, image.sha256))
+        if (crypto.createHash("sha256").update(data).digest("hex") !== image.sha256) throw new Error("共享草稿附件校验失败")
+        return { ...image, dataUrl: `data:${image.mime};base64,${data.toString("base64")}` }
+      } catch (error) {
+        if (!partial) throw error
+      }
+    }))
+    return { ...content, images: images.filter((image) => image !== undefined) }
   }
 
   private async removePersistedDraft(key: SessionSurfaceKey): Promise<void> {
-    await Promise.all([
-      fs.unlink(this.draftPath(key)).catch(ignoreMissing),
-      fs.unlink(this.previousDraftPath(key)).catch(ignoreMissing),
-    ])
-    await this.cleanupOrphanBlobs()
+    const directory = this.draftDirectory()
+    const file = draftFile(directory, key)
+    await withDraftStorage(directory, async () => {
+      await Promise.all([file, `${file}.previous`, `${file}.damaged`].map((entry) => fs.unlink(entry).catch(ignoreMissing)))
+    })
+    this.scheduleCleanup(directory)
+  }
+
+  private scheduleCleanup(directory: string, retry = true) {
+    if (this.disposed || this.cleanupTimers.has(directory)) return
+    const timer = setTimeout(() => {
+      this.cleanupTimers.delete(directory)
+      void this.cleanupOrphanBlobs(directory).then((complete) => {
+        if (complete === false && retry) this.scheduleCleanup(directory, false)
+      }).catch((error) => console.warn("[ChipMate New] 附件清理已推迟", (error as NodeJS.ErrnoException)?.code ?? "unknown"))
+    }, 50)
+    timer.unref?.()
+    this.cleanupTimers.set(directory, timer)
   }
 
   private async removePersistedDraftAfterWrites(key: SessionSurfaceKey): Promise<void> {
-    await this.writes.get(sessionSurfaceKey(key))?.catch(() => undefined)
-    await this.removePersistedDraft(key)
+    const generation = this.generation
+    if (generation !== this.generation) return
+    await this.writes.get(this.draftPath(key))?.catch(() => undefined)
+    if (generation === this.generation) await this.removePersistedDraft(key)
   }
 
   private normalizeImages(content: SessionSurfaceDraftContent): SessionSurfaceDraftContent {
@@ -1020,36 +1378,45 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     }
   }
 
-  private async cleanupOrphanBlobs(): Promise<void> {
-    await Promise.all([...this.writes.values()].map((write) => write.catch(() => undefined)))
+  private async cleanupOrphanBlobs(directory: string) {
+    const version = await draftStorageVersion(directory).catch((error) => { ignoreMissing(error) })
+    if (!version) return
+    const blobsDirectory = path.join(directory, "blobs")
     const referenced = new Set<string>()
     let entries: string[]
     try {
-      entries = await fs.readdir(this.draftDirectory())
+      entries = await fs.readdir(directory)
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return
       throw error
     }
     for (const entry of entries) {
-      if (!entry.endsWith(".json") && !entry.endsWith(".json.previous")) continue
+      if (!/^([a-f0-9]{64}\.json(?:\.(?:previous|damaged))?|submission-[a-f0-9]{64}\.json)$/.test(entry)) continue
       try {
-        const raw = await fs.readFile(path.join(this.draftDirectory(), entry), "utf8")
-        const value = JSON.parse(raw) as PersistedDraft
-        for (const image of value.draft.content.images ?? []) referenced.add(image.sha256)
-      } catch {
-        // 损坏快照不能为附件续期；有效的上一份快照仍会单独参与扫描。
+        const raw = await fs.readFile(path.join(directory, entry), "utf8")
+        const value = JSON.parse(raw) as StoredDraft & { snapshot?: StoredDraft }
+        const draft = (value.snapshot ?? value).draft
+        for (const image of draft?.content.images ?? []) referenced.add(image.sha256)
+        for (const alternate of draft?.recovery?.parked ?? []) {
+          for (const image of alternate.content.images) referenced.add(image.sha256)
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT" && entry.startsWith("submission-")) continue
+        console.warn("[ChipMate New] 草稿引用无法读取，本轮保留所有附件")
+        return
       }
     }
-    let blobs: string[]
-    try {
-      blobs = await fs.readdir(this.blobDirectory())
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return
-      throw error
+    const blobs = await fs.readdir(blobsDirectory).catch((error) => {
+      ignoreMissing(error)
+      return [] as string[]
+    })
+    const candidates = blobs.filter((blob) => /^[a-f0-9]{64}$/.test(blob) && !referenced.has(blob))
+    for (let start = 0; start < candidates.length; start += 32) {
+      const removed = await withDraftCleanup(directory, version, async () => {
+        await Promise.all(candidates.slice(start, start + 32).map((blob) => fs.unlink(path.join(blobsDirectory, blob)).catch(ignoreMissing)))
+      })
+      if (!removed) return false
     }
-    await Promise.all(
-      blobs.filter((blob) => !referenced.has(blob)).map((blob) => fs.unlink(path.join(this.blobDirectory(), blob))),
-    )
   }
 
   private waitForAcknowledgement<
@@ -1136,58 +1503,9 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     }
   }
 
-  private resolveProjectionWaiters(surfaceId: string, key: SessionSurfaceKey): void {
-    const waiters = this.projectionWaiters.get(surfaceId)
-    if (!waiters) return
-    for (const waiter of waiters) {
-      if (!sameSessionSurfaceKey(waiter.key, key)) continue
-      waiters.delete(waiter)
-      waiter.resolve()
-    }
-    if (waiters.size === 0) this.projectionWaiters.delete(surfaceId)
-  }
-
-  private rejectProjectionWaiters(surfaceId: string, error: Error, key?: SessionSurfaceKey): void {
-    const waiters = this.projectionWaiters.get(surfaceId)
-    if (!waiters) return
-    for (const waiter of waiters) {
-      if (key && !sameSessionSurfaceKey(waiter.key, key)) continue
-      waiters.delete(waiter)
-      waiter.reject(error)
-    }
-    if (waiters.size === 0) this.projectionWaiters.delete(surfaceId)
-  }
-
-  private resolveDshDetachWaiters(surfaceId: string, key: SessionSurfaceKey): void {
-    const waiters = this.detachWaiters.get(surfaceId)
-    if (!waiters) return
-    for (const waiter of waiters) {
-      if (!sameSessionSurfaceKey(waiter.key, key)) continue
-      waiters.delete(waiter)
-      waiter.resolve()
-    }
-    if (waiters.size === 0) this.detachWaiters.delete(surfaceId)
-  }
-
-  private rejectDshDetachWaiters(surfaceId: string, error: Error): void {
-    const waiters = this.detachWaiters.get(surfaceId)
-    if (!waiters) return
-    this.detachWaiters.delete(surfaceId)
-    for (const waiter of waiters) waiter.reject(error)
-  }
-}
-
-function isDshTaskBoundMutation(value: unknown): boolean {
-  return (
-    value === "chipmateDeepSeekHarness.transport.request" ||
-    value === "chipmateDeepSeekHarness.projectionReady" ||
-    value === "chipmateDeepSeekHarness.projectionFailed" ||
-    value === "chipmateDeepSeekHarness.detached"
-  )
 }
 
 function mutationTarget(message: Record<string, unknown>): SessionSurfaceKey | undefined {
-  if (typeof message.type === "string" && message.type.startsWith("chipmateDeepSeekHarness.")) return undefined
   if (typeof message.sessionID === "string") return { kind: "session", id: message.sessionID }
   if (typeof message.sessionId === "string") return { kind: "session", id: message.sessionId }
   if (typeof message.draftID === "string") return { kind: "draft", id: message.draftID }

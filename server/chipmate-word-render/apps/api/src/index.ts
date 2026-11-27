@@ -1,7 +1,9 @@
+import { registerAiGateway } from "./ai-gateway.ts"
 import { join } from "node:path"
 import { registerDiagnostics } from "./diagnostics.ts"
 import Fastify from "fastify"
 import type { MarketDb } from "@chipmate/market-db"
+import { SKILL_ARCHIVE_MIMES } from "@chipmate/skill-spec/archive-formats"
 import { registerAligned } from "./aligned.ts"
 import { Identity, type IdentityOptions } from "./identity.ts"
 import { register } from "./legacy.ts"
@@ -10,7 +12,6 @@ import { MarketEvents } from "./events.ts"
 import { registerExtensions } from "./extensions.ts"
 import { registerUpdatePackages } from "./update-packages.ts"
 import { registerReviewRules } from "./review-rules.ts"
-import { registerRuntimePackages } from "./runtime-packages.ts"
 import type { FastifyRequest } from "fastify"
 
 export function build(
@@ -28,7 +29,6 @@ export function build(
     extensionUploadMaxMs?: number
     extensionOwnerBindings?: Record<string, string>
     packageRoot?: string
-    runtimePackageRoot?: string
     reviewRoot?: string
     reviewAuthorize?: (req: FastifyRequest) => Promise<void>
     reviewPublishers?: string[]
@@ -36,7 +36,7 @@ export function build(
 ) {
   const app = Fastify({ logger: false, bodyLimit: 50 * 1024 * 1024 })
   app.addContentTypeParser(
-    ["application/gzip", "application/octet-stream"],
+    [...SKILL_ARCHIVE_MIMES, "application/x-rar-compressed", "application/x-zip-compressed", "application/octet-stream"],
     { parseAs: "buffer" },
     (_req, body, done) => done(null, body),
   )
@@ -47,14 +47,13 @@ export function build(
   )
   const web = registerWeb(app)
   const packageRoot = opts.packageRoot ?? process.env.PACKAGE_ROOT?.trim() ?? "/packages"
-  const runtimePackageRoot = opts.runtimePackageRoot ?? process.env.BUILTIN_RUNTIME_ROOT?.trim() ?? packageRoot
-  registerRuntimePackages(app, runtimePackageRoot)
   const enabled = Boolean(db) && (opts.extensionMarket ?? process.env.EXTENSION_MARKET_ENABLED === "1")
   const auth = {
     ...opts.auth,
     ...(opts.auth?.now || opts.now ? { now: opts.auth?.now ?? opts.now! } : {}),
   }
   const identity = db ? new Identity(db, auth) : undefined
+  if (db && identity) registerAiGateway(app, db, identity)
   register(app, !web, !enabled)
   registerReviewRules(app, db, {
     root: opts.reviewRoot ?? process.env.REVIEW_RULE_ROOT?.trim() ?? "/data/review-rules",

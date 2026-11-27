@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test"
+import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import path from "path"
 import { Effect, Layer, ManagedRuntime } from "effect"
 import { Agent } from "../../src/agent/agent"
@@ -10,7 +11,7 @@ import { MessageID, SessionID } from "../../src/session/schema"
 import { Tool } from "../../src/tool/tool"
 import { Truncate } from "../../src/tool/truncate"
 
-const rt = ManagedRuntime.make(Layer.mergeAll(Truncate.defaultLayer, Agent.defaultLayer))
+const rt = ManagedRuntime.make(Layer.mergeAll(AppNodeBuilder.build(Truncate.node), AppNodeBuilder.build(Agent.node)))
 
 async function initTool() {
   return rt.runPromise(
@@ -117,7 +118,7 @@ describe("tool.document_search", () => {
           expect(search).toHaveBeenCalledWith("retention policy", {
             directoryPrefix: path.normalize("docs/policy"),
             maxResults: 20,
-          })
+          }, expect.any(AbortSignal))
           expect(result.output).toBe('No relevant documents found for "retention policy" in docs/policy.')
         } finally {
           restore()
@@ -152,7 +153,7 @@ describe("tool.document_search", () => {
 
           expect(search).toHaveBeenCalledWith("retention", {
             maxResults: 3,
-          })
+          }, expect.any(AbortSignal))
           expect(result.metadata.results).toHaveLength(1)
           expect(result.metadata.truncated).toBe(true)
           expect(result.metadata.maxPackChars).toBe(1000)
@@ -203,7 +204,7 @@ describe("tool.document_search", () => {
           expect(search).toHaveBeenCalledWith("policy", {
             directoryPrefix: external,
             maxResults: 8,
-          })
+          }, expect.any(AbortSignal))
         } finally {
           restore()
           search.mockRestore()
@@ -302,4 +303,21 @@ describe("tool.document_search", () => {
       },
     })
   })
+  test("等待期间索引失效时不报告无搜索结果", async () => {
+    await using tmp = await tmpdir({ git: true })
+    await provideTestInstance({ directory: tmp.path, fn: async () => {
+      const restore = stub()
+      const search = spyOn(ChipMateIndexing, "searchDocuments").mockImplementation(async () => {
+        spyOn(ChipMateIndexing, "documentReady").mockReturnValue(false)
+        return []
+      })
+      try {
+        const tool = await initTool()
+        const result = await rt.runPromise(tool.execute({ query: "等待索引" }, baseCtx))
+        expect(result.output).not.toContain("No relevant")
+        expect(result.output).toContain("index is not ready yet")
+      } finally { restore(); search.mockRestore() }
+    } })
+  })
+
 })

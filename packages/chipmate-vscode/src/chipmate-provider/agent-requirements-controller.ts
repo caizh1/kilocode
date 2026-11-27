@@ -17,6 +17,7 @@ type AgentRequirementsClient = {
 type LoadedMessage = {
   type: "agentRequirementsLoaded"
   result: HostAgentRequirementResult
+  sessionID?: string
 }
 
 type InvalidatedMessage = {
@@ -49,8 +50,13 @@ export type AgentRequirementsControllerOptions = {
   error: (error: unknown) => string
 }
 
+class AgentRequirementsSuperseded extends Error {}
+
 export class AgentRequirementsController {
+  private disposed = false
+  private revision = 0
   private readonly cache = new Map<string, HostAgentRequirementResult>()
+  private readonly pending = new Map<string, Promise<HostAgentRequirementResult>>()
   private readonly generations = new Map<string, object>()
   private readonly subscription: Disposable | undefined
 
@@ -59,17 +65,22 @@ export class AgentRequirementsController {
   }
 
   clear(): void {
+    this.revision++
     const active = this.cache.size > 0 || this.generations.size > 0
     this.cache.clear()
     this.generations.clear()
+    this.pending.clear()
     if (!active) return
     this.opts.post({ type: "agentRequirementsInvalidated" })
   }
 
   dispose(): void {
+    this.disposed = true
+    this.revision++
     this.subscription?.dispose()
     this.cache.clear()
     this.generations.clear()
+    this.pending.clear()
   }
 
   fetch(request: AgentRequirementsRequest): Promise<void> {
@@ -79,13 +90,19 @@ export class AgentRequirementsController {
       return Promise.resolve()
     }
 
+    const revision = this.revision
+    const current = () => revision === this.revision && Boolean(this.scope(dir, request.sessionID))
     return this.load(request.agent, dir, request.force === true).then(
       (result) => {
-        if (!this.scope(dir, request.sessionID)) return
-        this.opts.post({ type: "agentRequirementsLoaded", result })
+        if (!current()) return
+        this.opts.post({
+          type: "agentRequirementsLoaded",
+          result,
+          ...(request.sessionID ? { sessionID: request.sessionID } : {}),
+        })
       },
       (error) => {
-        this.error(request.agent, dir, "request_failed", error)
+        if (current()) this.error(request.agent, dir, "request_failed", error, request.sessionID)
       },
     )
   }
@@ -106,9 +123,16 @@ export class AgentRequirementsController {
     return applyVSCodeExtensionRequirements({ ...result, directory }, (id) => this.opts.extension(id))
   }
 
-  private error(agent: string, directory: string, code: "scope_mismatch" | "request_failed", error: unknown): void {
+  private error(
+    agent: string,
+    directory: string,
+    code: "scope_mismatch" | "request_failed",
+    error: unknown,
+    sessionID?: string,
+  ): void {
     this.opts.post({
       type: "agentRequirementsLoaded",
+      ...(sessionID ? { sessionID } : {}),
       result: {
         agent,
         directory,
@@ -131,8 +155,19 @@ export class AgentRequirementsController {
     const dir = this.scope(directory)
     if (!dir) throw new Error("The agent requirement scope is no longer active")
 
-    const result = await this.load(agent, dir)
+    const cached = this.cache.get(requirementKey(agent, dir))
+    const result = await this.load(agent, dir, Boolean(cached?.skills.length)).catch((error: unknown) => {
+      if (!(error instanceof AgentRequirementsSuperseded) || this.disposed || this.scope(directory) !== dir) throw error
+      return this.load(agent, dir, true)
+    })
     if (!this.blocked(result)) return
+    if (
+      result.skills.some((item) => item.reason === "updating") &&
+      result.skills.every((item) => item.status === "ready" || item.reason === "updating") &&
+      result.mcps.every((item) => item.status === "ready") &&
+      result.vscode_extensions.every((item) => item.status === "ready")
+    )
+      return
 
     this.opts.post({ type: "agentRequirementsLoaded", result })
     throw new Error(this.message(result))
@@ -145,6 +180,16 @@ export class AgentRequirementsController {
       if (cached) return cached
     }
 
+    const pending = this.pending.get(key)
+    if (pending) return pending
+    const next = this.read(agent, directory, key).finally(() => {
+      if (this.pending.get(key) === next) this.pending.delete(key)
+    })
+    this.pending.set(key, next)
+    return next
+  }
+
+  private async read(agent: string, directory: string, key: string) {
     const client = this.opts.client()
     if (!client || !this.opts.connected()) throw new Error("Not connected to CLI backend")
 
@@ -162,10 +207,11 @@ export class AgentRequirementsController {
       if (this.generations.get(key) === token) this.generations.delete(key)
       throw new Error("Connection changed while checking agent requirements")
     }
-    if (this.generations.get(key) !== token) throw new Error("Agent requirement check was superseded")
+    if (this.generations.get(key) !== token) throw new AgentRequirementsSuperseded("Agent requirement check was superseded")
 
     const result = this.apply(response.data, directory)
-    this.cache.set(key, result)
+    if (result.skills.every((item) => item.status === "ready")) this.cache.set(key, result)
+    else this.cache.delete(key)
     this.generations.delete(key)
     return result
   }
@@ -183,6 +229,8 @@ export class AgentRequirementsController {
 
   private message(result: HostAgentRequirementResult): string {
     if (result.error?.message) return result.error.message
+    const skill = result.skills.find((item) => item.reason && item.message)
+    if (skill?.message) return skill.message
 
     const missing = [
       ...result.skills.filter((item) => item.status !== "ready").map((item) => `skill ${item.name}`),

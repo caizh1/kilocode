@@ -1,3 +1,4 @@
+import { PrAutopilotTool } from "./pr-autopilot"
 import { ScheduledTaskTool } from "./scheduled-task"
 import { CodebaseSearchTool } from "../../tool/warpgrep"
 import { RecallTool } from "../../tool/recall"
@@ -22,9 +23,9 @@ import * as Log from "@opencode-ai/core/util/log"
 import type { Config } from "@/config/config"
 import { Agent } from "@/agent/agent"
 import * as Truncate from "@/tool/truncate"
-import { hasIndexingPlugin } from "@chipmate/chipmate-indexing/detect"
 import { applyInternalIndexingDefaults, isInternalOffline } from "../internal-offline"
 import { InstanceState } from "@/effect/instance-state"
+import { Instance } from "@/chipmate/instance"
 import { ChipMateMemory } from "@chipmate/chipmate-memory/effect"
 import { MemoryPaths } from "@chipmate/chipmate-memory/effect/paths"
 import type { Parameters as TaskParameters } from "@/tool/task"
@@ -50,10 +51,9 @@ type Deps = {
 }
 type Loaders = {
   indexing?: () => Promise<{
-    ChipMateIndexing: { ready: () => boolean; analysisReady?: () => boolean; documentReady?: () => boolean }
+    ChipMateIndexing: { ready: () => boolean }
   }>
   semantic?: () => Promise<Pick<typeof import("@/chipmate/tool/semantic-search"), "SemanticSearchTool">>
-  analysis?: () => Promise<Pick<typeof import("@/chipmate/tool/codebase-analysis"), "CodebaseAnalysisTool">>
   document?: () => Promise<Pick<typeof import("@/chipmate/tool/document-search"), "DocumentSearchTool">>
   artifact?: () => Promise<Pick<typeof import("@/chipmate/tool/document-artifacts"), "DocumentArtifactTools">>
   word?: () => Promise<Pick<typeof import("@/chipmate/tool/word-documents"), "WordDocumentTools">>
@@ -134,6 +134,7 @@ export namespace ChipMateToolRegistry {
     return Effect.gen(function* () {
       const codebase = yield* CodebaseSearchTool
       const scheduled = yield* ScheduledTaskTool
+      const pr = yield* PrAutopilotTool
       const recall = yield* RecallTool
       const managerModels = yield* AgentManagerModelsTool
       const memory = yield* MemoryRecallTool
@@ -154,6 +155,7 @@ export namespace ChipMateToolRegistry {
       if (!notebook)
         return {
           scheduled,
+          pr,
           codebase,
           recall,
           managerModels,
@@ -177,6 +179,7 @@ export namespace ChipMateToolRegistry {
       }).pipe(Effect.provideService(Notebook.Service, notebook))
       return {
         scheduled,
+        pr,
         codebase,
         recall,
         managerModels,
@@ -202,6 +205,7 @@ export namespace ChipMateToolRegistry {
   export function build(
     tools: {
       scheduled?: Tool.Info
+      pr?: Tool.Info
       codebase: Tool.Info
       recall: Tool.Info
       managerModels: Tool.Info
@@ -233,6 +237,7 @@ export namespace ChipMateToolRegistry {
     return Effect.gen(function* () {
       const base = yield* Effect.all({
         ...(tools.scheduled ? { scheduled: Tool.init(tools.scheduled) } : {}),
+        ...(tools.pr ? { pr: Tool.init(tools.pr) } : {}),
         codebase: Tool.init(tools.codebase),
         recall: Tool.init(tools.recall),
         managerModels: Tool.init(tools.managerModels),
@@ -266,10 +271,10 @@ export namespace ChipMateToolRegistry {
         : undefined
       const ready =
         (deps.internal ?? internal())
-          ? { analysis: true, semantic: true, document: true }
+          ? { semantic: true }
           : yield* indexingReady(loaders)
-      const analysis = yield* analysisTool(deps, loaders, ready.analysis)
-      const semantic = yield* semanticTool(deps, loaders, ready.semantic)
+      // 工具定义跟随工程实例缓存。明确开启索引的工程要能在首轮扫描完成后使用同一个会话检索。
+      const semantic = yield* semanticTool(deps, loaders, ready.semantic || deps.indexing === true)
       const document = yield* documentTool(deps, loaders, true)
       const artifacts = yield* artifactTools(deps, loaders)
       const word = yield* wordTools(deps, loaders)
@@ -301,7 +306,6 @@ export namespace ChipMateToolRegistry {
         terminal,
         ...notebooks,
         markets,
-        analysis,
         semantic,
         document,
         artifacts,
@@ -318,50 +322,18 @@ export namespace ChipMateToolRegistry {
   function indexingReady(loaders: Loaders) {
     return Effect.gen(function* () {
       const indexing = loaders.indexing ?? (() => import("@/chipmate/indexing"))
-      const ready = yield* Effect.tryPromise(() =>
-        indexing().then(async (mod) => {
-          const semantic = await Promise.resolve(mod.ChipMateIndexing.ready())
-          const analysis = mod.ChipMateIndexing.analysisReady
-            ? await Promise.resolve(mod.ChipMateIndexing.analysisReady())
-            : semantic
-          const document = mod.ChipMateIndexing.documentReady
-            ? await Promise.resolve(mod.ChipMateIndexing.documentReady())
-            : false
-          return { analysis, semantic, document }
-        }),
-      ).pipe(
+      const read = Instance.bind(() =>
+        indexing().then(async (mod) => ({ semantic: await Promise.resolve(mod.ChipMateIndexing.ready()) })),
+      )
+      const ready = yield* Effect.tryPromise(read).pipe(
         Effect.catch((err) =>
           Effect.sync(() => {
             log.warn("indexing tools unavailable", { err })
-            return { analysis: false, semantic: false, document: false }
+            return { semantic: false }
           }),
         ),
       )
       return ready
-    })
-  }
-
-  function analysisTool(deps: Deps, loaders: Loaders, ready: boolean) {
-    return Effect.gen(function* () {
-      if (!ready) return undefined
-
-      const analysis = loaders.analysis ?? (() => import("@/chipmate/tool/codebase-analysis"))
-      const mod = yield* Effect.tryPromise(() => analysis()).pipe(
-        Effect.catch((err) =>
-          Effect.sync(() => {
-            log.warn("codebase analysis tool unavailable", { err })
-            return undefined
-          }),
-        ),
-      )
-      if (!mod) return undefined
-
-      const info = yield* mod.CodebaseAnalysisTool.pipe(
-        Effect.provideService(Agent.Service, deps.agent),
-        Effect.provideService(Truncate.Service, deps.truncate),
-      )
-      if (!info) return undefined
-      return yield* Tool.init(info)
     })
   }
 
@@ -566,7 +538,7 @@ export namespace ChipMateToolRegistry {
     tool: Pick<Tool.Def, "id">,
     agent: Pick<Agent.Info, "name" | "mode" | "native" | "options">,
   ) {
-    if (tool.id === "scheduled_task") return agent.mode === "primary" && Flag.CHIPMATE_CLIENT === "vscode"
+    if (tool.id === "scheduled_task" || tool.id === "pr_autopilot") return agent.mode === "primary" && Flag.CHIPMATE_CLIENT === "vscode"
     if (UfsReviewAgent.active(agent))
       return new Set(["ufs_review", "question", "read", "grep", "glob", "list", "bash"]).has(tool.id)
     if (tool.id === "ufs_review") return false
@@ -594,8 +566,8 @@ export namespace ChipMateToolRegistry {
   export function extra(
     tools: {
       scheduled?: Tool.Def
+      pr?: Tool.Def
       codebase: Tool.Def
-      analysis?: Tool.Def
       semantic?: Tool.Def
       document?: Tool.Def
       artifacts?: Tool.Def[]
@@ -633,8 +605,8 @@ export namespace ChipMateToolRegistry {
   ): Tool.Def[] {
     return [
       ...(Flag.CHIPMATE_CLIENT === "vscode" && tools.scheduled ? [tools.scheduled] : []),
+      ...(Flag.CHIPMATE_CLIENT === "vscode" && tools.pr ? [tools.pr] : []),
       ...(cfg.experimental?.codebase_search === true ? [tools.codebase] : []),
-      ...(tools.analysis ? [tools.analysis] : []),
       ...(cfg.experimental?.image_generation === true ? [tools.image] : []),
       ...(tools.semantic ? [tools.semantic] : []),
       ...(tools.document ? [tools.document] : []),
@@ -671,11 +643,11 @@ export namespace ChipMateToolRegistry {
 
   export function describe(
     tools: Tool.Def[],
-    extra: { analysis?: Tool.Def; semantic?: Tool.Def; document?: Tool.Def },
+    extra: { semantic?: Tool.Def; document?: Tool.Def },
     enabled = true,
   ): Tool.Def[] {
     if (!enabled) return tools
-    if (!extra.analysis && !extra.semantic && !extra.document) return tools
+    if (!extra.semantic && !extra.document) return tools
     return tools.map((tool) => {
       if (tool.id !== "glob" && tool.id !== "grep") return tool
       return { ...tool, description: `${tool.description}\n${hint}` }
@@ -737,20 +709,22 @@ export namespace ChipMateToolRegistry {
       const cfg = yield* source.get()
       const global = yield* source.getGlobal()
       const indexing = applyInternalIndexingDefaults({ ...global.indexing, ...cfg.indexing }, enabled)
-      const plugins = [...(global.plugin ?? []), ...(cfg.plugin ?? [])]
       const allow = {
-        codebase_analysis: hasIndexingPlugin(plugins),
         semantic_search: indexing?.enabled === true,
         document_search: indexing?.documents?.enabled === true,
       }
+      // 普通构建沿用索引就绪门槛，在每次模型取工具时重新检查当前工程。
+      if (!enabled && tools.some((tool) => tool.id === "semantic_search")) {
+        allow.semantic_search = indexing?.enabled !== false && (yield* indexingReady({})).semantic
+      }
       const filtered = tools.filter((tool) => {
-        if (enabled && tool.id === "codebase_analysis") return allow.codebase_analysis
-        if (enabled && tool.id === "semantic_search") return allow.semantic_search
+        if (tool.id === "codebase_analysis") return false
+        if (tool.id === "semantic_search") return allow.semantic_search
         if (tool.id === "document_search") return allow.document_search
         return true
       })
       const ids = new Set(filtered.map((tool) => tool.id))
-      if (!ids.has("codebase_analysis") && !ids.has("semantic_search") && !ids.has("document_search")) {
+      if (!ids.has("semantic_search") && !ids.has("document_search")) {
         return filtered
       }
       const routing = route(ids)

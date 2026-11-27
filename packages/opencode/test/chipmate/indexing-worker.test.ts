@@ -6,6 +6,34 @@ import { createIndexingHost } from "../../src/chipmate/indexing-host"
 import { IndexingWorker, indexingCommand } from "../../src/chipmate/indexing-worker-client"
 import type { Request } from "../../src/chipmate/indexing-worker-protocol"
 import { tmpdir } from "../fixture/fixture"
+import { Process } from "../../src/util/process"
+
+test.serial("真实索引子进程限制原生预读，不能继承两 GiB 的 Lance 默认队列", async () => {
+  await using tmp = await tmpdir()
+  const spawn = Process.spawn
+  const environments: Array<Record<string, string | undefined>> = []
+  const probe = spyOn(Process, "spawn").mockImplementation((command, options) => {
+    environments.push(Object.fromEntries(["LANCE_DEFAULT_IO_BUFFER_SIZE", "LANCE_DEFAULT_BATCH_SIZE", "LANCE_DEFAULT_FRAGMENT_READAHEAD"].map((key) => [key, options?.env?.[key]])))
+    return spawn(command, options)
+  })
+  const engine = IndexingWorker.create(tmp.path, tmp.path, { status() {}, telemetry() {}, warning() {}, log() {}, failure() {} })
+  try {
+    await engine.init({ enabled: false, embedderProvider: "openai" })
+    expect(environments).toHaveLength(1)
+    expect(environments[0]).toMatchObject({
+      LANCE_DEFAULT_IO_BUFFER_SIZE: String(64 * 1024 * 1024),
+      LANCE_DEFAULT_BATCH_SIZE: "256",
+      LANCE_DEFAULT_FRAGMENT_READAHEAD: "1",
+    })
+  } finally {
+    await engine.dispose()
+    probe.mockRestore()
+  }
+})
+
+test("源码索引器使用低内存运行时，与交付索引器采用相同策略", () => {
+  expect(indexingCommand("", "/test/bun").slice(0, 2)).toEqual(["/test/bun", "--smol"])
+})
 
 test("allows a packaged native indexing sidecar to override the compiled default", () => {
   const arm = String.raw`C:\extension\bin\chipmate-indexer-arm64.exe`

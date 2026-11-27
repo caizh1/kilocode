@@ -7,6 +7,7 @@ import { open, readFile, rm, mkdir } from "fs/promises"
 import z from "zod"
 import { Global } from "@opencode-ai/core/global"
 import { Flock } from "@opencode-ai/core/util/flock"
+import { daemonHealth } from "@opencode-ai/core/chipmate/daemon-health"
 import { InstallationVersion } from "@opencode-ai/core/installation/version"
 import { Filesystem } from "@/util/filesystem"
 import { Process } from "@/util/process"
@@ -145,23 +146,8 @@ export namespace Daemon {
     }
   }
 
-  async function health(input: State) {
-    const ctl = new AbortController()
-    const timer = setTimeout(() => ctl.abort(), 2_000)
-    try {
-      const res = await fetch(`${input.url}/global/health`, {
-        signal: ctl.signal,
-        headers: {
-          authorization: `Basic ${input.token}`,
-        },
-      })
-      if (!res.ok) return undefined
-      return z.object({ healthy: z.boolean(), version: z.string() }).parse(await res.json())
-    } catch {
-      return undefined
-    } finally {
-      clearTimeout(timer)
-    }
+  function health(input: State) {
+    return daemonHealth(input.url, input.password)
   }
 
   export async function status(): Promise<Status> {

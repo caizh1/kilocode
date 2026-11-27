@@ -20,8 +20,130 @@ async function receive(page: Page, ...messages: ExtensionMessage[]) {
   }, messages)
 }
 
+// 锁失败后的两条继续以服务端队列为准，当前消息不再显示排队。
+for (const skin of ["default", "night-city"]) {
+  test(`session-recovery-queue-${skin}`, async ({ page }) => {
+    await load(page, skin, 360)
+    const next = "msg_0003"
+    const last = "msg_0004"
+    await receive(page, { type: "sessionStatus", sessionID, status: "busy" })
+    for (const [id, text] of [
+      [next, "继续"],
+      [last, "继续工作，保留当前进度并完成剩余验证。".repeat(5)],
+    ]) {
+      await receive(page, {
+        type: "messageCreated",
+        message: {
+          id,
+          sessionID,
+          role: "user",
+          createdAt: new Date(time + 2).toISOString(),
+          time: { created: time + 2 },
+        },
+      })
+      await receive(page, {
+        type: "partUpdated",
+        sessionID,
+        messageID: id,
+        part: { id: `prt_${id}`, sessionID, messageID: id, type: "text", text },
+      })
+    }
+    await receive(page, { type: "sessionQueue", sessionID, active: userID, queued: [next, last], revision: 1 })
+    await expect(page.locator('[data-slot="user-message-text"][data-queued]')).toHaveCount(2)
+    await receive(page, { type: "sessionQueue", sessionID, active: next, queued: [last], revision: 2 })
+    await expect(page.locator('[data-slot="user-message-text"][data-queued]')).toHaveCount(1)
+    await receive(page, {
+      type: "sessionError",
+      sessionID,
+      messageID: userID,
+      error: { name: "UnknownError", data: { message: "迟到的锁错误" } },
+    })
+    await expect(page.locator(`[data-turn="${userID}"]`).filter({ hasText: "迟到的锁错误" }).first()).toBeVisible()
+    await receive(page, { type: "sessionQueue", sessionID, active: userID, queued: [next, last], revision: 1 })
+    await expect(page.locator('[data-slot="user-message-text"][data-queued]')).toHaveCount(1)
+    await page.getByRole("button", { name: "删除排队中的消息", exact: true }).focus()
+    await page.keyboard.press("Enter")
+    await expect
+      .poll(async () =>
+        (await requests(page)).some(
+          (message) =>
+            message.type === "deleteMessage" && message.sessionID === sessionID && message.messageID === last,
+        ),
+      )
+      .toBe(true)
+    await receive(
+      page,
+      { type: "sessionQueue", sessionID, queued: [] },
+      { type: "sessionStatus", sessionID, status: "idle" },
+    )
+    await expect(page.locator('[data-slot="user-message-text"][data-queued]')).toHaveCount(0)
+  })
+}
+
 async function requests(page: Page) {
   return page.evaluate(() => (window as unknown as { 状态验收请求: WebviewMessage[] }).状态验收请求)
+}
+
+for (const skin of ["default", "night-city"]) {
+  test(`compaction-failure-clock-${skin}`, async ({ page }) => {
+    await load(page, skin, 360)
+    const marker = "msg_0003"
+    const metadata = {
+      state: "running",
+      source: "manual",
+      startedAt: time,
+      attempt: 1,
+      attemptMode: "selected",
+      phase: "generating",
+    }
+    await receive(
+      page,
+      { type: "sessionStatus", sessionID, status: "busy" },
+      {
+        type: "messageCreated",
+        message: {
+          id: marker,
+          sessionID,
+          role: "user",
+          time: { created: time + 2 },
+          createdAt: new Date(time + 2).toISOString(),
+        },
+      },
+    )
+    await part(page, { id: "prt_compaction", messageID: marker, sessionID, type: "compaction", auto: false })
+    const status: Part = {
+      id: "prt_compaction_status",
+      messageID: marker,
+      sessionID,
+      type: "text",
+      text: "",
+      synthetic: true,
+      ignored: true,
+      metadata: { "chipmate.compaction": metadata },
+    }
+    await part(page, status)
+    const card = page.locator(".compaction-status-card")
+    await expect(card).toHaveAttribute("data-state", "running")
+    await page.clock.runFor(11_000)
+    await receive(page, { type: "sessionStatus", sessionID, status: "idle" })
+    await expect(card).toHaveAttribute("data-state", "failed")
+    await expect(card).toContainText("本次精简未完成")
+    const elapsed = await card.locator(".compaction-status-meta").innerText()
+    await page.clock.runFor(30_000)
+    await expect(card.locator(".compaction-status-meta")).toHaveText(elapsed)
+    await receive(page, { type: "sessionStatus", sessionID, status: "busy" })
+    await expect(card).toHaveAttribute("data-state", "failed")
+    await expect(card.locator('[role="progressbar"]')).toHaveCount(0)
+    await expect(card.locator(".compaction-status-meta")).toHaveText(elapsed)
+    await expect(page.locator(".working-indicator-slot")).toHaveCount(1)
+    // 后端明确的终态仍然优先，不能被本地兼容性推断覆盖。
+    await part(page, {
+      ...status,
+      metadata: { "chipmate.compaction": { ...metadata, state: "succeeded", completedAt: time + 65_000 } },
+    })
+    await expect(card).toHaveAttribute("data-state", "succeeded")
+    await expect(card).toContainText("总耗时 1分05秒")
+  })
 }
 
 async function load(page: Page, skin = "default", width = 420) {
@@ -87,7 +209,10 @@ for (const skin of ["default", "night-city"]) {
     for (const selector of [".working-retry-attempt", ".working-retry-countdown", ".working-cancel"]) {
       await expect(indicator.locator(selector)).toBeVisible()
       await expect(indicator.locator(selector)).toBeInViewport()
-      const rect = await indicator.locator(selector).evaluate((element) => { const r = element.getBoundingClientRect(); return { left: r.left, right: r.right, viewport: innerWidth } })
+      const rect = await indicator.locator(selector).evaluate((element) => {
+        const r = element.getBoundingClientRect()
+        return { left: r.left, right: r.right, viewport: innerWidth }
+      })
       expect(rect.left).toBeGreaterThanOrEqual(0)
       expect(rect.right).toBeLessThanOrEqual(rect.viewport)
     }
@@ -227,6 +352,67 @@ test("真实输入提交后、后端忙碌状态到达前显示提示，失败�
   await expect(page.locator(".working-indicator-slot")).toHaveCount(0)
 })
 
+for (const interaction of ["question", "suggestion"] as const) {
+  test(`排队发送保留当前 ${interaction}，仅用户操作才提交回答`, async ({ page }) => {
+    await load(page)
+    await receive(page, { type: "sessionStatus", sessionID, status: "busy" })
+    await receive(
+      page,
+      interaction === "question"
+        ? {
+            type: "questionRequest",
+            question: {
+              id: "que_queue",
+              sessionID,
+              questions: [
+                {
+                  header: "确认",
+                  question: "是否继续当前任务？",
+                  options: [{ label: "继续", description: "完成当前任务" }],
+                },
+              ],
+            },
+          }
+        : {
+            type: "suggestionRequest",
+            suggestion: {
+              id: "sug_queue",
+              sessionID,
+              blocking: false,
+              text: "是否继续当前任务？",
+              actions: [{ label: "继续", prompt: "完成当前任务" }],
+            },
+          },
+    )
+    await expect(page.getByText("是否继续当前任务？", { exact: true })).toBeVisible()
+    const input = page.locator("textarea.prompt-input")
+    await input.fill("排队：完成前一个任务后再执行这一条。")
+    await input.press("Enter")
+    await expect
+      .poll(async () => (await requests(page)).filter((message) => message.type === "sendMessage").length)
+      .toBe(1)
+    expect(
+      (await requests(page)).filter((message) =>
+        ["questionReject", "questionReply", "suggestionDismiss", "suggestionAccept", "abort"].includes(message.type),
+      ),
+    ).toEqual([])
+    await expect(page.getByText("是否继续当前任务？", { exact: true })).toBeVisible()
+    if (interaction === "question") {
+      const dock = page.locator('[data-component="question-dock"]')
+      await dock.locator('[data-slot="question-option"]').filter({ hasText: "继续" }).click()
+      await dock.getByRole("button", { name: "提交", exact: true }).click()
+      await expect
+        .poll(async () => (await requests(page)).filter((message) => message.type === "questionReply"))
+        .toEqual([{ type: "questionReply", requestID: "que_queue", sessionID, answers: [["继续"]] }])
+    } else {
+      await page.getByRole("button", { name: "继续", exact: true }).click()
+      await expect
+        .poll(async () => (await requests(page)).filter((message) => message.type === "suggestionAccept"))
+        .toEqual([{ type: "suggestionAccept", requestID: "sug_queue", sessionID, index: 0 }])
+    }
+  })
+}
+
 test("会话切换、授权、提问和压缩保留原有状态显示边界", async ({ page }) => {
   await load(page)
   await receive(page, { type: "sessionStatus", sessionID, status: "busy" })
@@ -289,13 +475,19 @@ test("会话切换、授权、提问和压缩保留原有状态显示边界", as
   await expect(slot).toHaveCount(0)
 })
 
-
 test("QA-023 停止移除待回答问题且拒绝旧问题回流，下一任务可正常提问", async ({ page }) => {
   await load(page)
   await receive(page, { type: "sessionStatus", sessionID, status: "busy" })
   const question = {
-    id: "que_P2停止验收", sessionID,
-    questions: [{ header: "范围", question: "停止后不应继续等待的问题", options: [{ label: "模块甲", description: "只处理模块甲" }] }],
+    id: "que_P2停止验收",
+    sessionID,
+    questions: [
+      {
+        header: "范围",
+        question: "停止后不应继续等待的问题",
+        options: [{ label: "模块甲", description: "只处理模块甲" }],
+      },
+    ],
   }
   await receive(page, { type: "questionRequest", question })
   await expect(page.getByText("停止后不应继续等待的问题", { exact: true })).toBeVisible()
@@ -306,22 +498,45 @@ test("QA-023 停止移除待回答问题且拒绝旧问题回流，下一任务�
   expect((await requests(page)).filter((message) => message.type === "abort")).toHaveLength(1)
   await receive(page, { type: "questionRequest", question })
   await expect(page.getByText("停止后不应继续等待的问题", { exact: true })).toHaveCount(0)
-  await receive(page, { type: "sessionStatus", sessionID, status: "idle" }, { type: "sessionStatus", sessionID, status: "busy" })
-  await receive(page, { type: "questionRequest", question: { ...question, id: "que_P2恢复验收", questions: [{ ...question.questions[0]!, question: "恢复后新的问题" }] } })
+  await receive(
+    page,
+    { type: "sessionStatus", sessionID, status: "idle" },
+    { type: "sessionStatus", sessionID, status: "busy" },
+  )
+  await receive(page, {
+    type: "questionRequest",
+    question: {
+      ...question,
+      id: "que_P2恢复验收",
+      questions: [{ ...question.questions[0]!, question: "恢复后新的问题" }],
+    },
+  })
   await expect(page.getByText("恢复后新的问题", { exact: true })).toBeVisible()
 })
 
 test("QA-023 停止撤下权限卡片，旧审批不回流，新任务可重新审批", async ({ page }) => {
   await load(page)
   await receive(page, { type: "sessionStatus", sessionID, status: "busy" })
-  const permission = { id: "per_P2停止", sessionID, toolName: "bash", patterns: ["touch 停止验收"], always: ["touch *"], args: { command: "touch 停止验收" } }
+  const permission = {
+    id: "per_P2停止",
+    sessionID,
+    toolName: "bash",
+    patterns: ["touch 停止验收"],
+    always: ["touch *"],
+    args: { command: "touch 停止验收" },
+  }
   await receive(page, { type: "permissionRequest", permission })
   const allow = page.getByRole("button", { name: "允许一次", exact: true })
   await expect(allow).toBeVisible()
   await page.locator(".prompt-stop-button").click()
   await expect(allow).toHaveCount(0)
   expect((await requests(page)).filter((message) => message.type === "abort")).toHaveLength(1)
-  await receive(page, { type: "sessionStatus", sessionID, status: "idle" }, { type: "sessionStatus", sessionID, status: "busy" }, { type: "permissionRequest", permission })
+  await receive(
+    page,
+    { type: "sessionStatus", sessionID, status: "idle" },
+    { type: "sessionStatus", sessionID, status: "busy" },
+    { type: "permissionRequest", permission },
+  )
   await expect(allow).toHaveCount(0)
   await receive(page, { type: "permissionRequest", permission: { ...permission, id: "per_P2恢复" } })
   await expect(allow).toBeVisible()

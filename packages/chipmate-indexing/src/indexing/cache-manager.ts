@@ -9,6 +9,8 @@ import {
   checkpointMetaChangedFields,
   checkpointMetaHash,
   checkpointMetaMatches,
+  RAG_CHUNKER_VERSION,
+  RAG_PARSER_VERSION,
 } from "./rag-checkpoint"
 
 const log = Log.create({ service: "indexing-cache" })
@@ -208,7 +210,11 @@ export class CacheManager implements ICacheManager {
 
   signature(): string {
     const entries = Object.entries(this.fileHashes).sort(([left], [right]) => left.localeCompare(right))
-    return createHash("sha256").update(JSON.stringify(entries)).digest("hex")
+    return createHash("sha256").update(JSON.stringify([this.meta?.parserVersion, this.meta?.chunkerVersion, entries])).digest("hex")
+  }
+
+  hasCurrentChunks(): boolean {
+    return this.meta?.parserVersion === RAG_PARSER_VERSION && this.meta?.chunkerVersion === RAG_CHUNKER_VERSION
   }
 
   async stamp(): Promise<string | undefined> {

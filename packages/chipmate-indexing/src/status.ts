@@ -1,5 +1,4 @@
 import z from "zod"
-import type { CodeGraphSidecarStatus } from "./indexing/codegraph"
 import type { DocumentIndexStatus } from "./indexing/documents"
 import { DOCUMENT_ISSUE_CATEGORIES } from "./indexing/documents/types"
 import type { IndexingNotice as StateIndexingNotice, IndexingState } from "./indexing/interfaces/manager"
@@ -7,8 +6,6 @@ import type { IndexingNotice as StateIndexingNotice, IndexingState } from "./ind
 type StatusSource = {
   readonly isFeatureEnabled: boolean
   readonly isFeatureConfigured: boolean
-  getCodeGraphStatus?(): CodeGraphSidecarStatus
-  getCodeGraphProgress?(): ActivePipelineProgress | undefined
   getDocumentStatus?(): DocumentIndexStatus
   getRecentErrors?(): IndexingPipelineRecentErrors
   getCurrentStatus(): {
@@ -22,14 +19,6 @@ type StatusSource = {
     codePending?: boolean
     notices?: StateIndexingNotice[]
   }
-}
-
-type ActivePipelineProgress = {
-  state: IndexingState
-  message?: string
-  processedFiles: number
-  totalFiles: number
-  percent: number
 }
 
 export const INDEXING_STATUS_STATES = ["Disabled", "In Progress", "Complete", "Error", "Standby"] as const
@@ -145,19 +134,12 @@ export function normalizeIndexingStatus(manager: StatusSource): IndexingStatus {
   if (cfg.activePipeline !== "documents") return status
   const documents = status.pipelines?.documents
   if (!documents) return status
-  if (cfg.codePending && status.pipelines) {
-    status.pipelines.codeGraph = standbyPipeline(
+  if (cfg.codePending && status.pipelines && manager.isFeatureEnabled && manager.isFeatureConfigured) {
+    status.pipelines.rag = standbyPipeline(
       "等待文档阶段结束",
-      "文档阶段结束后自动建立 Code Graph。",
-      manager.getRecentErrors?.()?.codeGraph,
+      "文档阶段结束后自动建立 Code RAG。",
+      manager.getRecentErrors?.()?.rag,
     )
-    if (manager.isFeatureEnabled && manager.isFeatureConfigured) {
-      status.pipelines.rag = standbyPipeline(
-        "等待文档阶段结束",
-        "文档阶段和 Code Graph 结束后自动建立 Code RAG。",
-        manager.getRecentErrors?.()?.rag,
-      )
-    }
   }
   return {
     ...status,
@@ -181,11 +163,7 @@ function normalizeState(manager: StatusSource): IndexingStatus {
       : cfg.systemStatus === "Indexed"
         ? 100
         : Math.min(100, Math.max(0, cfg.percent ?? calculated))
-  const graphStatus = manager.getCodeGraphStatus?.()
-  const graphProgress =
-    cfg.systemStatus === "Indexing" && cfg.activePipeline !== "rag" ? manager.getCodeGraphProgress?.() : undefined
   const errors = manager.getRecentErrors?.()
-  const graphErrors = errors?.codeGraph
   const ragErrors = errors?.rag
   const docErrors = errors?.documents
   const docStatus = manager.getDocumentStatus?.()
@@ -203,7 +181,7 @@ function normalizeState(manager: StatusSource): IndexingStatus {
       percent,
       ...notice,
       pipelines: {
-        codeGraph: codeGraphPipeline(graphStatus, graphProgress, graphErrors),
+        codeGraph: disabledCodeGraphPipeline(),
         rag: disabledPipeline(message, ragErrors),
         documents: documentPipeline(docStatus, docErrors),
       },
@@ -214,27 +192,8 @@ function normalizeState(manager: StatusSource): IndexingStatus {
     ...status,
     ...notice,
     pipelines: {
-      codeGraph:
-        cfg.activePipeline === "codeGraph" && cfg.systemStatus === "Error"
-          ? {
-              ...codeGraphPipeline(graphStatus, graphProgress, graphErrors),
-              state: "Error",
-              message: "Code Graph indexing failed.",
-              detail: cfg.message || "Code Graph indexing failed.",
-            }
-          : codeGraphPipeline(graphStatus, graphProgress, graphErrors),
-      rag:
-        cfg.activePipeline === "codeGraph"
-          ? standbyPipeline(
-              cfg.systemStatus === "Error"
-                ? "RAG indexing blocked by Code Graph."
-                : "RAG indexing waiting for Code Graph.",
-              cfg.systemStatus === "Error"
-                ? "Code Graph must recover before RAG indexing can start."
-                : "Waiting for Code Graph indexing to finish.",
-              ragErrors,
-            )
-          : ragPipeline(status, ragErrors),
+      codeGraph: disabledCodeGraphPipeline(),
+      rag: ragPipeline(status, ragErrors),
       documents: documentPipeline(docStatus, docErrors),
     },
   })
@@ -280,7 +239,7 @@ function normalizeState(manager: StatusSource): IndexingStatus {
 
 function disabledPipelines(message: string, errors?: IndexingPipelineRecentErrors): IndexingStatusPipelines {
   return {
-    codeGraph: { ...disabledPipeline(message, errors?.codeGraph), message: "Code Graph disabled." },
+    codeGraph: disabledCodeGraphPipeline(),
     rag: disabledPipeline(message, errors?.rag),
     documents: documentPipeline(undefined, errors?.documents),
   }
@@ -325,146 +284,8 @@ function ragPipeline(
   })
 }
 
-function codeGraphPipeline(
-  status?: CodeGraphSidecarStatus,
-  active?: ActivePipelineProgress,
-  recentErrors?: IndexingDiagnostic[],
-): IndexingPipelineStatus {
-  if (!status || !status.enabled || status.state === "disabled") {
-    return pipeline({
-      state: "Disabled",
-      message: "Code Graph disabled.",
-      processedFiles: 0,
-      totalFiles: 0,
-      percent: 0,
-      detail: status?.detail ?? "indexing-not-active",
-      recentErrors,
-    })
-  }
-
-  const storage = status.storage
-  if (active && active.state === "Indexing") {
-    return pipeline({
-      state: "In Progress",
-      message: active.message || "Code Graph indexing in progress.",
-      processedFiles: active.processedFiles,
-      totalFiles: active.totalFiles,
-      percent: active.percent,
-      detail: active.message,
-      lastFullScanAt: storage?.lastFullScanAt,
-      errorCount: storage?.parseErrorCount ?? 0,
-      staleCount: storage?.staleCount ?? 0,
-      skippedCount: storage?.unsupportedCount ?? 0,
-      validFileCount: storage?.validFileCount,
-      recentErrors,
-    })
-  }
-
-  if (active && active.totalFiles <= 0) {
-    return pipeline({
-      state: "Standby",
-      message: active.message || "Code Graph waiting for C/C++ files.",
-      processedFiles: 0,
-      totalFiles: 0,
-      percent: 0,
-      detail: active.message,
-      lastFullScanAt: storage?.lastFullScanAt,
-      errorCount: storage?.parseErrorCount ?? 0,
-      staleCount: storage?.staleCount ?? 0,
-      skippedCount: storage?.unsupportedCount ?? 0,
-      validFileCount: storage?.validFileCount,
-      recentErrors,
-    })
-  }
-
-  if (!storage) {
-    return pipeline({
-      state: status.state === "container_ready" ? "Standby" : "Disabled",
-      message: status.detail || "Code Graph waiting for storage.",
-      processedFiles: 0,
-      totalFiles: 0,
-      percent: 0,
-      detail: status.detail,
-      recentErrors,
-    })
-  }
-
-  const total = storage.recordCount
-  const valid = storage.validFileCount
-  const error = storage.parseErrorCount
-  const stale = storage.staleCount
-  const skipped = storage.unsupportedCount
-
-  if (storage.schemaMismatch || storage.parserMismatch || storage.needsRebuild) {
-    return pipeline({
-      state: "Error",
-      message: "Code Graph needs rebuild.",
-      processedFiles: 0,
-      totalFiles: total,
-      percent: 0,
-      detail: [
-        storage.schemaMismatch ? "schema mismatch" : undefined,
-        storage.parserMismatch ? "parser mismatch" : undefined,
-        storage.needsRebuild ? "needs rebuild" : undefined,
-      ]
-        .filter(Boolean)
-        .join(", "),
-      lastFullScanAt: storage.lastFullScanAt,
-      errorCount: error,
-      staleCount: stale,
-      skippedCount: skipped,
-      validFileCount: valid,
-      recentErrors,
-    })
-  }
-
-  if (total <= 0) {
-    if (storage.lastFullScanAt) {
-      return pipeline({
-        state: "Complete",
-        message: "Code Graph complete, 0 supported files.",
-        processedFiles: 0,
-        totalFiles: 0,
-        percent: 100,
-        detail: "The completed scan found no supported C/C++ files.",
-        lastFullScanAt: storage.lastFullScanAt,
-        errorCount: error,
-        staleCount: stale,
-        skippedCount: skipped,
-        validFileCount: valid,
-        recentErrors,
-      })
-    }
-    return pipeline({
-      state: "Standby",
-      message: "Code Graph waiting for C/C++ files.",
-      processedFiles: 0,
-      totalFiles: 0,
-      percent: 0,
-      detail: "No graph records have been written yet.",
-      lastFullScanAt: storage.lastFullScanAt,
-      errorCount: error,
-      staleCount: stale,
-      skippedCount: skipped,
-      validFileCount: valid,
-      recentErrors,
-    })
-  }
-
-  return pipeline({
-    state: "Complete",
-    message: "Code Graph indexed.",
-    processedFiles: valid,
-    totalFiles: total,
-    percent: pct(valid, total),
-    detail: `${valid}/${total} graph records valid.`,
-    lastFullScanAt: storage.lastFullScanAt,
-    errorCount: error,
-    staleCount: stale,
-    skippedCount: skipped,
-    validFileCount: valid,
-    recentErrors,
-  })
+function disabledCodeGraphPipeline(): IndexingPipelineStatus {
+  return pipeline({ state: "Disabled", message: "Code Graph disabled.", detail: "code-graph-retired" })
 }
 
 function documentPipeline(status?: DocumentIndexStatus, recentErrors?: IndexingDiagnostic[]): IndexingPipelineStatus {
@@ -512,9 +333,4 @@ function pipeline(
     ...input,
     ...(recentErrors && recentErrors.length > 0 ? { recentErrors } : { recentErrors: undefined }),
   }
-}
-
-function pct(processed: number, total: number): number {
-  if (total <= 0) return 0
-  return Math.min(100, Math.max(0, Math.round((processed / total) * 100)))
 }

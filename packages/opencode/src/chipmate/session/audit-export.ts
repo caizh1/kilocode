@@ -28,6 +28,12 @@ export namespace SessionAuditExport {
     | { type: "success"; markdown: string; snapshot: Snapshot }
 
   export const get = Effect.fn("SessionAuditExport.get")(function* (rootSessionID: SessionID) {
+    const result = yield* snapshot(rootSessionID)
+    if (result.type !== "success") return result
+    return { ...result, markdown: render(result.snapshot, Date.now()) } as const
+  })
+
+  export const snapshot = Effect.fn("SessionAuditExport.snapshot")(function* (rootSessionID: SessionID) {
     const { db } = yield* Database.Service
     const status = yield* SessionStatus.Service
     const instance = yield* InstanceState.context
@@ -49,13 +55,15 @@ export namespace SessionAuditExport {
               .get()
             if (!root) return undefined
 
+            // Bind raw SQL through the column codec so Windows paths match the stored form.
+            const directory = sql.param(instance.directory, SessionTable.directory)
             const family = yield* tx.all<{ id: SessionID }>(sql`
               WITH RECURSIVE descendants(id) AS (
                 SELECT id
                 FROM session
                 WHERE id = ${rootSessionID}
                   AND project_id = ${instance.project.id}
-                  AND directory = ${instance.directory}
+                  AND directory = ${directory}
 
                 UNION
 
@@ -63,7 +71,7 @@ export namespace SessionAuditExport {
                 FROM session AS child
                 JOIN descendants AS parent ON child.parent_id = parent.id
                 WHERE child.project_id = ${instance.project.id}
-                  AND child.directory = ${instance.directory}
+                  AND child.directory = ${directory}
               )
               SELECT id FROM descendants
             `)
@@ -108,23 +116,22 @@ export namespace SessionAuditExport {
         .pipe(Effect.orDie)
 
     const before = yield* read()
-    if (!before) return { type: "not-found" } satisfies Result
+    if (!before) return { type: "not-found" } as const
     const firstBusy = activeSessionIDs(yield* status.list(), before.sessions)
-    if (firstBusy.length > 0) return { type: "busy", sessionIDs: firstBusy } satisfies Result
+    if (firstBusy.length > 0) return { type: "busy", sessionIDs: firstBusy } as const
 
     const after = yield* read()
-    if (!after) return { type: "busy", sessionIDs: [] } satisfies Result
+    if (!after) return { type: "busy", sessionIDs: [] } as const
     const secondBusy = activeSessionIDs(yield* status.list(), after.sessions)
-    if (secondBusy.length > 0) return { type: "busy", sessionIDs: secondBusy } satisfies Result
+    if (secondBusy.length > 0) return { type: "busy", sessionIDs: secondBusy } as const
     if (JSON.stringify(before) !== JSON.stringify(after)) {
-      return { type: "busy", sessionIDs: [] } satisfies Result
+      return { type: "busy", sessionIDs: [] } as const
     }
 
     return {
       type: "success",
       snapshot: before,
-      markdown: render(before, Date.now()),
-    } satisfies Result
+    } as const
   })
 
   export function render(snapshot: Snapshot, exportedAt: number): string {

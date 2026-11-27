@@ -205,7 +205,14 @@ test("Settings search locates a child setting without entering edit mode", async
   await input.fill("3072")
   await page.locator("[data-ui='settings-page-title']").click()
   await expect(page.locator("[data-ui='settings-save-bar']")).toBeVisible()
-  await page.getByRole("button", { name: "保存", exact: true }).click()
+  const save = page.getByRole("button", { name: "保存", exact: true })
+  await expect(save).toHaveCSS("background-color", "rgb(221, 181, 216)")
+  await expect(page.locator(".settings-discard-button")).toHaveCSS("background-color", "rgb(24, 34, 45)")
+  await expect(page.getByRole("button", { name: "本地", exact: true, pressed: true })).toHaveCSS(
+    "background-color",
+    "rgb(41, 43, 64)",
+  )
+  await save.click()
   await expect(page.locator("[data-ui='settings-save-bar']")).toHaveCount(0)
   await expect(input).toHaveValue("3072")
 
@@ -270,7 +277,7 @@ test("Models settings uses ChipMate Gateway branding", async ({ page }) => {
   await expect(
     page.getByText("隐藏提供商可能会使用您的提示词进行训练的 ChipMate Gateway 模型。", { exact: true }),
   ).toBeVisible()
-  await expect(page.getByText(/ChipMate Gateway/)).toHaveCount(0)
+  await expect(page.getByText(/Kilo Gateway/)).toHaveCount(0)
 })
 
 test("Light and High Contrast keep accessible material fallbacks", async ({ page }) => {
@@ -291,36 +298,43 @@ test("Light and High Contrast keep accessible material fallbacks", async ({ page
   expect(style.shadow).toBe("none")
 })
 
-test("scrolling Settings surfaces use static glass without flattening material", async ({ page }) => {
+test("dark Settings uses opaque cards and separates selection from hover", async ({ page }) => {
   await load(page, 900)
-  await page.locator('[data-ui="settings-nav-item"][data-value="indexing"]').click()
+  const models = page.locator('[data-ui="settings-nav-item"][data-value="models"]')
+  const providers = page.locator('[data-ui="settings-nav-item"][data-value="providers"]')
+  await models.click()
+  await providers.hover()
+  await expect(models).toHaveAttribute("aria-selected", "true")
+  await expect(models.locator(".codicon-check")).toHaveCSS("color", "rgb(196, 165, 245)")
+  await expect(models.locator("..")).toHaveCSS("background-color", "rgb(41, 43, 64)")
+  await expect(providers.locator("..")).toHaveCSS("background-color", "rgb(33, 42, 52)")
+  await expect(providers.locator(".codicon-check")).toHaveCount(0)
 
-  const material = await page.locator("[data-ui='settings-shell']").evaluate((shell) => {
-    const style = (item: Element) => {
-      const css = getComputedStyle(item)
-      return {
-        blur: css.backdropFilter,
-        background: css.backgroundColor,
-        border: css.borderTopWidth,
-        shadow: css.boxShadow,
-      }
-    }
-    const content = shell.querySelector<HTMLElement>("[data-ui='settings-content']:not([hidden])")!
-    const cards = Array.from(content.querySelectorAll<HTMLElement>("[data-component='card']")).map(style)
-    return { content: style(content), cards }
-  })
-
-  expect(material.content.blur).toBe("none")
-  expect(material.content.background).not.toBe("rgba(0, 0, 0, 0)")
-  expect(material.content.border).toBe("1px")
-  expect(material.content.shadow).not.toBe("none")
-  expect(material.cards.length).toBeGreaterThan(0)
-  for (const card of material.cards) {
-    expect(card.blur).toBe("none")
-    expect(card.background).not.toBe("rgba(0, 0, 0, 0)")
-    expect(card.border).toBe("1px")
-    expect(card.shadow).not.toBe("none")
+  const content = page.locator("[data-ui='settings-content']:visible")
+  await expect(content).toHaveCSS("box-shadow", "none")
+  const cards = content.locator(".settings-model-groups > [data-component='card']")
+  await expect(cards).toHaveCount(4)
+  const rows = await cards.evaluateAll((items) =>
+    items.map((item) => item.querySelectorAll("[data-slot='settings-row']").length),
+  )
+  expect(rows.slice(0, 3)).toEqual([3, 2, 1])
+  await expect(cards.nth(2).getByRole("switch")).toBeVisible()
+  for (const card of await cards.all()) {
+    await expect(card).toHaveCSS("backdrop-filter", "none")
+    await expect(card).toHaveCSS("background-color", "rgb(22, 27, 38)")
+    await expect(card).toHaveCSS("box-shadow", "none")
   }
+
+  await load(page, 420)
+  await page.locator("[data-ui='settings-mobile-trigger']").click()
+  const choice = page.locator("[data-ui='settings-mobile-option'][aria-selected='true']")
+  await expect(choice).toHaveCSS("background-color", "rgb(41, 43, 64)")
+  await expect(choice.locator(".codicon-check")).toHaveCSS("color", "rgb(196, 165, 245)")
+  const popup = page.locator(".settings-nav-popup")
+  await expect(popup).toHaveCSS("backdrop-filter", "none")
+  await expect(popup).toHaveCSS("background-color", "rgb(22, 27, 38)")
+  await page.keyboard.press("Escape")
+  await expect(popup).toBeHidden()
 })
 
 test("Light Settings locks navigation widths at every responsive boundary", async ({ page }) => {

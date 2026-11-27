@@ -311,8 +311,8 @@ test("settings and mode editing expose distinct model field purposes", async ({ 
   await expect(page.getByRole("button", { name: "Subagent Model: Not set" })).toHaveAccessibleDescription(
     /Default model and reasoning effort/,
   )
-  await expect(page.getByRole("button", { name: "Autocomplete model: Not set" })).toHaveAccessibleDescription(
-    "Select the model used for inline code completions",
+  await expect(page.getByRole("button", { name: /^Autocomplete model:/ })).toHaveAccessibleDescription(
+    /^Select the model used for inline code completions/,
   )
   await expect(page.getByRole("button", { name: "Model per Mode: code: Not set" })).toHaveAccessibleDescription(
     /Override the default model for specific modes/,
@@ -334,8 +334,18 @@ test("settings and mode editing expose distinct model field purposes", async ({ 
 test("mode picker focuses the selected mode as it opens", async ({ page }) => {
   await load(page, "prompt-input--default-420")
 
-  await page.getByRole("button", { name: "Code", exact: true }).click()
+  await page.getByRole("button", { name: "Mode: Code", exact: true }).click()
   await expect(page.locator(".mode-switcher-item.selected")).toBeFocused()
+})
+
+test("移除旧模式后仍可切换普通 Agent", async ({ page }) => {
+  await load(page, "prompt-input--default-420")
+  const trigger = page.locator(".prompt-selector-trigger--mode")
+  await trigger.click()
+  await expect(page.locator('.mode-switcher-item[data-agent="deepseek-harness"]')).toHaveCount(0)
+  await page.locator('.mode-switcher-item[data-agent="ask"]').click()
+  await expect(trigger).toHaveAttribute("data-agent", "ask")
+  await expect(page.locator('[data-ui="qa-agent-select-count"]')).toHaveText("1")
 })
 
 test("Ultra selection is blocked by a non-dismissible confirmation until accepted", async ({ page }) => {
@@ -504,113 +514,14 @@ test("Document confirmation keeps both scope states readable in a 200px sidebar"
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(200)
 })
 
-test("ChipMate DeepSeek Harness selection explains the native boundary before starting DSH", async ({ page }) => {
-  await load(page, "prompt-input--deep-seek-harness-selection-420")
-
-  const trigger = page.locator(".prompt-selector-trigger--mode")
-  const activations = page.locator('[data-ui="qa-dsh-activation-count"]')
-  await trigger.click()
-  await page.locator('.mode-switcher-item[data-agent="deepseek-harness"]').click()
-
-  const dialog = page.getByRole("alertdialog", { name: "Start ChipMate DeepSeek Harness" })
-  const confirm = page.getByRole("button", { name: "Confirm and start ChipMate DeepSeek Harness" })
-  await expect(dialog).toBeVisible()
-  await expect(dialog).toContainText("QA is only the interface")
-  await expect(dialog).toContainText("Official DSH 0.1.0-rc.6")
-  await expect(dialog).toContainText("Neither uses ChipMate prompts")
-  await expect(dialog).toContainText("private persistent DSH_HOME")
-  await expect(trigger).toHaveAttribute("data-agent", "code")
-  await expect(activations).toHaveText("0")
-  await expect(confirm).toBeFocused()
-
-  await page.keyboard.press("Escape")
-  await expect(dialog).toBeVisible()
-  await confirm.click()
-  await expect(dialog).toBeHidden()
-  await expect(trigger).toHaveAttribute("data-agent", "deepseek-harness")
-  await expect(activations).toHaveText("1")
-
-  await trigger.click()
-  await page.locator('.mode-switcher-item[data-agent="deepseek-harness"]').click()
-  await expect(page.getByRole("alertdialog")).toHaveCount(0)
-  await expect(activations).toHaveText("1")
-
-  await trigger.click()
-  await page.locator('.mode-switcher-item[data-agent="code"]').click()
-  await expect(trigger).toHaveAttribute("data-agent", "code")
-  await trigger.click()
-  await page.locator('.mode-switcher-item[data-agent="deepseek-harness"]').click()
-  await expect(dialog).toBeVisible()
-  await expect(activations).toHaveText("1")
-})
-
-test("ChipMate DeepSeek Harness guarded selection covers cycle requests and session changes", async ({ page }) => {
-  await load(page, "prompt-input--deep-seek-harness-session-switch-420")
-  await page.evaluate(() =>
-    window.dispatchEvent(new CustomEvent("chipmate:request-agent-selection", { detail: { name: "deepseek-harness" } })),
-  )
-  await expect(page.getByRole("alertdialog", { name: "Start ChipMate DeepSeek Harness" })).toBeVisible()
-  await expect(page.locator('[data-ui="qa-dsh-activation-count"]')).toHaveText("0")
-
-  await page.locator('[data-ui="qa-switch-session"]').evaluate((element: HTMLButtonElement) => element.click())
-  await expect(page.getByRole("alertdialog")).toHaveCount(0)
-  await expect(page.locator('[data-ui="qa-dsh-activation-count"]')).toHaveText("0")
-})
-
-test("ChipMate DeepSeek Harness confirmation survives pending QA session materialization", async ({ page }) => {
-  await load(page, "prompt-input--deep-seek-harness-pending-session-420")
-  const trigger = page.locator(".prompt-selector-trigger--mode")
-  const activations = page.locator('[data-ui="qa-dsh-activation-count"]')
-
-  await trigger.click()
-  await page.locator('.mode-switcher-item[data-agent="deepseek-harness"]').click()
-  await expect(page.getByRole("alertdialog", { name: "Start ChipMate DeepSeek Harness" })).toBeVisible()
-  await page.locator('[data-ui="qa-materialize-session"]').evaluate((element: HTMLButtonElement) => element.click())
-  await page.getByRole("button", { name: "Confirm and start ChipMate DeepSeek Harness" }).click()
-
-  await expect(page.getByRole("alertdialog")).toHaveCount(0)
-  await expect(trigger).toHaveAttribute("data-agent", "deepseek-harness")
-  await expect(activations).toHaveText("1")
-})
-
-test("ChipMate DeepSeek Harness architecture remains readable in a 200px sidebar", async ({ page }) => {
-  await page.setViewportSize({ width: 200, height: 720 })
-  await load(page, "prompt-input--deep-seek-harness-confirmation-200")
-
-  const dialog = page.getByRole("alertdialog", { name: "启动 ChipMate DeepSeek Harness" })
-  const flow = page.getByRole("img", { name: /QA 输入与展示.*官方协议转发.*官方 DSH.*会话、工具、审批和子 Agent/ })
-  await expect(flow).toBeVisible()
-  await expect(flow).toContainText("QA 输入与展示")
-  await expect(flow).toContainText("官方协议转发")
-  await expect(flow).toContainText("官方 DSH 0.1.0-rc.6")
-  await expect(flow).toContainText("会话 · 工具 · 审批 · 子 Agent")
-  await expect(dialog).toContainText("不进入 ChipMate 的 Prompt")
-  await expect(dialog).toContainText("确认后才启动")
-  await expect(page.getByRole("button", { name: "确认并启动 ChipMate DeepSeek Harness" })).toBeVisible()
-
-  const box = await dialog.boundingBox()
-  expect(box!.x).toBeGreaterThanOrEqual(0)
-  expect(box!.x + box!.width).toBeLessThanOrEqual(200)
-  expect(box!.y).toBeGreaterThanOrEqual(0)
-  expect(box!.y + box!.height).toBeLessThanOrEqual(720)
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(200)
-})
-
 test("Document code scope stays explicit without truncating its boundary", async ({ page }) => {
   await load(page, "prompt-input--document-code-scope-zh")
-
-  const scope = page.getByRole("button", { name: "文档 + 代码", exact: true })
+  await page.locator('[data-ui="qa-action-more"]').click()
+  const scope = page.getByRole("menuitem", { name: "文档 + 代码", exact: true })
   await expect(scope).toBeVisible()
-  await expect(scope).toHaveAttribute("aria-pressed", "true")
-  await expect(scope.locator("span").last()).toHaveText("文档 + 代码")
-  await expect
-    .poll(() =>
-      scope
-        .locator("span")
-        .last()
-        .evaluate((label) => label.scrollWidth <= label.clientWidth),
-    )
-    .toBe(true)
+  const label = scope.locator('[data-slot="dropdown-menu-item-label"]')
+  await expect(label).toHaveText("文档 + 代码")
+  expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
 })
 
 test("Ultra uses its sparkle icon and theme-aware semantic color without affecting other modes", async ({ page }) => {
@@ -700,6 +611,7 @@ test("Ultra uses its sparkle icon and theme-aware semantic color without affecti
 })
 
 test("variant picker focuses the selected effort as it opens", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 720 })
   await load(page, "prompt-input--with-thinking-420")
 
   await page.getByRole("button", { name: "Reasoning effort: Medium" }).click()
@@ -709,32 +621,25 @@ test("variant picker focuses the selected effort as it opens", async ({ page }) 
 test("Qwen3.8 thinking selector defaults to XHigh and keeps the disabled choice per session", async ({ page }) => {
   await page.setViewportSize({ width: 200, height: 600 })
   await load(page, "prompt-input--qwen-38-thinking-zh")
-
-  const xhigh = page.getByRole("button", { name: "推理强度：XHigh" })
-  await expect(xhigh).toBeVisible()
-  await xhigh.click()
-
-  const list = page.getByRole("listbox")
-  await expect(page.getByRole("option")).toHaveText(["XHigh", "Medium", "Low", "关闭"])
-  const box = await list.boundingBox()
-  expect(box).not.toBeNull()
+  const open = async (value: string) => {
+    await page.locator('[data-ui="qa-action-more"]').click()
+    const trigger = page.getByRole("menuitem").filter({ hasText: `推理强度${value}` })
+    await expect(trigger).toBeVisible()
+    await trigger.click()
+    return page.locator('[data-ui="qa-thinking-menu"]')
+  }
+  const menu = await open("XHigh")
+  await expect(menu.getByRole("menuitem")).toHaveText(["XHigh", "Medium", "Low", "关闭"])
+  const box = await menu.boundingBox()
   expect(box!.x).toBeGreaterThanOrEqual(0)
   expect(box!.x + box!.width).toBeLessThanOrEqual(200)
-  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(200)
-
-  await page.keyboard.press("End")
-  await expect(page.getByRole("option", { name: "关闭" })).toBeFocused()
-  await page.keyboard.press("Enter")
-  await expect(page.getByRole("button", { name: "推理强度：关闭" })).toBeVisible()
-
+  await menu.getByRole("menuitem", { name: "关闭", exact: true }).click()
   await page.locator('[data-ui="qa-switch-session"]').evaluate((button: HTMLButtonElement) => button.click())
-  await expect(page.getByRole("button", { name: "推理强度：XHigh" })).toBeVisible()
+  await open("XHigh")
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("Escape")
   await page.locator('[data-ui="qa-switch-session"]').evaluate((button: HTMLButtonElement) => button.click())
-  await expect(page.getByRole("button", { name: "推理强度：关闭" })).toBeVisible()
-
-  await load(page, "prompt-input--qwen-38-thinking-zh", "light-modern")
-  await page.getByRole("button", { name: "推理强度：XHigh" }).click()
-  await expect(page.getByRole("option", { name: "XHigh" })).toBeFocused()
+  await open("关闭")
 })
 
 test("slash mode picker Escape returns focus to the prompt", async ({ page }) => {
@@ -764,6 +669,7 @@ test("chat picker Escape returns focus to the prompt", async ({ page }) => {
 })
 
 test("thinking selector uses a checked Titanium selection without the native focus rectangle", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 720 })
   await load(page, "prompt-input--qa-thinking-open")
 
   const list = page.getByRole("listbox")

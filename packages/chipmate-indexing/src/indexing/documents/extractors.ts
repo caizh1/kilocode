@@ -3,8 +3,7 @@ import { spawn } from "node:child_process"
 import { existsSync } from "node:fs"
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
-import mammoth from "mammoth"
-import { read, utils, type CellObject, type WorkBook } from "xlsx"
+import type { CellObject, WorkBook } from "xlsx"
 import { extractDocxPlantUml } from "./plantuml"
 import type { DocumentSection } from "./types"
 import { classifyDocumentIssue, DocumentExtractionError, sanitizeDocumentDiagnostic } from "./diagnostics"
@@ -47,6 +46,7 @@ async function text(filePath: string, max: number): Promise<DocumentSection[]> {
 async function docx(filePath: string, max: number): Promise<DocumentSection[]> {
   const bytes = await readFile(filePath)
   guardArchive(bytes, max)
+  const { default: mammoth } = await import("mammoth")
   const result = await mammoth.extractRawText({ buffer: bytes })
   const messages: Array<{ type?: string; message?: string }> = result.messages ?? []
   const warnings = messages.filter((item) => item.type === "warning").map((item) => item.message ?? "")
@@ -283,8 +283,9 @@ export function pdftotextPath(
 async function sheet(filePath: string, max: number): Promise<DocumentSection[]> {
   const bytes = await readFile(filePath)
   guardArchive(bytes, max)
+  const { read, utils } = await import("xlsx")
   const book = read(bytes, { type: "buffer", cellDates: true, sheetRows })
-  return sheets(filePath, book, max)
+  return sheets(filePath, book, max, utils)
 }
 
 function guardArchive(bytes: Buffer, max: number): void {
@@ -311,7 +312,7 @@ function guardArchive(bytes: Buffer, max: number): void {
   }
 }
 
-function sheets(filePath: string, book: WorkBook, max: number): DocumentSection[] {
+function sheets(filePath: string, book: WorkBook, max: number, utils: typeof import("xlsx").utils): DocumentSection[] {
   const out: DocumentSection[] = []
   let remaining = max
   for (const [index, name] of book.SheetNames.entries()) {

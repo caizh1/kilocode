@@ -1,6 +1,7 @@
 import type { ChipMateClient, SessionStatus } from "@chipmate/sdk/v2/client"
 import { sameDirectory } from "../chipmate-provider-utils"
 
+type CancelTrace = { operationId?: string; messageID?: string }
 export class SessionAbort {
   private active = new Map<string, Set<string>>()
 
@@ -27,11 +28,11 @@ export class SessionAbort {
     this.observe(sessionID, status, dir)
   }
 
-  async stop(client: ChipMateClient, sessionID: string, fallback: string) {
+  async stop(client: ChipMateClient, sessionID: string, fallback: string, trace?: CancelTrace) {
     const known = this.active.has(sessionID)
     const dirs = [...(this.active.get(sessionID) ?? [])]
     if (!dirs.some((dir) => sameDirectory(dir, fallback))) dirs.push(fallback)
-    const results = await Promise.allSettled(dirs.map((dir) => abortSession({ client, sessionID, dir })))
+    const results = await Promise.allSettled(dirs.map((dir) => abortSession({ client, sessionID, dir, trace })))
     const failures = results.flatMap((result, index) =>
       result.status === "rejected" ? [{ dir: dirs[index], error: result.reason }] : [],
     )
@@ -65,6 +66,15 @@ export class SessionAbort {
   }
 }
 
-export async function abortSession(input: { client: ChipMateClient; sessionID: string; dir: string }) {
-  await input.client.session.abort({ sessionID: input.sessionID, directory: input.dir }, { throwOnError: true })
+export async function abortSession(input: { client: ChipMateClient; sessionID: string; dir: string; trace?: CancelTrace }) {
+  const { operationId, messageID } = input.trace ?? {}
+  const valid = (id: unknown): id is string => typeof id === "string" && /^[a-zA-Z0-9_:-]{1,100}$/.test(id)
+  const headers = valid(operationId) ? {
+    "x-chipmate-cancel-operation": operationId,
+    ...(valid(messageID) && { "x-chipmate-cancel-message": messageID }),
+  } : undefined
+  await input.client.session.abort(
+    { sessionID: input.sessionID, directory: input.dir },
+    { throwOnError: true, ...(headers && { headers }) },
+  )
 }

@@ -1,3 +1,4 @@
+import { Session } from "@/session/session"
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiError, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/unstable/httpapi"
 import { Authorization } from "@/server/routes/instance/httpapi/middleware/authorization"
@@ -31,6 +32,7 @@ import {
 import { ModelUsage } from "@/chipmate/session/model-usage"
 import { SessionID } from "@/session/schema"
 import { CommandFiles } from "@/chipmate/command-files"
+import { ColleagueArchiveInput } from "@/chipmate/session/colleague-transfer"
 
 const root = "/chipmate"
 
@@ -59,6 +61,10 @@ export class SessionExportBusyError extends Schema.ErrorClass<SessionExportBusyE
 export const RemoveSkillPayload = Schema.Struct({
   location: Schema.String,
   scope: Schema.optional(SkillScope),
+  expected: Schema.optional(Schema.Struct({
+    token: Schema.optional(Schema.String),
+    digest: Schema.String,
+  })),
 })
 
 export const RefreshSkillsPayload = Schema.Struct({
@@ -102,9 +108,13 @@ export const ChipMatePaths = {
   skillMarketReply: `${root}/skill-market/:requestID/reply`,
   skillMarketReject: `${root}/skill-market/:requestID/reject`,
   sessionModelUsage: `/session/:sessionID/model-usage`,
+  colleagueSnapshot: `${root}/session/:sessionID/colleague-share`,
+  colleagueImport: `${root}/session/colleague-import`,
+  colleagueArchive: `${root}/colleague-archive`,
   sessionExport: `${root}/session/:sessionID/export`,
   historyMigrationPrepare: `${root}/history-migration/prepare`,
   historyMigrationRelease: `${root}/history-migration/release`,
+  historyMigrationRenew: `${root}/history-migration/renew`,
 } as const
 
 export const ChipMateApi = HttpApi.make("chipmate")
@@ -310,6 +320,24 @@ export const ChipMateApi = HttpApi.make("chipmate")
             description: "Get token usage and direct cost by model for the complete top-level session tree.",
           }),
         ),
+        HttpApiEndpoint.get("colleagueSnapshot", ChipMatePaths.colleagueSnapshot, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          success: Schema.Unknown,
+          error: [HttpApiError.NotFound, SessionExportBusyError, HttpApiError.BadRequest],
+        }).annotateMerge(OpenApi.annotations({ identifier: "chipmate.colleagueSnapshot" })),
+        HttpApiEndpoint.post("colleagueImport", ChipMatePaths.colleagueImport, {
+          query: WorkspaceRoutingQuery,
+          payload: Schema.Struct({ key: Schema.String, snapshot: Schema.Unknown }),
+          success: Session.Info,
+          error: HttpApiError.BadRequest,
+        }).annotateMerge(OpenApi.annotations({ identifier: "chipmate.colleagueImport" })),
+        HttpApiEndpoint.post("colleagueArchive", ChipMatePaths.colleagueArchive, {
+          query: WorkspaceRoutingQuery,
+          payload: ColleagueArchiveInput,
+          success: Schema.Unknown,
+          error: [HttpApiError.NotFound, SessionExportBusyError, HttpApiError.BadRequest],
+        }).annotateMerge(OpenApi.annotations({ identifier: "chipmate.colleagueArchive" })),
         HttpApiEndpoint.get("sessionExport", ChipMatePaths.sessionExport, {
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,
@@ -344,6 +372,16 @@ export const ChipMateApi = HttpApi.make("chipmate")
           OpenApi.annotations({
             identifier: "chipmate.historyMigration.release",
             summary: "Release local chat history migration gate",
+          }),
+        ),
+        HttpApiEndpoint.post("historyMigrationRenew", ChipMatePaths.historyMigrationRenew, {
+          query: WorkspaceRoutingQuery,
+          payload: HistoryMigrationReleasePayload,
+          success: described(Schema.Boolean, "维护门禁续期结果"),
+        }).annotateMerge(
+          OpenApi.annotations({
+            identifier: "chipmate.historyMigration.renew",
+            summary: "续期本地数据维护门禁",
           }),
         ),
       )

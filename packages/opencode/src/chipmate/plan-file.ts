@@ -60,12 +60,17 @@ export namespace PlanFile {
 
   // Newest .md written by a planning agent (or `agent`, covering custom architect slugs).
   async function written(messages: MessageV2.WithParts[], target: string, ctx: InstanceContext, agent?: string) {
-    const dir = path.dirname(target)
     const files = messages
       .filter((m) => PLANNERS.has(m.info.agent?.toLowerCase() ?? "") || (!!agent && m.info.agent === agent))
       .flatMap((m) => m.parts)
       .flatMap((part) => planWrite(part) ?? [])
-    for (const item of files.reverse()) {
+    return fromPaths(files.reverse(), target, ctx)
+  }
+
+  /** 路径已按写入时间逆序排列；复用和完整历史恢复相同的目录与存在性检查。 */
+  export async function fromPaths(files: Iterable<string>, target: string, ctx: InstanceContext) {
+    const dir = path.dirname(target)
+    for (const item of files) {
       const full = path.isAbsolute(item) ? path.normalize(item) : path.resolve(ctx.directory, item)
       // dir check admits the canonical plan dir, outside the worktree for non-git projects
       if (!containsPath(full, ctx) && !Filesystem.contains(dir, full)) continue

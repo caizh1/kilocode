@@ -59,6 +59,7 @@ export async function handlePermissionResponse(
   response: "once" | "always" | "reject",
   approvedAlways: string[],
   deniedAlways: string[],
+  interactive?: boolean,
 ): Promise<void> {
   if (!ctx.client) {
     ctx.postMessage({ type: "permissionError", permissionID: permissionId })
@@ -106,7 +107,7 @@ export async function handlePermissionResponse(
   }
 
   const replyResult = await ctx.client.permission
-    .reply({ requestID: permissionId, reply: response, directory: dir }, { throwOnError: true })
+    .reply({ requestID: permissionId, reply: response, directory: dir, ...(interactive && { interactive: true }) }, { throwOnError: true })
     .then(() => "ok" as const)
     .catch((error: unknown) => {
       if (isNotFoundError(error)) return "stale" as const
@@ -125,7 +126,7 @@ export async function handlePermissionResponse(
  * loading messages for a session so that missed permission.asked events are
  * recovered instead of leaving the server blocked indefinitely.
  */
-export async function fetchAndSendPendingPermissions(ctx: PermissionContext): Promise<void> {
+export async function fetchAndSendPendingPermissions(ctx: PermissionContext) {
   if (!ctx.client) return
   try {
     const dirs = recoveryDirs(ctx.getWorkspaceDirectory(), ctx.sessionDirectories, ctx.extraDirectories?.() ?? [])
@@ -134,12 +135,11 @@ export async function fetchAndSendPendingPermissions(ctx: PermissionContext): Pr
     const valid = new Set<string>()
     for (const dir of dirs) {
       const { data, error } = await ctx.client.permission.list({ directory: dir })
-      if (error) {
+      if (error || !data) {
         console.error(`[ChipMate New] ChipMateProvider: Failed to fetch pending permissions for ${dir}:`, error)
         continue
       }
       valid.add(dir)
-      if (!data) continue
       for (const perm of recoverablePermissions(data, ctx.trackedSessionIds, seen)) {
         ctx.recordPermissionDirectory(perm.id, dir)
         ctx.postMessage({
@@ -158,6 +158,7 @@ export async function fetchAndSendPendingPermissions(ctx: PermissionContext): Pr
       }
     }
     ctx.prunePermissionDirectories(seen, valid)
+    return { seen, complete: valid.size === dirs.length }
   } catch (error) {
     console.error("[ChipMate New] ChipMateProvider: Failed to fetch pending permissions:", error)
   }

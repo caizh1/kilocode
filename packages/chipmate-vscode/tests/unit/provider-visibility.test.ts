@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
 import {
+  configuredProviderRows,
   disabledProviderOptions,
   providersWithChipMateFallback,
   visibleConnectedIds,
@@ -107,4 +108,12 @@ describe("providersWithChipMateFallback", () => {
     expect(providers.chipmate).toBeUndefined()
     expect(providers.local?.name).toBe("Local Provider")
   })
+})
+
+it("已保存的自定义配置在模型目录到达之前可见，目录到达后保留一行", () => {
+  const saved = { name: "已保存名称", npm: "@ai-sdk/openai-compatible" }
+  const config = { sample: saved, chipmate: saved, off: saved, builtin: { name: "内置" } }
+  expect(configuredProviderRows(config, [], ["off"])).toEqual([["sample", saved]])
+  expect(configuredProviderRows(config, ["sample"], ["off"])).toEqual([])
+  expect(configuredProviderRows(undefined, [])).toEqual([])
 })

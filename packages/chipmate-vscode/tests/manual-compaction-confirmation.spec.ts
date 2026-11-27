@@ -139,6 +139,6 @@ test("确认框在窄宽度、主题切换和等效 200% 缩放下不溢出", as
     expect(layout.top).toBeGreaterThanOrEqual(7)
     expect(layout.bottom).toBeLessThanOrEqual(layout.viewportHeight - 7)
     expect(layout.overflow, `${width}px / ${theme} 出现横向溢出`).toBeLessThanOrEqual(0)
-    expect(layout.columns, `${width}px 未按预期切换精简前后布局`).toBe(width < 360 ? 1 : 3)
+    expect(layout.columns, `${width}px 未按预期切换精简前后布局`).toBe(width < 360 ? 1 : 2)
   }
 })

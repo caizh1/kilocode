@@ -10,7 +10,7 @@ Search all indexed documents—including the current workspace and explicitly ap
 
 ## When NOT to use
 
-- Search source code snippets — use `semantic_search` or `codebase_analysis`
+- Search source code snippets — use `semantic_search`
 - Read a known local file directly — use `Read` or the file-specific readers
 - Search external documents that the user has not explicitly approved for indexing
 

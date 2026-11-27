@@ -36,20 +36,20 @@ export function handleTabKey(input: {
   ids: readonly string[]
   id: string
   event: KeyboardEvent
-  select: (id: string) => void
+  select: (id: string, event: KeyboardEvent) => void
   root: ParentNode | null
 }) {
   if (input.event.target !== input.event.currentTarget) return
   if (input.event.key === "Enter" || input.event.key === " ") {
     input.event.preventDefault()
-    input.select(input.id)
+    input.select(input.id, input.event)
     return
   }
   if (input.event.metaKey || input.event.ctrlKey || input.event.shiftKey || input.event.altKey) return
   const next = tabForKey(input.ids, input.id, input.event.key)
   if (!next) return
   input.event.preventDefault()
-  input.select(next)
+  input.select(next, input.event)
   focusTabElement(input.root, next)
 }
 

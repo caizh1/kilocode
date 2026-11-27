@@ -3,12 +3,14 @@ import { createHash } from "crypto"
 import * as path from "path"
 import { Node } from "web-tree-sitter"
 import { type LanguageParser, loadRequiredLanguageParsers } from "../../tree-sitter/languageParser"
+import { disposeParsers } from "../../tree-sitter/dispose-parsers"
 import { parseMarkdown } from "../../tree-sitter/markdownParser"
 import type { ICodeParser, CodeBlock } from "../interfaces"
 import { parserExtensions, shouldUseFallbackChunking } from "../shared/supported-extensions"
 import { MAX_BLOCK_CHARS, MIN_BLOCK_CHARS, MIN_CHUNK_REMAINDER_CHARS, MAX_CHARS_TOLERANCE_FACTOR } from "../constants"
 import { Log } from "../../util/log"
 import { sanitizeErrorMessage } from "../shared/validation-helpers"
+import { functions, trivialBody } from "./function-definitions"
 
 const log = Log.create({ service: "indexing-parser" })
 
@@ -20,11 +22,38 @@ export class CodeParser implements ICodeParser {
   private pendingLoads: Map<string, Promise<LanguageParser>> = new Map()
   private failedParsers: Set<string> = new Set()
   private parserFallbackNotified: Set<string> = new Set()
+  private disposed = false
+  private disposal?: Promise<void>
+  private readonly active = new Set<Promise<CodeBlock[]>>()
   private readonly extensions: ReadonlySet<string>
 
   constructor(extensions: readonly string[] = parserExtensions) {
     this.extensions = new Set(extensions)
   }
+  parseFile(filePath: string, options?: { content?: string; fileHash?: string }): Promise<CodeBlock[]> {
+    if (this.disposed) return Promise.reject(new Error("解析器已释放"))
+    const task = this.readFile(filePath, options)
+    this.active.add(task)
+    return task.finally(() => this.active.delete(task))
+  }
+
+  dispose(): Promise<void> {
+    if (this.disposal) return this.disposal
+    this.disposed = true
+    this.disposal = this.release()
+    return this.disposal
+  }
+
+  private async release(): Promise<void> {
+    await Promise.allSettled([...this.active])
+    const entries = Object.values(this.loadedParsers)
+    this.loadedParsers = {}
+    this.pendingLoads.clear()
+    this.failedParsers.clear()
+    this.parserFallbackNotified.clear()
+    disposeParsers(entries)
+  }
+
   // Markdown files are now supported using the custom markdown parser
   // which extracts headers and sections for semantic indexing
 
@@ -56,7 +85,7 @@ export class CodeParser implements ICodeParser {
    * @param options Optional parsing options
    * @returns Promise resolving to array of code blocks
    */
-  async parseFile(
+  private async readFile(
     filePath: string,
     options?: {
       content?: string
@@ -167,77 +196,144 @@ export class CodeParser implements ICodeParser {
 
     const tree = language.parser.parse(content)
 
-    // We don't need to get the query string from languageQueries since it's already loaded
-    // in the language object
-    const captures = tree ? language.query.captures(tree.rootNode) : []
+    try {
+      // We don't need to get the query string from languageQueries since it's already loaded
+      // in the language object
+      const captures = tree ? language.query.captures(tree.rootNode) : []
+      const definitions = tree ? functions(tree.rootNode, content, ext === "c" || ext === "h") : []
 
-    // Check if captures are empty
-    if (captures.length === 0) {
-      if (content.length >= MIN_BLOCK_CHARS) {
-        // Perform fallback chunking if content is large enough
-        const blocks = this._performFallbackChunking(filePath, content, fileHash, seenSegmentHashes)
-        return blocks
-      } else {
-        // Return empty if content is too small for fallback
-        return []
-      }
-    }
-
-    const results: CodeBlock[] = []
-
-    // Process captures if not empty
-    const queue: Node[] = Array.from(captures).map((capture: any) => capture.node)
-
-    while (queue.length > 0) {
-      const currentNode = queue.shift()!
-      // const lineSpan = currentNode.endPosition.row - currentNode.startPosition.row + 1 // Removed as per lint error
-
-      // Check if the node meets the minimum character requirement
-      if (currentNode.text.length >= MIN_BLOCK_CHARS) {
-        // If it also exceeds the maximum character limit, try to break it down
-        if (currentNode.text.length > MAX_BLOCK_CHARS * MAX_CHARS_TOLERANCE_FACTOR) {
-          if (currentNode.children.filter((child) => child !== null).length > 0) {
-            // If it has children, process them instead
-            queue.push(...currentNode.children.filter((child) => child !== null))
-          } else {
-            // If it's a leaf node, chunk it
-            const chunkedBlocks = this._chunkLeafNodeByLines(currentNode, filePath, fileHash, seenSegmentHashes)
-            results.push(...chunkedBlocks)
-          }
+      // Check if captures are empty
+      if (captures.length === 0 && definitions.length === 0) {
+        if (content.length >= MIN_BLOCK_CHARS) {
+          // Perform fallback chunking if content is large enough
+          const blocks = this._performFallbackChunking(filePath, content, fileHash, seenSegmentHashes)
+          return blocks
         } else {
-          // Node meets min chars and is within max chars, create a block
-          const identifier =
-            currentNode.childForFieldName("name")?.text ||
-            currentNode.children.find((c) => c?.type === "identifier")?.text ||
-            null
-          const type = currentNode.type
-          const start_line = currentNode.startPosition.row + 1
-          const end_line = currentNode.endPosition.row + 1
-          const content = currentNode.text
-          const contentPreview = content.slice(0, 100)
-          const segmentHash = createHash("sha256")
-            .update(`${filePath}-${start_line}-${end_line}-${content.length}-${contentPreview}`)
-            .digest("hex")
+          // Return empty if content is too small for fallback
+          return []
+        }
+      }
 
-          if (!seenSegmentHashes.has(segmentHash)) {
-            seenSegmentHashes.add(segmentHash)
-            results.push({
-              file_path: filePath,
-              identifier,
-              type,
-              start_line,
-              end_line,
-              content,
-              segmentHash,
-              fileHash,
-            })
+      const results: CodeBlock[] = []
+      const owned = new Set<number>()
+      for (const { node, body, name, leading } of definitions) {
+        owned.add(node.id)
+        owned.add(leading.id)
+        const source = content.slice(leading.startIndex, node.endIndex)
+        const context = functionComment(leading)
+        if (source.length < MIN_BLOCK_CHARS && trivialBody(body) && !context) continue
+        results.push(
+          ...this._chunkTextByLines(
+            source.split("\n"),
+            filePath,
+            fileHash,
+            node.type,
+            seenSegmentHashes,
+            leading.startPosition.row + 1,
+            {
+              identifier: name ?? null,
+              preserve: true,
+              column: leading.startPosition.column,
+              boundaries: statementBoundaries(body, leading.startPosition.row),
+              context,
+            },
+          ),
+        )
+      }
+
+      // Process captures if not empty
+      const queue: Node[] = Array.from(captures).map((capture: any) => capture.node)
+
+      while (queue.length > 0) {
+        const currentNode = queue.shift()!
+        if (insideOwned(currentNode, owned)) continue
+
+        // Check if the node meets the minimum character requirement
+        if (currentNode.text.length >= MIN_BLOCK_CHARS) {
+          // If it also exceeds the maximum character limit, try to break it down
+          if (currentNode.text.length > MAX_BLOCK_CHARS * MAX_CHARS_TOLERANCE_FACTOR) {
+            if (currentNode.children.filter((child) => child !== null).length > 0) {
+              // If it has children, process them instead
+              queue.push(...currentNode.children.filter((child) => child !== null))
+            } else {
+              // If it's a leaf node, chunk it
+              const chunkedBlocks = this._chunkLeafNodeByLines(currentNode, filePath, fileHash, seenSegmentHashes)
+              results.push(...chunkedBlocks)
+            }
+          } else {
+            // Node meets min chars and is within max chars, create a block
+            const identifier =
+              currentNode.childForFieldName("name")?.text ||
+              currentNode.children.find((c) => c?.type === "identifier")?.text ||
+              null
+            const type = currentNode.type
+            const start_line = currentNode.startPosition.row + 1
+            const end_line = currentNode.endPosition.row + 1
+            const content = currentNode.text
+            const contentPreview = content.slice(0, 100)
+            const segmentHash = createHash("sha256")
+              .update(`${filePath}-${start_line}-${end_line}-${content.length}-${contentPreview}`)
+              .digest("hex")
+
+            if (!seenSegmentHashes.has(segmentHash)) {
+              seenSegmentHashes.add(segmentHash)
+              results.push({
+                file_path: filePath,
+                identifier,
+                type,
+                start_line,
+                end_line,
+                content,
+                segmentHash,
+                fileHash,
+              })
+            }
+          }
+        }
+        // Nodes smaller than minBlockChars are ignored
+      }
+
+      if (tree?.rootNode.hasError) {
+        const lines = content.split("\n")
+        const covered = new Set<number>()
+        for (const block of results) {
+          for (const [index, line] of block.content.split("\n").entries()) {
+            const row = block.start_line - 1 + index
+            if (line.trim() === lines[row]?.trim()) covered.add(row)
+          }
+        }
+        const recovered = new Set<number>()
+        for (const node of tree.rootNode.descendantsOfType("ERROR")) {
+          if (!node || insideOwned(node, owned) || insideOwned(node, recovered)) continue
+          recovered.add(node.id)
+          const start = node.startPosition.row
+          const end = node.endPosition.row + 1
+          let pending = start
+          for (let row = start; row <= end; row++) {
+            if (row < end && !covered.has(row)) continue
+            if (pending < row) {
+              results.push(
+                ...this._chunkTextByLines(
+                  lines.slice(pending, row),
+                  filePath,
+                  fileHash,
+                  "fallback_chunk",
+                  seenSegmentHashes,
+                  pending + 1,
+                  { preserve: true },
+                ),
+              )
+              for (let written = pending; written < row; written++) covered.add(written)
+            }
+            pending = row + 1
           }
         }
       }
-      // Nodes smaller than minBlockChars are ignored
-    }
 
-    return results
+      return results
+    } finally {
+      tree?.delete()
+    }
   }
 
   /**
@@ -249,139 +345,89 @@ export class CodeParser implements ICodeParser {
     fileHash: string,
     chunkType: string,
     seenSegmentHashes: Set<string>,
-    baseStartLine: number = 1, // 1-based start line of the *first* line in the `lines` array
+    baseStartLine = 1,
+    options: {
+      identifier?: string | null
+      preserve?: boolean
+      column?: number
+      boundaries?: ReadonlySet<number>
+      context?: string
+    } = {},
   ): CodeBlock[] {
     const chunks: CodeBlock[] = []
-    let currentChunkLines: string[] = []
-    let currentChunkLength = 0
-    let chunkStartLineIndex = 0 // 0-based index within the `lines` array
-    const effectiveMaxChars = MAX_BLOCK_CHARS * MAX_CHARS_TOLERANCE_FACTOR
-
-    const finalizeChunk = (endLineIndex: number) => {
-      if (currentChunkLength >= MIN_BLOCK_CHARS && currentChunkLines.length > 0) {
-        const chunkContent = currentChunkLines.join("\n")
-        const startLine = baseStartLine + chunkStartLineIndex
-        const endLine = baseStartLine + endLineIndex
-        const contentPreview = chunkContent.slice(0, 100)
-        const segmentHash = createHash("sha256")
-          .update(`${filePath}-${startLine}-${endLine}-${chunkContent.length}-${contentPreview}`)
-          .digest("hex")
-
-        if (!seenSegmentHashes.has(segmentHash)) {
-          seenSegmentHashes.add(segmentHash)
-          chunks.push({
-            file_path: filePath,
-            identifier: null,
-            type: chunkType,
-            start_line: startLine,
-            end_line: endLine,
-            content: chunkContent,
-            segmentHash,
-            fileHash,
-          })
-        }
-      }
-      currentChunkLines = []
-      currentChunkLength = 0
-      chunkStartLineIndex = endLineIndex + 1
-    }
-
-    const createSegmentBlock = (segment: string, originalLineNumber: number, startCharIndex: number) => {
-      const segmentPreview = segment.slice(0, 100)
+    const max = Math.floor(MAX_BLOCK_CHARS * MAX_CHARS_TOLERANCE_FACTOR)
+    const emit = (content: string, start: number, end: number, column: number, type: string) => {
+      if (!content.trim()) return
+      const startLine = baseStartLine + start
+      const endLine = baseStartLine + end
       const segmentHash = createHash("sha256")
-        .update(
-          `${filePath}-${originalLineNumber}-${originalLineNumber}-${startCharIndex}-${segment.length}-${segmentPreview}`,
-        )
+        .update(JSON.stringify([filePath, startLine, endLine, column, content]))
         .digest("hex")
-
-      if (!seenSegmentHashes.has(segmentHash)) {
-        seenSegmentHashes.add(segmentHash)
-        chunks.push({
-          file_path: filePath,
-          identifier: null,
-          type: `${chunkType}_segment`,
-          start_line: originalLineNumber,
-          end_line: originalLineNumber,
-          content: segment,
-          segmentHash,
-          fileHash,
-        })
-      }
+      if (seenSegmentHashes.has(segmentHash)) return
+      seenSegmentHashes.add(segmentHash)
+      chunks.push({
+        file_path: filePath,
+        identifier: options.identifier ?? null,
+        ...(options.context ? { embeddingContext: options.context } : {}),
+        type,
+        start_line: startLine,
+        end_line: endLine,
+        content,
+        segmentHash,
+        fileHash,
+      })
     }
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      const lineLength = line.length + (i < lines.length - 1 ? 1 : 0) // +1 for newline, except last line
-      const originalLineNumber = baseStartLine + i
+    // 正文和行号都由同一组原文边界生成。超长单行另外按列切分。
+    let start = 0
+    let length = 0
+    let boundary = 0
+    const flush = (end: number, preserve: boolean) => {
+      if (end <= start || (!preserve && length < MIN_BLOCK_CHARS)) return
+      emit(lines.slice(start, end).join("\n"), start, end - 1, start === 0 ? (options.column ?? 0) : 0, chunkType)
+    }
 
-      // Handle oversized lines (longer than effectiveMaxChars)
-      if (lineLength > effectiveMaxChars) {
-        // Finalize any existing normal chunk before processing the oversized line
-        if (currentChunkLines.length > 0) {
-          finalizeChunk(i - 1)
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index]
+      if (line.length > max) {
+        flush(index, true)
+        const type = chunkType + "_segment"
+        for (let column = 0; column < line.length; column += MAX_BLOCK_CHARS) {
+          emit(
+            line.slice(column, column + MAX_BLOCK_CHARS),
+            index,
+            index,
+            column + (index === 0 ? (options.column ?? 0) : 0),
+            type,
+          )
         }
-
-        // Split the oversized line into segments
-        let remainingLineContent = line
-        let currentSegmentStartChar = 0
-        while (remainingLineContent.length > 0) {
-          const segment = remainingLineContent.substring(0, MAX_BLOCK_CHARS)
-          remainingLineContent = remainingLineContent.substring(MAX_BLOCK_CHARS)
-          createSegmentBlock(segment, originalLineNumber, currentSegmentStartChar)
-          currentSegmentStartChar += MAX_BLOCK_CHARS
-        }
-        // Update chunkStartLineIndex to continue processing from the next line
-        chunkStartLineIndex = i + 1
+        start = index + 1
+        length = 0
         continue
       }
-
-      // Handle normally sized lines
-      if (currentChunkLength > 0 && currentChunkLength + lineLength > effectiveMaxChars) {
-        // Re-balancing Logic
-        let splitIndex = i - 1
-        let remainderLength = 0
-        for (let j = i; j < lines.length; j++) {
-          remainderLength += lines[j].length + (j < lines.length - 1 ? 1 : 0)
+      if (options.boundaries?.has(index) && length >= max * 0.65) boundary = index
+      const added = line.length + (start < index ? 1 : 0)
+      if (length + added > max) {
+        // 末块只能从尚未提交的原文行借内容。回退后从新边界重新遍历。
+        let end = boundary > start ? boundary : index
+        let rest = line.length
+        for (let next = index + 1; next < lines.length && rest < MIN_CHUNK_REMAINDER_CHARS; next++) {
+          rest += 1 + lines[next].length
         }
-
-        if (
-          currentChunkLength >= MIN_BLOCK_CHARS &&
-          remainderLength < MIN_CHUNK_REMAINDER_CHARS &&
-          currentChunkLines.length > 1
-        ) {
-          for (let k = i - 2; k >= chunkStartLineIndex; k--) {
-            const potentialChunkLines = lines.slice(chunkStartLineIndex, k + 1)
-            const potentialChunkLength = potentialChunkLines.join("\n").length + 1
-            const potentialNextChunkLines = lines.slice(k + 1)
-            const potentialNextChunkLength = potentialNextChunkLines.join("\n").length + 1
-
-            if (potentialChunkLength >= MIN_BLOCK_CHARS && potentialNextChunkLength >= MIN_CHUNK_REMAINDER_CHARS) {
-              splitIndex = k
-              break
-            }
-          }
+        if (boundary <= start && rest < MIN_CHUNK_REMAINDER_CHARS && index - start > 1) {
+          const last = lines[index - 1].length + 1
+          if (length - last >= MIN_BLOCK_CHARS && last + rest <= max) end--
         }
-
-        finalizeChunk(splitIndex)
-
-        if (i >= chunkStartLineIndex) {
-          currentChunkLines.push(line)
-          currentChunkLength += lineLength
-        } else {
-          i = chunkStartLineIndex - 1
-          continue
-        }
-      } else {
-        currentChunkLines.push(line)
-        currentChunkLength += lineLength
+        flush(end, true)
+        start = end
+        length = 0
+        index = end - 1
+        continue
       }
+      length += added
     }
 
-    // Process the last remaining chunk
-    if (currentChunkLines.length > 0) {
-      finalizeChunk(lines.length - 1)
-    }
-
+    flush(lines.length, options.preserve === true || chunks.length > 0)
     return chunks
   }
 
@@ -560,3 +606,30 @@ export class CodeParser implements ICodeParser {
 
 // Export a singleton instance for convenience
 export const codeParser = new CodeParser()
+
+function insideOwned(node: Node, owned: ReadonlySet<number>): boolean {
+  for (let current: Node | null = node; current; current = current.parent) {
+    if (owned.has(current.id)) return true
+  }
+  return false
+}
+
+function statementBoundaries(body: Node, startRow: number): ReadonlySet<number> {
+  const boundaries = new Set<number>()
+  let previous: Node | null = null
+  for (const child of body.namedChildren) {
+    if (!child) continue
+    if (previous?.type !== "comment" && (!previous || previous.endPosition.row < child.startPosition.row)) {
+      boundaries.add(child.startPosition.row - startRow)
+    }
+    previous = child
+  }
+  return boundaries
+}
+
+function functionComment(node: Node): string | undefined {
+  const comment = node.previousNamedSibling
+  if (!comment || comment.type !== "comment" || comment.endPosition.row + 1 < node.startPosition.row) return
+  if (!/^(\/\*\*|\/\/\/)/.test(comment.text)) return
+  return comment.text.slice(0, 320)
+}

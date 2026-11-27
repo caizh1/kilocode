@@ -33,18 +33,34 @@ export function MePage(props: {
 function Account(props: { csrf: string; navigate(path: string): void; signOut(): void }) {
   const favorites = useApi<SkillSummary[]>("/api/v1/me/favorites")
   const installs = useApi<InstallationState[]>("/api/v1/me/installations")
-  const publications = useApi<PublicationRun[]>("/api/v1/me/publications")
+  const publications = useApi<PublicationRun[]>("/api/v1/me/publications?limit=25")
+  const [older, setOlder] = useState<PublicationRun[]>([])
+  const [more, setMore] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const records = useMemo(() => [...(publications.data ?? []), ...older], [publications.data, older])
   const [pending, setPending] = useState("")
   const [busy, setBusy] = useState("")
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const latest = useMemo(() => {
     const result = new Map<string, string>()
-    for (const run of [...(publications.data ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
+    for (const run of [...records].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
       if (run.skillId && !result.has(run.skillId)) result.set(run.skillId, run.id)
     }
     return result
-  }, [publications.data])
+  }, [records])
+  const loadMore = async () => {
+    setLoadingMore(true)
+    setError("")
+    try {
+      const response = await fetch(`/api/v1/me/publications?limit=25&cursor=${records.length}`)
+      if (!response.ok) throw new Error(`加载发布历史失败（HTTP ${response.status}）`)
+      const items = await response.json() as PublicationRun[]
+      setOlder((previous) => [...previous, ...items.filter((item) => ![...(publications.data ?? []), ...previous].some((existing) => existing.id === item.id))])
+      setMore(items.length === 25)
+    } catch (err) { setError(err instanceof Error ? err.message : String(err)) }
+    finally { setLoadingMore(false) }
+  }
   const active = (run: PublicationRun) =>
     Boolean(
       run.skillId && latest.get(run.skillId) === run.id && (run.status === "PUBLISHED" || run.status === "UNCHANGED"),
@@ -59,6 +75,8 @@ function Account(props: { csrf: string; navigate(path: string): void; signOut():
           setPending("")
           setNotice(`${id} 已下架；历史版本和审计记录仍然保留。`)
           publications.refresh()
+          setOlder([])
+          setMore(true)
         },
         (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
       )
@@ -123,7 +141,7 @@ function Account(props: { csrf: string; navigate(path: string): void; signOut():
               {notice}
             </p>
           )}
-          {(publications.data ?? []).map((item) => (
+          {records.map((item) => (
             <article className="publication-row" key={item.id}>
               <button
                 className="publication-link"
@@ -162,6 +180,9 @@ function Account(props: { csrf: string; navigate(path: string): void; signOut():
             </article>
           ))}
           {publications.data?.length === 0 && <p>还没有发布记录。</p>}
+          {publications.data?.length === 25 && more && <button className="secondary-button" disabled={loadingMore} onClick={() => void loadMore()}>
+            {loadingMore ? "正在加载发布历史…" : "加载更多发布记录"}
+          </button>}
         </section>
       </div>
     </section>

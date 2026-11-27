@@ -1,3 +1,5 @@
+import { recoverSkillWrite } from "@opencode-ai/core/chipmate/skill-write"
+import { windowsSkillTakeoverFlag } from "@opencode-ai/core/chipmate/windows-skill-lock"
 import * as path from "node:path"
 import * as fs from "node:fs/promises"
 import type {
@@ -8,12 +10,16 @@ import type {
   SkillMarketRequest,
   SkillMarketResult,
 } from "@chipmate/sdk/v2/client"
-import type { ExtensionContext } from "vscode"
+import { window, workspace, type ExtensionContext } from "vscode"
 import type { ConnectionState, ChipMateConnectionService } from "../cli-backend/connection-service"
 import type { SSEPayload } from "../cli-backend/sdk-sse-adapter"
+import { isSkillId } from "@opencode-ai/core/chipmate/skill-identity"
+import { recoverWindowsSkillTransactions, type SkillCopyCommitOptions } from "../marketplace/windows-skill-commit"
 import { MarketplaceService } from "../marketplace"
 import { LocalImportRegistry } from "../marketplace/local-import-registry"
 import { MarketTransactionError, MarketTransactionManager } from "./transaction"
+import { resolveCliPath } from "../cli-backend/server-manager"
+import { exec } from "../../util/process"
 
 interface SkillMarketConnection {
   onEvent(listener: (event: SSEPayload, directory?: string) => void): () => void
@@ -23,6 +29,8 @@ interface SkillMarketConnection {
 }
 
 export class SkillMarketBridge {
+  private readonly recovery = new Set<string>()
+  private readonly warnings = new Map<string, string>()
   private readonly active = new Map<string, AbortController>()
   private readonly unsubscribeEvent: () => void
   private readonly unsubscribeState: () => void
@@ -39,6 +47,11 @@ export class SkillMarketBridge {
     this.unsubscribeState = connection.onStateChange((state) => {
       if (state !== "connected") return
       const revision = ++this.revision
+      const storage = path.join(this.context.globalStorageUri.fsPath, "config")
+      const market = new MarketplaceService(storage, this.legacyRecovery())
+      void market.recoverSkillTransactions(connection.getKnownDirectories(), new LocalImportRegistry(context))
+        .catch((error: unknown) => console.warn("无法恢复已连接工作区的 Skill", error))
+        .finally(() => market.dispose())
       if (!this.manager) {
         void this.activateRecovery(revision)
         return
@@ -59,6 +72,13 @@ export class SkillMarketBridge {
   }
 
   private event(event: SSEPayload, directory?: string) {
+    if (event.type === "chipmate.skill.recovery_requested") {
+      if (!directory || !this.connection.getKnownDirectories().includes(directory)) return
+      const { id, owner, scope } = event.properties
+      if (!isSkillId(id)) return
+      void this.restore(directory, scope, id, owner)
+      return
+    }
     if (event.type === "chipmate.skill_market.requested") {
       if (!directory) return
       this.start((event as EventChipmateSkillMarketRequested).properties, directory)
@@ -67,6 +87,69 @@ export class SkillMarketBridge {
     if (event.type !== "chipmate.skill_market.cancelled") return
     const id = (event as EventChipmateSkillMarketCancelled).properties.requestID
     this.active.get(id)?.abort()
+  }
+
+  private async restore(directory: string, scope: "project" | "global", id: string, owner: string) {
+    const key = JSON.stringify([scope, scope === "project" ? directory : "", id])
+    if (this.disposed || this.recovery.has(key)) return
+    this.recovery.add(key)
+    const legacy = this.legacyRecovery()
+    try {
+      if (owner === "local-import") {
+        const config = path.join(this.context.globalStorageUri.fsPath, "config")
+        const base = scope === "project" ? path.join(directory, ".chipmate-v2", "skills") : path.join(config, "skills")
+        const registry = new LocalImportRegistry(this.context)
+        await recoverSkillWrite(base, id, config, () => registry.version(id, scope, directory))
+      } else if (owner === "windows-copy" && process.platform === "win32") {
+        const config =
+          scope === "project"
+            ? path.join(directory, ".chipmate-v2")
+            : path.join(this.context.globalStorageUri.fsPath, "config")
+        await recoverWindowsSkillTransactions(
+          path.join(config, "skills"),
+          path.join(this.context.globalStorageUri.fsPath, "config"),
+          { recoverLegacy: legacy },
+          id,
+        )
+      } else if (/^[a-f0-9-]{36}$/.test(owner)) {
+        await this.service().recoverPending(owner, scope, directory)
+      }
+    } catch (error) {
+      console.warn("[ChipMate New] 无法恢复 Skill 写入", { id, error })
+      if (owner === "windows-copy" && legacy && error instanceof Error) {
+        if (this.warnings.get(key) !== error.message) {
+          this.warnings.set(key, error.message)
+          void window.showWarningMessage(`Skill "${id}" 待恢复。 ${error.message}`)
+        }
+      }
+    } finally {
+      this.recovery.delete(key)
+    }
+  }
+
+  private legacyRecovery(): SkillCopyCommitOptions["recoverLegacy"] {
+    if (process.platform !== "win32" || process.env[windowsSkillTakeoverFlag] !== "1") return
+    const config = path.join(this.context.globalStorageUri.fsPath, "config")
+    return async (base, id) => {
+      const known = this.connection.getKnownDirectories()
+      const global = base === path.join(config, "skills")
+      const directory = global ? known[0] : known.find((dir) => path.join(dir, ".chipmate-v2", "skills") === base)
+      if (this.disposed || (!global && !directory)) return "busy"
+      if (!global && !workspace.isTrusted) throw new Error("项目处于受限模式，已保留事务文件")
+      const command = resolveCliPath(this.context.extensionPath)
+      const args = ["skill-recover-legacy-windows", global ? "global" : "project", config, directory ?? "", id]
+      const output = await exec(command, args, { timeout: 30_000 }).catch((error: { stderr?: string }) => {
+        throw new Error(error.stderr?.trim().slice(0, 400) || "无法运行 Windows Skill 恢复程序，已保留现场")
+      })
+      if (output.stdout.trim() === "busy") return "busy"
+      if (output.stdout.trim() !== "restored") throw new Error("无法确认 Windows Skill 恢复结果")
+      this.warnings.delete(JSON.stringify([global ? "global" : "project", global ? "" : directory, id]))
+      if (directory && !this.disposed) {
+        await this.connection.getClient().chipmate.refreshSkills({ directory, scope: global ? "global" : "project" })
+          .catch((error: unknown) => console.warn("无法刷新已恢复的 Skill", { id, error }))
+      }
+      return "restored"
+    }
   }
 
   private start(request: SkillMarketRequest, directory: string) {
@@ -85,7 +168,9 @@ export class SkillMarketBridge {
         await this.connection
           .getClient()
           .chipmate.refreshSkills({ directory, scope: value.scope ?? "global" })
-          .catch((error: unknown) => console.warn("[ChipMate New] SkillMarketBridge: Skill cache refresh failed:", error))
+          .catch((error: unknown) =>
+            console.warn("[ChipMate New] SkillMarketBridge: Skill cache refresh failed:", error),
+          )
       }
       await this.reply(request.id, directory, value)
     } catch (error) {
@@ -130,7 +215,8 @@ export class SkillMarketBridge {
 
   private async reject(requestID: string, directory: string, error: SkillMarketFailure) {
     const response = await this.connection.getClient().chipmate.skillMarket.reject({ requestID, directory, error })
-    if (response.error) console.error(`[ChipMate New] SkillMarketBridge: rejection ${requestID} failed:`, response.error)
+    if (response.error)
+      console.error(`[ChipMate New] SkillMarketBridge: rejection ${requestID} failed:`, response.error)
   }
 
   private async recover(revision: number) {

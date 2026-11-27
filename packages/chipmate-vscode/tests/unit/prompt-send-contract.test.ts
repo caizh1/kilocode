@@ -1,14 +1,4 @@
-/**
- * Source contract tests for prompt send paths.
- *
- * Static analysis — reads session.tsx source and verifies that sendMessage and
- * sendCommand still dismiss suggestions and reject questions before dispatching.
- * Also reads ChatView.tsx and asserts the prompt-block predicate is fed only
- * permission counts, never question counts — guarantees that a pending question
- * cannot re-block the prompt input.
- *
- * Protects against accidental removal during ChipMate development.
- */
+/** 核对排队发送、会话选择、草稿交接及输入可用性约定。 */
 
 import { describe, it, expect } from "bun:test"
 import fs from "node:fs"
@@ -46,38 +36,15 @@ function extractFunctionBody(source: string, name: string): string {
   return next === -1 ? rest : rest.slice(0, next)
 }
 
-describe("sendMessage dismisses pending tool requests", () => {
+describe("排队发送保留用户当前的提问与建议", () => {
   const source = readFile(SESSION_FILE)
-  const body = extractFunctionBody(source, "sendMessage")
-
-  it("function sendMessage exists in session.tsx", () => {
-    expect(body.length).toBeGreaterThan(0)
-  })
-
-  it("dismisses suggestions before sending", () => {
-    expect(body).toContain("dismissSuggestion")
-  })
-
-  it("rejects questions before sending", () => {
-    expect(body).toContain("dismissQuestion")
-  })
-})
-
-describe("sendCommand dismisses pending tool requests", () => {
-  const source = readFile(SESSION_FILE)
-  const body = extractFunctionBody(source, "sendCommand")
-
-  it("function sendCommand exists in session.tsx", () => {
-    expect(body.length).toBeGreaterThan(0)
-  })
-
-  it("dismisses suggestions before sending", () => {
-    expect(body).toContain("dismissSuggestion")
-  })
-
-  it("rejects questions before sending", () => {
-    expect(body).toContain("dismissQuestion")
-  })
+  for (const name of ["sendMessage", "sendCommand"]) {
+    it(name + " 只提交新输入，保留当前工具请求", () => {
+      const body = extractFunctionBody(source, name)
+      expect(body).toContain("vscode.postMessage(")
+      expect(body).not.toMatch(/\b(?:dismissSuggestion|dismissQuestion|rejectQuestion)\s*\(/)
+    })
+  }
 })
 
 describe("missing model send guards", () => {
@@ -106,7 +73,8 @@ describe("missing model send guards", () => {
   })
 
   it("checks the selected model before starting pending attachment work", () => {
-    const start = prompt.indexOf("const handleSend = async () =>")
+    const start = prompt.indexOf("const submit = async (")
+    expect(start).toBeGreaterThanOrEqual(0)
     const select = prompt.indexOf("const sel = session.selected(id)", start)
     const guard = prompt.indexOf("if (!sel)", select)
     const pending = prompt.indexOf("beginPending(pendingId)", select)
@@ -245,7 +213,7 @@ describe("ChipMateProvider pruneDeletedSession contract", () => {
     const match = source.match(/pruneDeletedSession\(sessionID: string\): void \{([\s\S]*?)\n  \}/)
     expect(match).not.toBeNull()
     expect(match![1]).toMatch(
-      /if \(this\.currentSession\?\.id === sessionID\)\s*\{[\s\S]*?this\.contextSessionID = undefined[\s\S]*?this\.setCurrentSession\(null\)/,
+      /if \(this\.currentSession\?\.id === sessionID && this\.matchesSessionSelection\(sessionID\)\)\s*\{[\s\S]*?this\.contextSessionID = undefined[\s\S]*?this\.setCurrentSession\(null\)/,
     )
   })
 
@@ -358,8 +326,8 @@ describe("PromptInput send origin contract", () => {
     expect(source.indexOf("beginPendingSend(pendingId)")).toBeLessThan(
       source.indexOf("await terminal.resolveAttachment"),
     )
-    expect(source).toMatch(/await terminal\.resolveAttachment\(message, id\)/)
-    expect(source).toMatch(/await git\.resolveAttachment\(message, id, context\)/)
+    expect(source).toMatch(/await terminal\.resolveAttachment\(draft, id\)/)
+    expect(source).toMatch(/await git\.resolveAttachment\(draft, id, context\)/)
   })
 
   it("passes the captured origin to message and command sends", () => {
@@ -368,7 +336,8 @@ describe("PromptInput send origin contract", () => {
   })
 
   it("records sent prompts before a pending session key change can return", () => {
-    const start = source.indexOf("const handleSend = async () =>")
+    const start = source.indexOf("const submit = async (")
+    expect(start).toBeGreaterThanOrEqual(0)
     const end = source.indexOf("\n  return (", start)
     const body = source.slice(start, end)
     const send = Math.max(body.indexOf("session.sendMessage("), body.indexOf("session.sendCommand("))
@@ -388,17 +357,18 @@ describe("SessionSurface 发送事务契约", () => {
   const cloud = readFile(CLOUD_SESSION_FILE)
 
   it("草稿 ack 先于消息派发，未提交请求不会清空输入", () => {
-    const start = prompt.indexOf("const handleSend = async () =>")
+    const start = prompt.indexOf("const submit = async (")
+    expect(start).toBeGreaterThanOrEqual(0)
     const end = prompt.indexOf("\n  const collapse", start)
     const body = prompt.slice(start, end)
-    const commit = body.indexOf("await commitSharedDraft(ownerKey, committedContent)")
+    const commit = body.indexOf("await commitSharedDraft(ownerKey, committedContent,")
     const send = Math.min(
       ...[body.indexOf("session.sendMessage("), body.indexOf("session.sendCommand(")].filter((value) => value >= 0),
     )
     const missing = body.indexOf("if (!submitted)")
     const clear = body.lastIndexOf('setText("")')
     expect(commit).toBeGreaterThan(-1)
-    expect(prompt).toContain("await surface.commitDraft(content)")
+    expect(prompt).toContain("await surface.commitDraft(content, operationId,")
     expect(send).toBeGreaterThan(commit)
     expect(missing).toBeGreaterThan(send)
     expect(clear).toBeGreaterThan(missing)
@@ -438,7 +408,10 @@ describe("new-task draft handoff contract", () => {
     const add = body.indexOf("await tabs?.add()")
     expect(capture).toBeGreaterThan(-1)
     expect(add).toBeGreaterThan(capture)
-    expect(source).toMatch(/const readDraft = \(\) => \(\{\s*text: text\(\),/)
+    const snapshot = source.match(/const readDraft = \(\) => \(\{([\s\S]*?)\n  \}\)/)?.[1] ?? ""
+    for (const field of ["text", "images", "comments", "selections", "pastChats", "scroll"]) {
+      expect(snapshot).toMatch(new RegExp(`\\b${field}:`))
+    }
   })
 
   it("moves the handoff into the new draft key instead of saving it under the previous tab", () => {
@@ -695,4 +668,11 @@ describe("ChipMateConnectionService pruneSession contract", () => {
     expect(match![1]).toMatch(/this\.visible\.(?:set|delete)/)
     expect(match![1]).toMatch(/this\.flushViewed\(\)/)
   })
+})
+
+it("离线可编辑草稿的输入框按编辑权限向辅助技术报告状态，发送仍检查连接", () => {
+  const source = fs.readFileSync(PROMPT_FILE, "utf8")
+  expect(source).toContain("readOnly={editBlocked()}")
+  expect(source).toContain("aria-disabled={editBlocked()}")
+  expect(source).toMatch(/const canSend = [\s\S]*?!isDisabled\(\)/)
 })

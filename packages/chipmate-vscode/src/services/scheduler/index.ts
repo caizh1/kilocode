@@ -1,3 +1,4 @@
+import { subscribeSchedulerHeartbeat } from "./heartbeat"
 import * as vscode from "vscode"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
@@ -129,6 +130,23 @@ export function registerScheduler(
       client.provider.list({ directory }),
       client.session.list({ directory }),
     ])
+    if (agents.error || providers.error || sessions.error) throw new Error("无法加载执行配置，请刷新后重试")
+    const available = new Map((sessions.data ?? []).map((session) => [session.id, session]))
+    const bound = new Set(
+      states
+        .get(directory)
+        ?.tasks.map((task) => task.sessionID)
+        .filter(Boolean),
+    )
+    await Promise.all(
+      [...bound]
+        .filter((id) => !available.has(id!))
+        .map(async (id) => {
+          const result = await client.session.get({ directory, sessionID: id! })
+          if (result.data) available.set(result.data.id, result.data)
+          else if (result.response.status !== 404) throw new Error("无法确认绑定会话，请刷新后重试")
+        }),
+    )
     options = {
       agents: (agents.data ?? []).filter((item) => item.mode !== "subagent" && !item.hidden).map((item) => item.name),
       models: (providers.data?.all ?? [])
@@ -139,11 +157,23 @@ export function registerScheduler(
             label: `${item.name} · ${model.name}`,
           })),
         ),
-      sessions: (sessions.data ?? [])
-        .filter((item) => !item.parentID && !item.metadata?.ephemeral)
+      sessions: [...available.values()]
+        .filter((item) => item.directory === directory && !item.parentID && !item.metadata?.ephemeral)
         .map((item) => ({ id: item.id, title: item.title })),
     }
     publish()
+  }
+  const openSession = async (directory: string, sessionID: string) => {
+    const client = await connection.getClientAsync(directory)
+    const session = await client.session.get({ directory, sessionID })
+    if (
+      !session.data ||
+      session.data.directory !== directory ||
+      session.data.parentID ||
+      session.data.metadata?.ephemeral
+    )
+      throw new Error("目标会话已失效或不属于当前项目")
+    await vscode.commands.executeCommand("chipmate.v2.openInTab", { sessionID })
   }
   const receive = async (message: SchedulerMessage) => {
     if (message.type === "scheduler.ready") {
@@ -158,7 +188,7 @@ export function registerScheduler(
       return
     }
     if (message.type === "scheduler.openSession") {
-      await vscode.commands.executeCommand("chipmate.v2.openInTab", { sessionID: message.sessionID })
+      await openSession(message.directory, message.sessionID)
       return
     }
     const result = await call(message.directory, "command", { command: message.command })
@@ -166,12 +196,9 @@ export function registerScheduler(
     await cycle()
   }
   const panel = new SchedulerPanel(context.extensionUri, receive)
-  const timer = setInterval(() => {
-    void cycle()
-  }, 5_000)
-  timer.unref()
   context.subscriptions.push(
     panel,
+    subscribeSchedulerHeartbeat(() => { void cycle() }),
     {
       dispose: connection.onEvent((event) => {
         if (event.type === "scheduled_task.changed" || event.type === "scheduled_run.changed") void cycle()
@@ -185,7 +212,12 @@ export function registerScheduler(
     }),
     vscode.commands.registerCommand(
       "chipmate.v2.scheduledTaskAction",
-      async (input: { action: "open" | "run_now"; taskID?: string; directory?: string }) => {
+      async (input: {
+        action: "open" | "run_now" | "open_session"
+        taskID?: string
+        directory?: string
+        sessionID?: string
+      }) => {
         if (input.action === "open") {
           selected = input.taskID
           panel.open()
@@ -193,6 +225,11 @@ export function registerScheduler(
           return
         }
         if (!input.directory || !roots().includes(input.directory)) throw new Error("请打开目标项目")
+        if (input.action === "open_session") {
+          if (!input.sessionID) throw new Error("缺少目标会话")
+          await openSession(input.directory, input.sessionID)
+          return
+        }
         await call(input.directory, "command", {
           command: { action: "run_now", taskID: input.taskID, key: randomUUID() },
         })
@@ -208,7 +245,6 @@ export function registerScheduler(
     {
       dispose: () => {
         disposed = true
-        clearInterval(timer)
         for (const directory of states.keys())
           void call(directory, "register", { profile, active: false }).catch((error) =>
             console.warn("[ChipMate New] 定时任务关闭通知失败", String(error)),

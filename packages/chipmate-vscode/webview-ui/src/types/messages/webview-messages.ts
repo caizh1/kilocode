@@ -1,3 +1,9 @@
+import type { ColleagueRequest } from "../../../../src/shared/colleague-messaging"
+import type { IndexStorageRequest } from "../../../../src/shared/index-storage"
+import type { RequestSessionSearchMessage } from "../../../../src/shared/session-mention"
+export type { RequestSessionSearchMessage } from "../../../../src/shared/session-mention"
+import type { TextSelection } from "../../../../src/shared/text-selections"
+import type { PredictionRequest } from "../../../../src/shared/prompt-prediction"
 import type { DiagnosticRequest } from "../../../../src/shared/diagnostics"
 import type { AppearanceRequest } from "../../../../src/shared/appearance"
 import type { TurnChangesRequest } from "../../../../src/shared/turn-changes"
@@ -25,7 +31,6 @@ import type {
   StartMigrationMessage,
 } from "./migration"
 import type { MemoryShowMessage, MemoryOperationMessage, RequestMemoryMessage } from "./memory"
-import type { DeepSeekHarnessWebviewMessage } from "../../../../src/shared/deepseek-harness"
 import type { SessionSurfaceWebviewMessage } from "../../../../src/shared/session-surface"
 import type { PatentCenterAction, PatentCenterModelSelection } from "../../../../src/shared/patent-center"
 
@@ -45,14 +50,26 @@ export interface SendMessageRequest {
   variant?: string
   files?: FileAttachment[]
   review?: ReviewMessageData
+  selections?: TextSelection[]
   sessionSurfaceDraftRevision?: number
+  operationId?: string
   agentManagerContext?: string
   contextDirectory?: string
 }
 
 export interface AbortRequest {
   type: "abort"
+  operationId?: string
+  messageID?: string
   sessionID: string
+}
+
+type StopSubmissionRequest = {
+  type: "stopSubmission"
+  messageID?: string
+  operationId: string
+  sessionID?: string
+  draftID?: string
 }
 
 export interface RevertSessionRequest {
@@ -80,6 +97,7 @@ export interface PermissionResponseRequest {
   response: "once" | "always" | "reject"
   approvedAlways: string[]
   deniedAlways: string[]
+  interactive?: boolean
 }
 
 export interface CreateSessionRequest {
@@ -90,16 +108,43 @@ export interface ClearSessionRequest {
   type: "clearSession"
 }
 
+export interface HistorySearchPageRequest {
+  type: "historySearchPage"
+  requestId: string
+  sessionID: string
+  before?: string
+}
+
+export interface HistoryBodyRequest {
+  type: "readHistoryBody"
+  requestId: string
+  sessionID: string
+  messageID: string
+  partID: string
+  offset: number
+  format?: "json" | "text" | "parts"
+}
+
+export interface ReleaseSessionCacheRequest {
+  type: "releaseSessionCache"
+  sessionID: string
+  generation: number
+}
+
 export interface LoadMessagesRequest {
   type: "loadMessages"
   sessionID: string
   mode?: MessageLoadMode
   before?: string
   limit?: number
+  requestId?: string
+  recoveryId?: string
 }
 
 export interface LoadSessionsRequest {
   type: "loadSessions"
+  requestId?: string
+  recoveryId?: string
 }
 
 export interface RequestSessionModelUsageMessage {
@@ -135,9 +180,11 @@ export interface ImportAndSendMessage {
   variant?: string
   files?: FileAttachment[]
   review?: ReviewMessageData
+  selections?: TextSelection[]
   command?: string
   commandArgs?: string
   sessionSurfaceDraftRevision?: number
+  operationId?: string
 }
 
 export interface LoginRequest {
@@ -187,6 +234,7 @@ export interface SetOrganizationRequest {
 
 export interface WebviewReadyRequest {
   type: "webviewReady"
+  pageId?: string
   extensionVersion?: string
   motionBaseUri?: string
   reducedMotion?: boolean
@@ -303,6 +351,7 @@ export interface SendCommandRequest {
   variant?: string
   files?: FileAttachment[]
   sessionSurfaceDraftRevision?: number
+  operationId?: string
   agentManagerContext?: string
   contextDirectory?: string
 }
@@ -445,12 +494,6 @@ export interface SpeechToTextCancelMessage {
 export interface RequestFileSearchMessage {
   type: "requestFileSearch"
   query: string
-  requestId: string
-  sessionID?: string
-}
-
-export interface RequestSessionSearchMessage {
-  type: "requestSessionSearch"
   requestId: string
   sessionID?: string
 }
@@ -1226,6 +1269,8 @@ export interface SaveCustomProviderMessage {
   config: ProviderConfig
   apiKey?: string
   apiKeyChanged?: boolean
+  label?: "only" | "unchanged"
+  baseline?: Record<string, unknown>
   activateModelID?: string
 }
 
@@ -1413,15 +1458,38 @@ export interface DismissAgentMigrationBannerMessage {
 }
 
 export type WebviewMessage =
-  | { type: "scheduledTaskAction"; action: "open" | "run_now"; taskID?: string }
+  | ColleagueRequest
+  | { type: "colleagueCancel"; id: string; keepPartial?: boolean }
+  | IndexStorageRequest
+  | { type: "preparePrAutopilot"; action: "bind" | "create"; url: string; head?: string; base?: string; title?: string; message?: string; sessionID?: string }
+  | { type: "openMyPullRequests" }
+  | { type: "openForgeConnections" }
+  | { type: "scheduledTaskAction"; action: "open" | "run_now" | "open_session"; taskID?: string; sessionID?: string }
+  | PredictionRequest
+  | { type: "enterpriseAuthSync"; requestId?: string }
+  | {
+      type:
+        | "enterpriseAuthStatus"
+        | "enterpriseAuthLogin"
+        | "enterpriseAuthLogout"
+        | "enterpriseAuthConfigure"
+        | "enterpriseAuthDiagnostics"
+        | "enterpriseAuthOpenBrowser"
+        | "enterpriseAuthCopyLink"
+        | "enterpriseAuthCancel"
+    }
+  | { type: "sideChat.composerReady" }
+  | { type: "sideChat.composerSend"; text: string; messageID: string }
+  | { type: "sideChat.retry" }
+  | { type: "sideChat.open"; sessionID: string; sideID?: string; question?: string; selection?: string; commandText?: string }
   | DiagnosticRequest
   | AppearanceRequest
   | TurnChangesRequest
   | CommandIntroductionRequest
   | SessionSurfaceWebviewMessage
-  | DeepSeekHarnessWebviewMessage
   | SendMessageRequest
   | AbortRequest
+  | StopSubmissionRequest
   | RevertSessionRequest
   | UnrevertSessionRequest
   | DeleteMessageRequest
@@ -1429,6 +1497,11 @@ export type WebviewMessage =
   | CreateSessionRequest
   | ClearSessionRequest
   | LoadMessagesRequest
+  | { type: "cancelHistorySearch" }
+  | { type: "cancelHistoryBody"; requestId: string }
+  | HistorySearchPageRequest
+  | HistoryBodyRequest
+  | ReleaseSessionCacheRequest
   | LoadSessionsRequest
   | RequestSessionModelUsageMessage
   | RequestCloudSessionsMessage
@@ -1487,6 +1560,7 @@ export type WebviewMessage =
   | RequestSessionSearchMessage
   | RequestFilePickerMessage
   | RequestEditorReferenceMessage
+  | { type: "cancelTerminalContext"; requestId: string }
   | RequestTerminalContextMessage
   | RequestGitChangesContextMessage
   | ChatCompletionAcceptedMessage

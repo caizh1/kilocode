@@ -1,6 +1,6 @@
 import { randomBytes } from "crypto"
 import { existsSync } from "fs"
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "fs/promises"
+import { mkdir, readFile, readdir, rm, stat } from "fs/promises"
 import path from "path"
 import pLimit from "p-limit"
 import type { EmbeddingRuntimeProfile } from "../interfaces/embedder"
@@ -13,6 +13,7 @@ import type {
 import type { VectorStoreCleanupStats } from "../interfaces/cleanup"
 import { validateEmbeddingBatch } from "../embedding-quality"
 import { EmbeddingRuntimeStore } from "../embedding-runtime-store"
+import { writeIndexMetadata } from "../write-index-metadata"
 import { Log } from "../../util/log"
 import { LanceDBVectorStore } from "./lancedb-vector-store"
 import {
@@ -33,6 +34,7 @@ type Manifest = {
   generation: string
   promotedAt: string
   profile: EmbeddingRuntimeProfile
+  contentVersion?: string
 }
 
 type CandidateManifest = {
@@ -40,6 +42,7 @@ type CandidateManifest = {
   generation: string
   createdAt: string
   profile: EmbeddingRuntimeProfile
+  contentVersion?: string
   samples?: PointStruct[]
 }
 
@@ -72,6 +75,7 @@ export class SafeLanceDBVectorStore implements IVectorStore {
   private readonly candidatePointer: string
   private active?: IVectorStore
   private activeGeneration?: string
+  private activeContentVersion?: string
   private writer?: IVectorStore
   private generation?: string
   private candidate = false
@@ -88,6 +92,7 @@ export class SafeLanceDBVectorStore implements IVectorStore {
     private readonly runtime: EmbeddingRuntimeStore,
     private readonly make?: (generation: string) => IVectorStore,
     legacyBases: readonly string[] = [],
+    private readonly contentVersion?: string,
   ) {
     this.root = compactSafeGenerationRoot(workspace, base)
     this.legacyRoots = [
@@ -119,6 +124,7 @@ export class SafeLanceDBVectorStore implements IVectorStore {
     await store.openExisting()
     this.active = store
     this.activeGeneration = manifest.generation
+    this.activeContentVersion = manifest.contentVersion
     this.writer = store
     this.generation = manifest.generation
     this.promoted = true
@@ -145,6 +151,7 @@ export class SafeLanceDBVectorStore implements IVectorStore {
           await store.openExisting()
           this.active = store
           this.activeGeneration = manifest.generation
+          this.activeContentVersion = manifest.contentVersion
         } catch (error) {
           if (writable && isCurrentGenerationId(manifest.generation)) throw error
           await store.close?.().catch((closeError) => {
@@ -173,7 +180,8 @@ export class SafeLanceDBVectorStore implements IVectorStore {
       })
       candidate = undefined
     }
-    if (candidate && candidate.generation !== manifest?.generation && compatible(candidate.profile, this.profile)) {
+    if (candidate && candidate.generation !== manifest?.generation &&
+      candidate.contentVersion === this.contentVersion && compatible(candidate.profile, this.profile)) {
       if (this.legacyRoots.includes(manifestRoot)) this.legacyCleanupRoots.add(manifestRoot)
       const store = this.store(candidate.generation)
       const created = await store.initialize()
@@ -213,7 +221,7 @@ export class SafeLanceDBVectorStore implements IVectorStore {
       return this.createCandidate("legacy active generation requires compact-path migration")
     }
 
-    if (manifest && compatible(manifest.profile, this.profile) && this.active) {
+    if (manifest && manifest.contentVersion === this.contentVersion && compatible(manifest.profile, this.profile) && this.active) {
       this.writer = this.active
       this.generation = manifest.generation
       this.promoted = true
@@ -225,11 +233,17 @@ export class SafeLanceDBVectorStore implements IVectorStore {
       if (existsSync(root)) this.legacyCleanupRoots.add(root)
     }
     if (this.legacyRoots.includes(manifestRoot) && manifest) this.legacyCleanupRoots.add(manifestRoot)
-    return this.createCandidate(manifest ? "embedding runtime profile changed" : "missing active generation")
+    const reason = !manifest ? "missing active generation" :
+      manifest.contentVersion !== this.contentVersion ? "index content version changed" : "embedding runtime profile changed"
+    return this.createCandidate(reason)
   }
 
   getLastCompatibilityDecision(): VectorStoreCompatibilityDecision | undefined {
     return this.decision
+  }
+
+  isContentCurrent(): boolean {
+    return Boolean(this.active && this.activeContentVersion === this.contentVersion)
   }
 
   async upsertPoints(points: PointStruct[]): Promise<void> {
@@ -401,16 +415,16 @@ export class SafeLanceDBVectorStore implements IVectorStore {
       generation,
       promotedAt: new Date().toISOString(),
       profile: this.profile,
+      contentVersion: this.contentVersion,
     }
     await this.runtime.save(this.profile)
     await mkdir(this.root, { recursive: true })
-    const temp = `${this.pointer}.${globalThis.crypto.randomUUID()}.tmp`
-    await writeFile(temp, JSON.stringify(manifest), "utf8")
-    await rename(temp, this.pointer)
+    await writeIndexMetadata(this.pointer, manifest)
     await rm(this.candidatePointer, { force: true })
     const previous = this.active
     this.active = store
     this.activeGeneration = generation
+    this.activeContentVersion = this.contentVersion
     this.writer = store
     this.candidate = false
     this.promoted = true
@@ -510,20 +524,27 @@ export class SafeLanceDBVectorStore implements IVectorStore {
       generation,
       createdAt: this.candidateCreatedAt ?? new Date().toISOString(),
       profile: this.profile,
+      contentVersion: this.contentVersion,
       samples: [...this.samples.values()],
     }
     await mkdir(this.root, { recursive: true })
-    const temp = `${this.candidatePointer}.${globalThis.crypto.randomUUID()}.tmp`
-    await writeFile(temp, JSON.stringify(manifest), "utf8")
-    await rename(temp, this.candidatePointer)
+    await writeIndexMetadata(this.candidatePointer, manifest)
   }
 
   private async createCandidate(reason: string): Promise<true> {
     const generation = createGenerationId()
     const store = this.store(generation)
-    await store.initialize()
-    this.candidateCreatedAt = new Date().toISOString()
-    await this.saveCandidate(generation)
+    try {
+      await store.initialize()
+      this.candidateCreatedAt = new Date().toISOString()
+      await this.saveCandidate(generation)
+    } catch (error) {
+      this.candidateCreatedAt = undefined
+      await Promise.resolve(store.close?.()).catch((cleanup) => log.warn("关闭未发布的索引失败", { cleanup }))
+      await rm(path.join(this.root, generation), { recursive: true, force: true })
+        .catch((cleanup) => log.warn("清理未发布的索引失败", { cleanup }))
+      throw error
+    }
     this.writer = store
     this.generation = generation
     this.candidate = true

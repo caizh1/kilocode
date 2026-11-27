@@ -1,3 +1,4 @@
+import * as ConnectedRequest from "@/chipmate/connection/request" // chipmate_change
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/unstable/http"
 import { Parser } from "htmlparser2"
@@ -12,6 +13,11 @@ const DEFAULT_TIMEOUT = 30 * 1000 // 30 seconds
 const MAX_TIMEOUT = 120 * 1000 // 2 minutes
 
 export const Parameters = Schema.Struct({
+  // chipmate_change start
+  connection: Schema.optional(Schema.String).annotate({
+    description: "已授权连接 ID。认证由运行时提供，仅支持读取 API。",
+  }), // chipmate_change
+  // chipmate_change end
   url: Schema.String.annotate({ description: "The URL to fetch content from" }),
   format: Schema.Literals(["text", "markdown", "html"])
     .annotate({
@@ -37,6 +43,21 @@ export const WebFetchTool = Tool.define(
             throw new Error("URL must start with http:// or https://")
           }
 
+          // chipmate_change start - credentials stay outside tool inputs and results
+          if (params.connection || ConnectedRequest.applies(ctx.sessionID, params.url)) {
+            yield* ctx.ask({
+              permission: "webfetch",
+              patterns: [params.url],
+              always: ["*"],
+              metadata: { url: params.url, connection: params.connection },
+            })
+            yield* ConnectedRequest.network(params.url)
+            return yield* Effect.tryPromise({
+              try: () => ConnectedRequest.request(ctx.sessionID, params.url, params.connection, ctx.abort),
+              catch: (error) => (error instanceof Error ? error : new Error("连接请求失败")),
+            })
+          }
+          // chipmate_change end
           const url = normalizeUrls(params.url) // chipmate_change
 
           yield* ctx.ask({

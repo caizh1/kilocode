@@ -1,0 +1,236 @@
+.enterprise-account-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 3px 12px;
+  border-bottom: 1px solid var(--vscode-panel-border, var(--border-weak-base));
+}
+
+.enterprise-account {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 180px;
+  flex: 0 1 auto;
+}
+
+.enterprise-account-toolbar--native {
+  height: 0;
+  padding: 0;
+  border: 0;
+}
+
+.enterprise-account--native {
+  justify-content: flex-end;
+  width: 100%;
+  max-width: none;
+  height: 0;
+}
+
+.enterprise-account--native .enterprise-account-trigger {
+  width: 0;
+  min-height: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.enterprise-account-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-foreground, var(--text-base));
+  font: inherit;
+  font-size: var(--chipmate-font-size-13, 13px);
+  cursor: pointer;
+}
+
+.enterprise-account-trigger:hover,
+.enterprise-account-trigger[data-expanded] {
+  background: var(--vscode-toolbar-hoverBackground, var(--surface-base-hover));
+}
+
+.enterprise-account-trigger:focus-visible,
+.enterprise-account-menu button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, var(--border-focus));
+  outline-offset: 1px;
+}
+
+.enterprise-account-trigger > .codicon {
+  flex: 0 0 16px;
+  font-size: 16px;
+}
+
+.enterprise-account-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.enterprise-account-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  color: var(--vscode-charts-yellow, #d7aa5c);
+  font-variant-numeric: tabular-nums;
+}
+
+.enterprise-account-status .codicon-circle-filled {
+  font-size: 8px;
+}
+
+.enterprise-account-status[data-error],
+.enterprise-account-menu [data-error],
+.enterprise-account-error {
+  color: var(--vscode-errorForeground, var(--text-critical-base));
+}
+
+[data-component="popover-content"].enterprise-account-menu {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  width: min(280px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  padding: 0;
+  border: 1px solid var(--vscode-widget-border, var(--border-base));
+  border-radius: 6px;
+  background: var(--vscode-editorWidget-background, var(--surface-raised-base));
+  color: var(--vscode-foreground, var(--text-base));
+  box-shadow: 0 8px 24px var(--vscode-widget-shadow, #0005);
+  font-family: var(--vscode-font-family, inherit);
+  font-size: var(--chipmate-font-size-14, 14px);
+  line-height: 1.5;
+}
+
+.enterprise-account-menu [data-slot="popover-body"] {
+  padding: 0;
+}
+
+.enterprise-account-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 20px;
+  padding: 18px 0;
+  border-bottom: 1px solid var(--vscode-panel-border, var(--border-weak-base));
+}
+
+.enterprise-account-identity > .codicon {
+  flex: 0 0 32px;
+  font-size: 28px;
+}
+
+.enterprise-account-identity > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.enterprise-account-identity strong {
+  font-size: var(--chipmate-font-size-18, 18px);
+  font-weight: 600;
+}
+
+.enterprise-account-identity > div > span,
+.enterprise-account-last-sync {
+  color: var(--vscode-descriptionForeground, var(--text-weak));
+}
+
+.enterprise-account-report {
+  margin: 0 20px;
+  padding: 14px 0 16px;
+  border-bottom: 1px solid var(--vscode-panel-border, var(--border-weak-base));
+}
+
+.enterprise-account-report h2 {
+  margin: 0 0 12px;
+  font-size: inherit;
+  font-weight: 500;
+}
+
+.enterprise-account-report dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.enterprise-account-report dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.enterprise-account-report dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.enterprise-account-last-sync,
+.enterprise-account-error {
+  margin: 10px 0 12px;
+  overflow-wrap: anywhere;
+}
+
+[data-component="button"].enterprise-account-sync {
+  justify-content: center;
+  width: 100%;
+  min-height: 36px;
+  font-size: inherit;
+  border-radius: 4px;
+  background: var(--vscode-button-background, var(--button-primary-base));
+  color: var(--vscode-button-foreground, var(--text-on-brand-base));
+}
+
+[data-component="button"].enterprise-account-sync:hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground, var(--button-primary-hover));
+}
+
+[data-component="button"].enterprise-account-logout {
+  display: flex;
+  justify-content: flex-start;
+  gap: 10px;
+  box-sizing: border-box;
+  width: calc(100% - 24px);
+  min-height: 36px;
+  margin: 8px 12px;
+  padding: 6px 8px;
+  color: var(--vscode-descriptionForeground, var(--text-weak));
+  font-size: inherit;
+}
+
+@media (max-width: 520px) {
+  .enterprise-account-identity,
+  .enterprise-account-report {
+    margin-inline: 12px;
+  }
+
+  [data-component="button"].enterprise-account-logout {
+    gap: 8px;
+    padding-inline: 4px;
+  }
+}
+
+@media (forced-colors: active) {
+  .enterprise-account-trigger,
+  [data-component="popover-content"].enterprise-account-menu {
+    border-color: ButtonText;
+  }
+}

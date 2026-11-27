@@ -5,11 +5,13 @@
  * Main chat container that combines all chat components
  */
 
+import type { TextSelection } from "../../../../src/shared/text-selections"
 import { TurnChangesProvider } from "../../context/turn-changes"
 import { TurnChangesDock } from "./TurnChangesDock"
 import { type Component, type JSX, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { Button } from "@chipmate/chipmate-ui/button"
 import { Icon } from "@chipmate/chipmate-ui/icon"
+import { IconButton } from "@chipmate/chipmate-ui/icon-button"
 import { Spinner } from "@chipmate/chipmate-ui/dynamic-spinner"
 import { Tooltip } from "@chipmate/chipmate-ui/tooltip"
 import { showToast } from "@chipmate/chipmate-ui/toast"
@@ -34,9 +36,6 @@ import { TranscriptSearchProvider } from "../../context/transcript-search"
 import { isPromptBlocked, isSuggesting, isQuestioning } from "./prompt-input-utils"
 import { showTabStrip } from "../../utils/local-tabs"
 import { canUseSidebarSessionActions } from "../../utils/internal-offline-ui"
-import { useDeepSeekHarness } from "../../context/deepseek-harness"
-import { DeepSeekHarnessComposer, DeepSeekHarnessConversation } from "../deepseek-harness/DeepSeekHarnessConversation"
-import { DeepSeekHarnessTaskHeader } from "../deepseek-harness/DeepSeekHarnessTaskHeader"
 import { useSessionSurface } from "../../context/session-surface"
 import type { SessionSurfacePhase } from "../../../../src/shared/session-surface"
 
@@ -47,10 +46,12 @@ interface ChatViewProps {
   forkState?: { sessionID: string; afterMessageID?: string; state: "pending" | "slow" }
   onForkSession?: (sessionId: string) => void
   readonly?: boolean
+  active?: boolean
   /** When true, show the "Continue in Worktree" button. Defaults to true in the sidebar. */
   continueInWorktree?: boolean
   promptBoxId?: string
   pendingSessionID?: string
+  answerSelection?: boolean
   emptyState?: () => JSX.Element
 }
 
@@ -62,7 +63,6 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const server = useServer()
   const tabs = useLocalTabs()
   const requirements = useAgentRequirements()
-  const deepSeekHarness = useDeepSeekHarness()
   const surface = useSessionSurface()
   // Show "Show Changes" only in the standalone sidebar, not inside Agent Manager
   const isSidebar = () => surface.kind() === "sidebar" && worktreeMode === undefined
@@ -71,8 +71,50 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   // Show "Continue in Worktree": only when explicitly enabled via prop
   const canContinueInWorktree = () => props.continueInWorktree === true
 
+  const [selectionRequest, setSelectionRequest] = createSignal<TextSelection>()
+  const [selectionTarget, setSelectionTarget] = createSignal<TextSelection>()
+  const navigateSelection = (selection: TextSelection) => setSelectionTarget({ ...selection })
   const id = () => session.currentSessionID()
-  const hasMessages = () => session.messages().length > 0
+  const [preparingSide, setPreparingSide] = createSignal<{ parent?: string; error?: string }>()
+  const boundSideParent = createMemo(() => session.sessions().find((item) => item.id === id())?.sideChatParent)
+  const sideParent = () => boundSideParent() ?? preparingSide()?.parent
+  const canPredict = () => isSidebar() || (surface.kind() === "main-editor" && !worktreeMode && !!boundSideParent())
+  const sideAvailable = () => id() && !readonly() && !sideParent() && !worktreeMode && !props.pendingSessionID
+  const [selection, setSelection] = createSignal("")
+  const [opening, setOpening] = createSignal(false)
+  const [sideError, setSideError] = createSignal("")
+  onCleanup(vscode.onMessage((message) => {
+    if (message.type === "sideChat.preparing") setPreparingSide(message.parent ? message : undefined)
+    if ((message.type === "sideChat.opened" || message.type === "sideChat.failed") && message.sessionID === id()) {
+      setOpening(false)
+      setSideError(message.type === "sideChat.failed" ? message.message : "")
+    }
+    if (message.type === "connectionState" && message.state !== "connected") setOpening(false)
+  }))
+  createEffect(() => {
+    id()
+    setSideError("")
+    setSelection("")
+    setOpening(false)
+  })
+  const openSide = (quote?: string) => {
+    const sessionID = id()
+    if (!sessionID || opening()) return
+    setOpening(true)
+    setSideError("")
+    vscode.postMessage({ type: "sideChat.open", sessionID, selection: quote })
+    setSelection("")
+  }
+  const selectForSide = (event: MouseEvent | KeyboardEvent) => {
+    if (!sideAvailable()) return
+    const current = window.getSelection()
+    const element = current?.anchorNode?.parentElement
+    const detail = current?.toString().trim()
+    const message = element?.closest('[data-message-role="assistant"]')
+    setSelection(detail && message && event.currentTarget instanceof HTMLElement && event.currentTarget.contains(message)
+      && message.contains(current!.focusNode) ? detail.slice(0, 4_000) : "")
+  }
+  const hasMessages = () => (sideParent() ? session.visibleMessages() : session.messages()).length > 0
   const idle = () => session.status() !== "busy"
 
   // "Continue in Worktree" state
@@ -118,9 +160,10 @@ export const ChatView: Component<ChatViewProps> = (props) => {
     onCleanup(() => window.removeEventListener("focus", focusWindow))
     const handler = (e: KeyboardEvent) => {
       if (readonly()) return
-      if (e.key !== "Escape" || (!session.submitting() && session.status() === "idle") || e.defaultPrevented) return
+      const pending = surface.pendingSubmission()
+      if (e.key !== "Escape" || (!pending && !session.submitting(pendingSessionID()) && session.status() === "idle") || e.defaultPrevented) return
       e.preventDefault()
-      session.abort()
+      session.abort(pendingSessionID(), pending)
     }
     document.addEventListener("keydown", handler)
     onCleanup(() => document.removeEventListener("keydown", handler))
@@ -384,57 +427,103 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   )
 
   return (
-    <TurnChangesProvider enabled={!deepSeekHarness.active()}>
-    <TranscriptSearchProvider>
-      <div
-        ref={chatRef}
-        onPointerDown={focused}
-        onFocusIn={focused}
-        class="chat-view"
-        classList={{ "chat-view--surface-deleted": surface.state()?.phase === "deleted" }}
-        data-ui="qa-shell"
-      >
-        <Show when={isSidebar() && !props.readonly && tabs && showTabStrip(tabs.ids())}>
-          <SessionTabStrip />
-        </Show>
-        <Show when={deepSeekHarness.active()} fallback={<TaskHeader readonly={readonly()} navigation={!readonly()} />}>
-          <DeepSeekHarnessTaskHeader />
-        </Show>
-        <SessionSurfaceBanner readonly={props.readonly === true} />
-        <div class="chat-messages-wrapper" data-ui="qa-conversation">
-          <div class="chat-messages">
-            <Show
-              when={!readonly() && !deepSeekHarness.active() && requirements.visible()}
-              fallback={
-                <Show
-                  when={deepSeekHarness.active()}
-                  fallback={
-                    <MessageList
-                      onSelectSession={props.onSelectSession}
-                      onShowHistory={props.onShowHistory}
-                      onForkMessage={props.onForkMessage}
-                      forkState={props.forkState}
-                      questions={standaloneQuestions}
-                      suggestions={standaloneSuggestions}
-                      readonly={readonly()}
-                      emptyState={props.emptyState}
-                      announce={isSidebar()}
-                      sessionID={pendingSessionID}
-                    />
-                  }
-                >
-                  <DeepSeekHarnessConversation />
+    <TurnChangesProvider>
+      <TranscriptSearchProvider>
+        <div
+          ref={chatRef}
+          onPointerDown={focused}
+          onFocusIn={focused}
+          class="chat-view"
+          classList={{ "chat-view--surface-deleted": surface.state()?.phase === "deleted" }}
+          data-ui="qa-shell"
+        >
+          <Show when={isSidebar() && !props.readonly && tabs && showTabStrip(tabs.ids())}>
+            <SessionTabStrip />
+          </Show>
+          <TaskHeader active={props.active} readonly={readonly()} navigation={!readonly()} />
+          <SessionSurfaceBanner readonly={props.readonly === true} side={!!sideParent()} />
+          <Show when={preparingSide()}>
+            {(status) => (
+              <div role={status().error ? "alert" : "status"}>
+                {status().error ?? language.t("chat.side.opening")}
+                <Show when={status().error}>
+                  <button type="button" onClick={() => vscode.postMessage({ type: "sideChat.retry" })}>
+                    {language.t("chat.side.retry")}
+                  </button>
                 </Show>
-              }
-            >
-              <AgentRequirements />
+              </div>
+            )}
+          </Show>
+          <Show when={sideParent()}>
+            {(parent) => (
+              <div class="side-chat-parent">
+                {language.t("chat.side.parent")} · {session.sessions().find((item) => item.id === parent())?.title ?? language.t("chat.side.parentFallback")}
+              </div>
+            )}
+          </Show>
+          <Show when={surface.restoring() || tabs?.waitingForSelection()}>
+            <div role="status">正在恢复输入框</div>
+          </Show>
+          <Show when={surface.bindingFailed()}>
+            <div role="status">输入框暂未恢复 <Button variant="ghost" size="small" onClick={surface.retryBinding}>重试</Button></div>
+          </Show>
+          <div class="chat-messages-wrapper" classList={{ "has-side-chat-rail": !!sideAvailable() }} data-ui="qa-conversation">
+            <div class="chat-messages" onMouseUp={selectForSide} onKeyUp={selectForSide}>
+              <Show
+                when={!readonly() && requirements.visible()}
+                fallback={
+                  <MessageList
+                    onSelectSession={props.onSelectSession}
+                    onShowHistory={props.onShowHistory}
+                    onForkMessage={props.onForkMessage}
+                    forkState={props.forkState}
+                    questions={standaloneQuestions}
+                    suggestions={standaloneSuggestions}
+                    readonly={readonly()}
+                    emptyState={props.emptyState}
+                    announce={isSidebar()}
+                    sessionID={pendingSessionID}
+                    onSelectText={props.answerSelection && !readonly() ? setSelectionRequest : undefined}
+                    selectionTarget={selectionTarget()}
+                  />
+                }
+              >
+                <AgentRequirements />
+              </Show>
+            </div>
+            <Show when={sideAvailable()}>
+              <div class="side-chat-rail">
+                <IconButton
+                  icon="side-chat"
+                  iconSize="small"
+                  size="small"
+                  variant="ghost"
+                  aria-label={language.t("chat.side.open")}
+                  aria-busy={opening()}
+                  disabled={opening()}
+                  onClick={() => openSide()}
+                />
+              </div>
             </Show>
           </div>
-        </div>
 
-        <Show when={dock()}>
-          <div class="chat-input" data-ui="qa-dock">
-            <Show when={!deepSeekHarness.active()}>
+          <Show when={opening()}>
+            <div role="status">{language.t("chat.side.opening")}</div>
+          </Show>
+          <Show when={sideError()}>
+            <div role="alert">{language.t("chat.side.failed")} {sideError()}</div>
+          </Show>
+
+          <Show when={selection() && sideAvailable()}>
+            <div class="side-chat-selection">
+              <Button size="small" variant="ghost" disabled={opening()} onClick={() => openSide(selection())}>
+                {language.t("chat.side.ask")}
+              </Button>
+            </div>
+          </Show>
+
+          <Show when={dock()}>
+            <div class="chat-input" data-ui="qa-dock">
               <PermissionDialogController
                 request={() => (readonly() ? undefined : highRiskPermission())}
                 responding={(permissionId) => session.respondingPermissions().has(permissionId)}
@@ -464,25 +553,25 @@ export const ChatView: Component<ChatViewProps> = (props) => {
               <Show when={!readonly() && idle() && !blocked() && hasActions(hasMessages())}>
                 {renderActions(hasMessages())}
               </Show>
-              <Show when={!readonly() && !deepSeekHarness.active()}>
+              <Show when={!readonly()}>
                 <TurnChangesDock />
                 <PromptInput
+                  predictionEnabled={canPredict()}
                   blocked={blocked}
                   blockedReason={requirementReason}
                   suggesting={suggesting}
                   questioning={questioning}
                   boxId={props.promptBoxId}
                   pendingSessionID={pendingSessionID()}
+                  selectionRequest={selectionRequest()}
+                  onSelectionHandled={() => setSelectionRequest(undefined)}
+                  onNavigateSelection={props.answerSelection ? navigateSelection : undefined}
                 />
               </Show>
-            </Show>
-            <Show when={!readonly() && deepSeekHarness.active()}>
-              <DeepSeekHarnessComposer />
-            </Show>
-          </div>
-        </Show>
-      </div>
-    </TranscriptSearchProvider>
+            </div>
+          </Show>
+        </div>
+      </TranscriptSearchProvider>
     </TurnChangesProvider>
   )
 }
@@ -496,14 +585,16 @@ type SurfaceStatusKey =
   | "session.surface.owner.main"
   | "session.surface.mirror"
 
-const SessionSurfaceBanner: Component<{ readonly: boolean }> = (props) => {
+const SessionSurfaceBanner: Component<{ readonly: boolean; side?: boolean }> = (props) => {
   const surface = useSessionSurface()
   const server = useServer()
+  const vscode = useVSCode()
   const language = useLanguage()
   const mirrored = () =>
-    !props.readonly && !!surface.state() && !surface.canMutate() && surface.state()?.phase !== "deleted"
-  const visible = () => surface.kind() === "main-editor" || mirrored()
+    !props.readonly && !!surface.state() && !surface.canMutate() && surface.state()?.phase !== "deleted" && !surface.state()?.storageMaintenance
+  const visible = () => (!props.side && (surface.kind() === "main-editor" || mirrored())) || surface.state()?.storageMaintenance
   const status = () =>
+    surface.state()?.storageMaintenance ? language.t("session.surface.status.storageMaintenance") :
     language.t(
       surfaceStatusKey(
         surface.kind() === "main-editor" && surface.state()?.phase === "sidebar"
@@ -522,6 +613,11 @@ const SessionSurfaceBanner: Component<{ readonly: boolean }> = (props) => {
             {status()}
           </span>
           <div class="session-surface-actions">
+            <Show when={surface.kind() === "main-editor" && !surface.canMutate() && server.connectionState() === "error"}>
+              <Button variant="ghost" size="small" onClick={() => vscode.postMessage({ type: "retryConnection" })}>
+                {language.t("common.retry")}
+              </Button>
+            </Show>
             <Show when={mirrored()}>
               <Button variant="ghost" size="small" onClick={surface.focusOwner}>
                 {language.t("session.surface.focusMain")}

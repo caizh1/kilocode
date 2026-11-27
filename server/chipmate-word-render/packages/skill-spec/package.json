@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./node": "./src/node.ts"
+    "./node": "./src/node.ts",
+    "./paths": "./src/paths.ts",
+    "./archive-formats": "./src/archive-formats.ts"
   },
   "dependencies": {
     "yaml": "2.8.3"

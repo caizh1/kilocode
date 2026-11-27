@@ -121,7 +121,7 @@ const ModelsTab: Component = () => {
   }
 
   return (
-    <div>
+    <div class="settings-model-groups">
       <Card>
         <SettingsRow
           title={language.t("settings.providers.defaultModel.title")}
@@ -155,6 +155,7 @@ const ModelsTab: Component = () => {
         <SettingsRow
           title={language.t("settings.providers.subagentModel.title")}
           description={language.t("settings.providers.subagentModel.description")}
+          last
         >
           <div class="settings-model-controls">
             <ModelSelectorBase
@@ -180,6 +181,8 @@ const ModelsTab: Component = () => {
             </Show>
           </div>
         </SettingsRow>
+      </Card>
+      <Card>
         <SettingsRow
           title={language.t("settings.autocomplete.model.title")}
           description={language.t("settings.autocomplete.model.description")}
@@ -211,6 +214,7 @@ const ModelsTab: Component = () => {
               ? language.t("settings.models.speechToTextModel.description")
               : language.t("settings.models.speechToText.disabledDescription")
           }
+          last
         >
           <Tooltip
             value={language.t("settings.models.speechToText.disabledDescription")}
@@ -241,6 +245,8 @@ const ModelsTab: Component = () => {
             />
           </Tooltip>
         </SettingsRow>
+      </Card>
+      <Card>
         <SettingsRow
           title={language.t("settings.models.hidePromptTraining.title")}
           description={language.t("settings.models.hidePromptTraining.description")}
@@ -256,7 +262,7 @@ const ModelsTab: Component = () => {
         </SettingsRow>
       </Card>
 
-      <h4 style={{ "margin-top": "24px", "margin-bottom": "8px" }}>{language.t("settings.providers.modeModels")}</h4>
+      <h4 class="settings-model-modes-title">{language.t("settings.providers.modeModels")}</h4>
       <Card>
         <For each={allAgents()}>
           {(agent, index) => (

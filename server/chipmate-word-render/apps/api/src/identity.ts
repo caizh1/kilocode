@@ -65,6 +65,7 @@ export class IdentityError extends Error {
     readonly code: string,
     message: string,
     readonly retryAfter?: string,
+    readonly refreshState?: "unchanged",
   ) {
     super(message)
   }
@@ -294,27 +295,27 @@ export class Identity {
   }
 
   async refresh(refreshToken: string): Promise<TokenPair> {
-    const accessToken = randomToken()
-    const nextRefresh = randomToken()
-    const now = iso(this.now())
-    const result = await this.db.rotateRefreshToken({
-      hash: hash(refreshToken),
-      now,
-      nextAccessHash: hash(accessToken),
-      nextAccessExpiresAt: iso(this.now() + ACCESS),
-      nextRefreshHash: hash(nextRefresh),
-      nextRefreshExpiresAt: iso(this.now() + REFRESH),
-    })
-    if (result.state !== "ok") {
-      throw new IdentityError(401, "SESSION_EXPIRED", `刷新令牌不可用：${result.state}`)
-    }
+    const lookup = await this.db.inspectRefreshToken({ hash: hash(refreshToken), now: iso(this.now()) })
+    if (lookup.state !== "ok") throw new IdentityError(401, "SESSION_EXPIRED", `刷新令牌不可用：${lookup.state}`)
     try {
-      await this.reverify(result.token.subject)
-      await this.db.updateTokenFamilyAuthorization(result.token.familyId, await this.db.isAdministrator(result.token.subject))
+      await this.reverify(lookup.token.subject)
     } catch (err) {
-      await this.db.revokeTokenFamily(result.token.familyId, now)
+      if (err instanceof IdentityError && err.status >= 500)
+        throw new IdentityError(err.status, err.code, err.message, err.retryAfter, "unchanged")
+      if (err instanceof IdentityError && (err.status === 401 || err.status === 403))
+        await this.db.revokeTokenFamily(lookup.token.familyId, iso(this.now()))
       throw err
     }
+    const accessToken = randomToken()
+    const nextRefresh = randomToken()
+    const now = this.now()
+    const result = await this.db.rotateRefreshToken({
+      hash: hash(refreshToken), now: iso(now), subject: lookup.token.subject,
+      userId: lookup.token.user.id, authRevision: lookup.token.authRevision,
+      nextAccessHash: hash(accessToken), nextAccessExpiresAt: iso(now + ACCESS),
+      nextRefreshHash: hash(nextRefresh), nextRefreshExpiresAt: iso(now + REFRESH),
+    })
+    if (result.state !== "ok") throw new IdentityError(401, "SESSION_EXPIRED", `刷新令牌不可用：${result.state}`)
     return pair(accessToken, nextRefresh, result.token.user)
   }
 
@@ -567,7 +568,7 @@ export class Identity {
 export function sendIdentityError(reply: FastifyReply, err: unknown) {
   if (err instanceof IdentityError) {
     if (err.retryAfter) reply.header("retry-after", err.retryAfter)
-    return reply.code(err.status).send({ ok: false, code: err.code, message: err.message })
+    return reply.code(err.status).send({ ok: false, code: err.code, message: err.message, ...(err.refreshState ? { refreshState: err.refreshState } : {}) })
   }
   throw err
 }

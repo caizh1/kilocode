@@ -58,7 +58,11 @@ function run<A>(dir: string, body: (snapshot: Snapshot.Interface) => Effect.Effe
       const value = yield* body(snapshot)
       const gitdir = path.join(Global.Path.data, "snapshot", Instance.project.id, Hash.fast(Instance.worktree))
       return { value, gitdir }
-    }).pipe(provideInstance(dir), Effect.provide(AppNodeBuilder.build(Snapshot.node)), Effect.provide(testInstanceStoreLayer)),
+    }).pipe(
+      provideInstance(dir),
+      Effect.provide(AppNodeBuilder.build(Snapshot.node)),
+      Effect.provide(testInstanceStoreLayer),
+    ),
   )
 }
 
@@ -366,7 +370,9 @@ test("interrupted seed removes borrowed state after source gc", async () => {
             ),
           )
       const git = (cmd: string[], opts?: { cwd?: string; env?: Record<string, string>; stdin?: string }) => {
-        const read = cmd[1] === gitdir && cmd.includes("read-tree") && cmd.at(-1) !== "--empty"
+        // 在固定源对象之后阻塞首次索引操作，覆盖完整重建和安全复用两条路径。
+        const read =
+          cmd[1] === gitdir && ((cmd.includes("read-tree") && cmd.at(-1) !== "--empty") || cmd.includes("ls-files"))
         if (read) return Deferred.succeed(reached, undefined).pipe(Effect.andThen(Effect.never))
         return raw(cmd, opts)
       }
@@ -401,6 +407,134 @@ test("interrupted seed removes borrowed state after source gc", async () => {
     await expect(fs.access(file)).rejects.toThrow()
   }
 })
+
+test("安全复用源索引属性，重置过滤器及隐藏修改标记", async () => {
+  const init = async (dir: string) => {
+    // 固定源仓库与快照仓库的内容语义，避免平台默认值影响验收。
+    await $`git config core.autocrlf false`.cwd(dir).quiet()
+    await $`git config core.symlinks true`.cwd(dir).quiet()
+    await $`git config filter.snapshot-keep.clean "tr a-z A-Z"`.cwd(dir).quiet()
+    await $`git config filter.snapshot-keep.smudge cat`.cwd(dir).quiet()
+    await Filesystem.write(path.join(dir, ".gitattributes"), "*.flt filter=snapshot-keep\n")
+    await Filesystem.write(path.join(dir, "plain.txt"), "plain\n")
+    await Filesystem.write(path.join(dir, "filtered.flt"), "filtered\n")
+    await Filesystem.write(path.join(dir, "assume.txt"), "assume\n")
+    await Filesystem.write(path.join(dir, "skip.txt"), "skip\n")
+    await $`git add .`.cwd(dir).quiet()
+    await $`git commit -m baseline`.cwd(dir).quiet()
+    await $`git update-index --assume-unchanged assume.txt`.cwd(dir).quiet()
+    await $`git update-index --skip-worktree skip.txt`.cwd(dir).quiet()
+    await $`git status --porcelain`.cwd(dir).quiet()
+  }
+  const seed = (dir: string, gitdir: string, init = true) =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const process = yield* AppProcess.Service
+        const fsys = yield* FSUtil.Service
+        const git = (cmd: string[], opts?: { cwd?: string; env?: Record<string, string>; stdin?: string }) =>
+          process
+            .run(ChildProcess.make("git", cmd, { cwd: opts?.cwd, env: opts?.env, extendEnv: true }), {
+              stdin: opts?.stdin,
+            })
+            .pipe(
+              Effect.map((result) => ({
+                code: ChildProcessSpawner.ExitCode(result.exitCode),
+                text: result.stdout.toString("utf8"),
+                stderr: result.stderr.toString("utf8"),
+              })),
+              Effect.catch((err) =>
+                Effect.succeed({ code: ChildProcessSpawner.ExitCode(1), text: "", stderr: String(err) }),
+              ),
+            )
+        if (init) yield* Effect.promise(() => $`git init --bare ${gitdir}`.quiet())
+        const out: ChipMateSnapshotSeed.Output = yield* ChipMateSnapshotSeed.seed({
+          dir,
+          worktree: dir,
+          gitdir,
+          limit: 2 * 1024 * 1024,
+          git,
+          fs: fsys,
+        })
+        return out
+      }).pipe(Effect.provide(infra)),
+    )
+  const dirty = async (dir: string, gitdir: string) =>
+    (await $`git --git-dir=${gitdir} --work-tree=${dir} diff-files --name-only -z`.text())
+      .split("\0")
+      .filter(Boolean)
+      .sort()
+
+  await using trusted = await tmpdir({ git: true, init })
+  await using root = await tmpdir()
+  const kept = path.join(root.path, "kept.git")
+  expect((await seed(trusted.path, kept)).source).toBeTruthy()
+  // 只有内容过滤器或隐藏修改标记相关的条目需要重新检查内容。
+  expect(await dirty(trusted.path, kept)).toEqual(["assume.txt", "filtered.flt", "skip.txt"])
+  expect(
+    (await $`git --git-dir=${kept} ls-files -v`.text()).split("\n").filter((line) => !line.startsWith("H ")),
+  ).toEqual([""])
+
+  // 快照仓库也拥有相同过滤器时，保留对应文件的属性缓存。
+  await using shared = await tmpdir({ git: true, init })
+  const same = path.join(root.path, "same.git")
+  await $`git init --bare ${same}`.quiet()
+  await $`git --git-dir=${same} config filter.snapshot-keep.clean "tr a-z A-Z"`.quiet()
+  await $`git --git-dir=${same} config filter.snapshot-keep.smudge cat`.quiet()
+  expect((await seed(shared.path, same, false)).source).toBeTruthy()
+  expect(await dirty(shared.path, same)).toEqual(["assume.txt", "skip.txt"])
+
+  // 行尾转换及私有属性配置不满足安全条件，必须退回完整核对。
+  const everything = [".gitattributes", "assume.txt", "filtered.flt", "plain.txt", "skip.txt"]
+  await using converted = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      await init(dir)
+      await $`git config core.autocrlf true`.cwd(dir).quiet()
+    },
+  })
+  const cold = path.join(root.path, "cold.git")
+  expect((await seed(converted.path, cold)).source).toBeTruthy()
+  expect(await dirty(converted.path, cold)).toEqual(everything)
+
+  await using local = await tmpdir({
+    git: true,
+    init: async (dir) => {
+      await init(dir)
+      await Filesystem.write(path.join(dir, "local-attributes"), "plain.txt filter=snapshot-keep\n")
+      await $`git add local-attributes`.cwd(dir).quiet()
+      await $`git commit -m attributes`.cwd(dir).quiet()
+      await $`git config core.attributesFile local-attributes`.cwd(dir).quiet()
+    },
+  })
+  const hidden = path.join(root.path, "hidden.git")
+  expect((await seed(local.path, hidden)).source).toBeTruthy()
+  expect(await dirty(local.path, hidden)).toEqual([...everything, "local-attributes"].sort())
+
+  // 模拟低时间精度文件系统：同一时间戳内等长改写，源 Git 依赖索引时间检测竞争修改。
+  await using racy = await tmpdir({ git: true })
+  await $`git config core.trustctime false`.cwd(racy.path).quiet()
+  await $`git config core.checkStat minimal`.cwd(racy.path).quiet()
+  const note = path.join(racy.path, "note.txt")
+  const moment = Math.floor(Date.now() / 1000) - 5
+  await fs.writeFile(note, "before\n")
+  await fs.utimes(note, moment, moment)
+  await $`git add note.txt`.cwd(racy.path).quiet()
+  const index = path.join(racy.path, ".git", "index")
+  await fs.utimes(index, moment, moment)
+  await fs.writeFile(note, "after!\n")
+  await fs.utimes(note, moment, moment)
+  const original = await fs.readFile(index)
+  expect((await $`git diff-files --name-only`.cwd(racy.path).text()).trim()).toBe("note.txt")
+  const copied = path.join(root.path, "racy.git")
+  await $`git init --bare ${copied}`.quiet()
+  await $`git --git-dir=${copied} config core.trustctime false`.quiet()
+  await $`git --git-dir=${copied} config core.checkStat minimal`.quiet()
+  expect((await seed(racy.path, copied, false)).source).toBeTruthy()
+  expect(await dirty(racy.path, copied)).toEqual(["note.txt"])
+  await $`git --git-dir=${copied} --work-tree=${racy.path} add --all`.cwd(racy.path).quiet()
+  expect(await $`git --git-dir=${copied} show :note.txt`.text()).toBe("after!\n")
+  expect(await fs.readFile(index)).toEqual(original)
+}, 35_000)
 
 test("regular seed falls back for subdirectory sessions", async () => {
   await using tmp = await tmpdir({

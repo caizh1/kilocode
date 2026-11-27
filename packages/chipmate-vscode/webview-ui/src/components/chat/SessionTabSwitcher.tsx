@@ -25,7 +25,7 @@ interface SessionTabSwitcherProps {
     pending: string
     busy: string
   }
-  onSelect: (id: string) => void
+  onSelect: (id: string, event?: MouseEvent | KeyboardEvent) => void
   onRestore: () => void
   onClose: (id: string) => void
   defaultOpen?: boolean
@@ -50,9 +50,9 @@ export const SessionTabSwitcher: Component<SessionTabSwitcherProps> = (props) =>
     if (open()) focus(true)
   })
 
-  const select = (item: SessionTabSwitcherItem) => {
+  const select = (item: SessionTabSwitcherItem, event?: MouseEvent | KeyboardEvent) => {
     setOpen(false)
-    props.onSelect(item.id)
+    props.onSelect(item.id, event)
     // Restore the prompt after the closing popover finishes its current event.
     queueMicrotask(props.onRestore)
   }
@@ -78,7 +78,7 @@ export const SessionTabSwitcher: Component<SessionTabSwitcherProps> = (props) =>
     if (!value) return
     if (event.key === "Enter") {
       event.preventDefault()
-      select(value)
+      select(value, event)
       return
     }
     if (event.key !== "Delete" && event.key !== "Backspace") return
@@ -137,8 +137,8 @@ export const SessionTabSwitcher: Component<SessionTabSwitcherProps> = (props) =>
             search={{ placeholder: props.labels.search, autofocus: true }}
             onKeyEvent={key}
             onMove={(item) => setNotice(item ? item.title : "")}
-            onSelect={(item) => {
-              if (item) select(item)
+            onSelect={(item, _, event) => {
+              if (item) select(item, event)
             }}
             itemWrapper={wrap}
           >

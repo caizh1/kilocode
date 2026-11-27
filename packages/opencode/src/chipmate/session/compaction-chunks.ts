@@ -12,6 +12,7 @@ import { Token } from "@/util/token"
 import * as Log from "@opencode-ai/core/util/log"
 import { Database } from "@opencode-ai/core/database/database"
 import { ChipMateCompactionDiagnostics } from "./compaction-diagnostics"
+import type { ChipMateCompactionStatus } from "./compaction-status"
 
 type Update = <T extends MessageV2.Part>(part: T) => Effect.Effect<T>
 type UpdateMessage = <T extends MessageV2.Info>(msg: T) => Effect.Effect<T>
@@ -96,6 +97,7 @@ export namespace ChipMateCompactionChunks {
   }
 
   type Output = AttemptResult
+  type Failure = Extract<Output, { kind: "failure" }>
 
   type Deps = {
     processors: SessionProcessor.Interface
@@ -117,6 +119,7 @@ export namespace ChipMateCompactionChunks {
     updateMessage: UpdateMessage
     updatePart: Update
     onProgress?: (progress: Progress) => Effect.Effect<void>
+    onRateLimit?: ChipMateCompactionStatus.RateLimit
   }
 
   export type Replay = {
@@ -181,6 +184,8 @@ export namespace ChipMateCompactionChunks {
                 result.value,
               ].join("\n\n"),
             },
+            ...input.replay.parts.filter((part) => input.sessionID.startsWith("ses_colleague_") &&
+              part.type === "file" && MessageV2.isMedia(part.mime)),
           ],
         },
       } as const
@@ -735,6 +740,7 @@ export namespace ChipMateCompactionChunks {
         sessionID: input.sessionID,
         model: mdl,
         billing: input.billing,
+        compactionRateLimit: input.onRateLimit,
       })
       const opts = input.agent.options
       // agent.options feeds into providerOptions; strip maxOutputTokens
@@ -821,7 +827,7 @@ export namespace ChipMateCompactionChunks {
       depth?: number
       onSplit?: () => Effect.Effect<void>
     },
-  ): Effect.Effect<AttemptResult<string[]>, never, Database.Service> {
+  ): Effect.Effect<AttemptResult<string[]>, Failure, Database.Service> {
     return Effect.gen(function* () {
       const result = yield* run({
         ...input,
@@ -829,6 +835,7 @@ export namespace ChipMateCompactionChunks {
         diagnostic: { stage: input.stage, chunkIndex: input.index, chunkCount: input.total, depth: input.depth },
       })
       if (result.kind === "success") return { kind: "success", value: [result.value] } as const
+      if (input.onRateLimit && result.kind === "failure") return yield* Effect.fail(result)
       if (result.kind !== "context_overflow" || input.prepared.capacityKnown) return result
       const groups =
         input.prepared.atoms.length > 1
@@ -949,7 +956,7 @@ export namespace ChipMateCompactionChunks {
         kind: "success",
         value: outputs.flatMap((output) => (output.kind === "success" ? output.value : [])),
       } as const
-    })
+    }).pipe(Effect.catch((failure) => Effect.succeed(failure)))
   }
 
   function reduce(

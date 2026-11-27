@@ -1,0 +1,29 @@
+.schedule-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--text-weak, #99a6b4);
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+}
+.schedule-status[data-status="completed"],
+.schedule-status[data-status="enabled"] {
+  color: var(--vscode-testing-iconPassed, #79c997);
+}
+.schedule-status[data-status="paused"],
+.schedule-status[data-status="interrupted"] {
+  color: var(--vscode-editorWarning-foreground, #d6a74e);
+}
+.schedule-status[data-status="waiting"],
+.schedule-status[data-status="running"] {
+  color: var(--titanium-accent-strong, var(--vscode-textLink-foreground, #65b9e8));
+}
+.schedule-status[data-status="failed"] {
+  color: var(--vscode-errorForeground, #f48771);
+}

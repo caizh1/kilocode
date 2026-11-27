@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../enterprise-login"
 import path from "node:path"
 import * as vscode from "vscode"
 import type { FunctionTarget } from "./types"
@@ -225,7 +226,7 @@ export class VscodeCodeCommentPreviewHost implements CodeCommentPreviewHost {
   }
 
   registerCommand(command: string, run: () => void): vscode.Disposable {
-    return vscode.commands.registerCommand(command, run)
+    return registerEnterpriseCommand(command, run)
   }
 
   onDidCloseDiff(run: (originalKey: string, modifiedKey: string) => void): vscode.Disposable {

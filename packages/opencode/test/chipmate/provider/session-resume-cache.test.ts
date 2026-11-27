@@ -142,6 +142,15 @@ describe("MessageV2.toModelMessages + ProviderTransform cache continuity", () =>
     expect(opts.store).toBe(false)
   })
 
+  test("分享副本的 OpenAI 缓存键不超过 64 字符且稳定区分各会话", () => {
+    const model = openaiModel("gpt-6.1-terra")
+    const sessionID = "ses_colleague_" + "a".repeat(64)
+    const key = (id: string) => ProviderTransform.options({ model, sessionID: id }).promptCacheKey
+    expect(key(sessionID)).toMatch(/^[a-f0-9]{64}$/u)
+    expect(key(sessionID)).toBe(key(sessionID))
+    expect(key(sessionID)).not.toBe(key(sessionID.slice(0, -1) + "b"))
+    expect(key(base.sessionID)).toBe(base.sessionID)
+  })
 
   test("fixture-derived messages preserve transcript text exactly (claude fixture)", async () => {
     const model = openaiModel("gpt-5")

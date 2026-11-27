@@ -18,6 +18,9 @@ import { Client, type ClientOptions } from "@modelcontextprotocol/sdk/client/ind
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import { resolveStoredPath } from "@/chipmate/storage/resource" // chipmate_change
+import { ChipMateShutdown } from "@/chipmate/cli/shutdown" // chipmate_change
+import { boundMcpShutdown } from "@/chipmate/mcp-shutdown" // chipmate_change
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js"
 import {
   ListRootsRequestSchema,
@@ -359,10 +362,10 @@ const layer = Layer.effect(
       key: string,
       mcp: ConfigMCPV1.Info & { type: "local" },
     ) {
-      const [cmd, ...args] = mcp.command
+      const [cmd, ...args] = mcp.command.map(resolveStoredPath) // chipmate_change
       const finalArgs = ensureDockerRm(cmd, args) // chipmate_change
       const baseDir = yield* InstanceState.directory
-      const cwd = mcp.cwd ? path.resolve(baseDir, mcp.cwd) : baseDir
+      const cwd = resolveStoredPath(mcp.cwd ? path.resolve(baseDir, mcp.cwd) : baseDir) // chipmate_change
       const bridge = yield* EffectBridge.make() // chipmate_change - drain child stderr without writing over the TUI
       const transport = new StdioClientTransport({
         stderr: "pipe",
@@ -448,7 +451,7 @@ const layer = Layer.effect(
         const queue = [pid]
         for (let index = 0; index < queue.length; index++) {
           const current = queue[index]
-          const handle = yield* spawner.spawn(ChildProcess.make("pgrep", ["-P", String(current)], { stdin: "ignore" }))
+          const handle = yield* spawner.spawn(ChildProcess.make("pgrep", ["-P", String(current)], { stdin: "ignore", forceKillAfter: ChipMateShutdown.sharedEditorStopping() ? "1 second" : undefined })) // chipmate_change
           const text = yield* Stream.mkString(Stream.decodeText(handle.stdout))
           yield* handle.exitCode
           for (const tok of text.split("\n")) {
@@ -566,14 +569,15 @@ const layer = Layer.effect(
                 Effect.gen(function* () {
                   const pid = client.transport instanceof StdioClientTransport ? client.transport.pid : null
                   if (typeof pid === "number") {
-                    const pids = yield* descendants(pid)
+                    const pids = yield* boundMcpShutdown(descendants(pid), "3 seconds", "退出时 MCP 子进程探测超时", []) // chipmate_change
                     for (const dpid of pids) {
                       try {
                         process.kill(dpid, "SIGTERM")
                       } catch {}
                     }
                   }
-                  yield* Effect.tryPromise(() => client.close()).pipe(Effect.ignore)
+                  const close = Effect.tryPromise(() => client.close()).pipe(Effect.ignore) // chipmate_change
+                  yield* boundMcpShutdown(close, "10 seconds", "退出时 MCP 连接关闭超时", undefined) // chipmate_change
                 }),
               { concurrency: "unbounded" },
             )

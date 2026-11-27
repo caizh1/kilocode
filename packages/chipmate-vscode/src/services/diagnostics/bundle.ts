@@ -1,3 +1,4 @@
+import { conversationReports } from "./conversation"
 import { createHash, randomUUID } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
 import { mkdir, lstat, readdir, unlink, rename } from "node:fs/promises"
@@ -61,15 +62,18 @@ export async function buildBundle(input: BundleInput, signal: AbortSignal): Prom
   }
   // 为状态和会话预留预算，优先保留错误及近期记录。
   let bytes = 0
+  const conversations = input.records.filter((record) => record.source.startsWith("conversation."))
+  const reserved = conversations.reduce((total, record) => total + Buffer.byteLength(JSON.stringify(record)) + 1, 0)
   const retained: DiagnosticRecord[] = []
-  for (const record of [...input.records].sort(
+  for (const record of input.records.filter((record) => !record.source.startsWith("conversation.")).sort(
     (a, b) => Number(b.level === "ERROR") - Number(a.level === "ERROR") || b.time.localeCompare(a.time),
   )) {
     const size = Buffer.byteLength(JSON.stringify(record)) + 1
-    if (bytes + size > 30 * 1024 * 1024) continue
+    if (bytes + size + reserved > 30 * 1024 * 1024) continue
     retained.push(record)
     bytes += size
   }
+  retained.push(...conversations)
   const trimmed = input.records.length - retained.length
   input = {
     ...input,
@@ -127,6 +131,8 @@ export async function buildBundle(input: BundleInput, signal: AbortSignal): Prom
     .join("\n")
     .slice(0, 15000)
   add("摘要.md", summary)
+  const reports = conversationReports(conversations, input.sources.filter((source) => source.name === "对话诊断链路").map((source) => source.message ?? ""))
+  if (reports.length) add("conversation-summary.md", reports.slice(0, 50).map((report) => report.text).join("\n\n"))
   add("环境.json", JSON.stringify(sanitize(input.environment, input.salt), null, 2))
   const sources = new Map<string, DiagnosticRecord[]>()
   for (const record of input.records) {

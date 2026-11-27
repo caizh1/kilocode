@@ -38,7 +38,9 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import { Database } from "@opencode-ai/core/database/database"
 import type { DeepMutable } from "@opencode-ai/core/schema"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
+import { providerCredentialOriginMatches } from "@opencode-ai/core/chipmate/provider-auth"
 import { ChipMateConfig } from "@/chipmate/config/config"
+import { readConsistentProviderState } from "@/chipmate/provider/config-transaction"
 import { Auth } from "@/auth"
 import { WorkspaceRef } from "@/effect/instance-ref"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -148,12 +150,14 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
     const fim = Effect.fn("ChipMateGatewayHttpApi.fim")(function* (ctx: { payload: typeof FimBody.Type }) {
       const target = resolveFimTarget(ctx.payload.provider, ctx.payload.model)
       const info = target.provider === "chipmate" ? yield* proxyAuth() : undefined
-      const token = yield* Effect.gen(function* () {
-        if (target.provider === "chipmate") return info?.token
-        const item = yield* auth.get(target.provider).pipe(Effect.mapError(() => new HttpApiError.Unauthorized({})))
-        if (item?.type === "api") return item.key
-        return DIRECT_FIM_ENV[target.provider].map((key) => process.env[key]).find(Boolean)
-      })
+      const item = target.provider === "chipmate"
+        ? undefined
+        : yield* auth.get(target.provider).pipe(Effect.mapError(() => new HttpApiError.Unauthorized({})))
+      const token = target.provider === "chipmate"
+        ? info?.token
+        : item?.type === "api"
+          ? item.key
+          : DIRECT_FIM_ENV[target.provider].map((key) => process.env[key]).find(Boolean)
 
       if (target.provider === "chipmate" && !info?.auth) return yield* Effect.fail(new HttpApiError.Unauthorized({}))
       if (!token) return yield* Effect.fail(new HttpApiError.Unauthorized({}))
@@ -166,12 +170,16 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
       const response = yield* Effect.promise(async () => {
         try {
           const run = async (url: string): Promise<Response> => {
+            if (item?.type === "api" && !providerCredentialOriginMatches(item, url)) {
+              return Response.json({ error: "FIM credential origin mismatch" }, { status: 401 })
+            }
             console.info(`[FIM] request provider=${target.provider} model=${target.model} url=${url}`)
             return fetch(url, {
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
                 Authorization: `Bearer ${token}`,
+                ...(process.env.CHIPMATE_PLATFORM === "vscode" ? { "x-chipmate-feature": "autocomplete", "x-chipmate-operation": crypto.randomUUID() } : {}),
                 ...(target.provider === "chipmate"
                   ? buildChipMateHeaders(undefined, { chipmateOrganizationId: info?.organizationId })
                   : {}),
@@ -253,37 +261,40 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
           },
         )
       }
-      const all = yield* providers.list()
-      const provider = Object.values(all).find((item) => item.id === ctx.payload.providerID)
-      if (!provider) {
-        return reject("provider-not-found", 400)
-      }
-      const model = provider && Object.values(provider.models).find((item) => item.id === ctx.payload.modelID)
-      if (!model || model.api.npm !== OPENAI_COMPATIBLE) {
-        return reject("provider-type-rejected", 400)
-      }
-
-      const option = typeof provider.options.baseURL === "string" ? completionURL(provider.options.baseURL) : undefined
-      const fallback = completionURL(model.api.url)
-      const url = option ?? fallback
-      const source = option ? "provider-options" : fallback ? "model-api" : "missing"
-      if (!url) {
-        return reject("base-url-missing", 400)
-      }
-
-      const headers: Record<string, string> = {
-        ...configHeaders(provider.options.headers),
-        ...model.headers,
-        "Content-Type": "application/json",
-      }
-      const authorized = Object.keys(headers).some((key) => key.toLowerCase() === "authorization")
-      const item = authorized
-        ? undefined
-        : yield* auth.get(ctx.payload.providerID).pipe(Effect.catch(() => Effect.succeed(undefined)))
+      const snapshot = yield* readConsistentProviderState(Effect.gen(function* () {
+        const all = yield* providers.list()
+        const provider = Object.values(all).find((item) => item.id === ctx.payload.providerID)
+        if (!provider) return { error: "provider-not-found" } as const
+        const model = Object.values(provider.models).find((item) => item.id === ctx.payload.modelID)
+        if (!model || model.api.npm !== OPENAI_COMPATIBLE) return { error: "provider-type-rejected" } as const
+        const option = typeof provider.options.baseURL === "string" ? completionURL(provider.options.baseURL) : undefined
+        const url = option ?? completionURL(model.api.url)
+        if (!url) return { error: "base-url-missing" } as const
+        const headers: Record<string, string> = {
+          ...configHeaders(provider.options.headers),
+          ...model.headers,
+          "Content-Type": "application/json",
+        }
+        const authorized = Object.keys(headers).some((key) => key.toLowerCase() === "authorization")
+        const item = authorized
+          ? undefined
+          : yield* auth.get(ctx.payload.providerID).pipe(Effect.catch(() => Effect.succeed(undefined)))
+        return { url, model: model.api.id, source: option ? "provider-options" : "model-api", headers, authorized, item } as const
+      }))
+      if (snapshot.error) return reject(snapshot.error, 400)
+      const { url, model, source, headers, authorized, item } = snapshot
       if (!authorized && (!item || item.type !== "api" || !item.key)) {
         return reject("auth-missing", 401, source)
       }
-      if (!authorized && item?.type === "api") headers.Authorization = `Bearer ${item.key}`
+      if (item?.type === "api") {
+        // 配置实例和磁盘凭据可处于不同代次。发送前按实际请求源再校验一次。
+        if (!providerCredentialOriginMatches(item, url)) return reject("auth-origin-mismatch", 401, source)
+        headers.Authorization = `Bearer ${item.key}`
+      }
+      if (process.env.CHIPMATE_PLATFORM === "vscode") {
+        headers["x-chipmate-feature"] = "autocomplete/qwen"
+        headers["x-chipmate-operation"] = crypto.randomUUID()
+      }
 
       const request = yield* HttpServerRequest.HttpServerRequest
       const signal =
@@ -297,7 +308,7 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
             headers,
             signal,
             body: JSON.stringify({
-              model: model.api.id,
+              model,
               // The rendered Qwen prompt already contains <|fim_suffix|>. OpenAI-compatible
               // legacy completion endpoints may reject even an empty top-level suffix field.
               prompt: ctx.payload.prefix,
@@ -367,7 +378,7 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
       const token = yield* Effect.gen(function* () {
         if (target.provider === "chipmate") return proxy?.token
         const item = yield* auth.get(target.provider).pipe(Effect.mapError(() => new HttpApiError.Unauthorized({})))
-        if (item?.type === "api") return item.key
+        if (item?.type === "api") return providerCredentialOriginMatches(item, target.url) ? item.key : undefined
         return DIRECT_EDIT_ENV[target.provider].map((key) => process.env[key]).find(Boolean)
       })
       if (target.provider === "chipmate" && !proxy?.auth) return yield* Effect.fail(new HttpApiError.Unauthorized({}))
@@ -399,6 +410,7 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
             headers: {
               "Content-Type": "application/json",
               Authorization: `Bearer ${token}`,
+                ...(process.env.CHIPMATE_PLATFORM === "vscode" ? { "x-chipmate-feature": "autocomplete", "x-chipmate-operation": crypto.randomUUID() } : {}),
               ...(target.provider === "chipmate"
                 ? buildChipMateHeaders(undefined, { chipmateOrganizationId: proxy?.organizationId })
                 : {}),
@@ -536,6 +548,7 @@ export const chipmateGatewayHandlers = HttpApiBuilder.group(InstanceHttpApi, "ga
 
       const headers: Record<string, string> = {
         Authorization: `Bearer ${token}`,
+                ...(process.env.CHIPMATE_PLATFORM === "vscode" ? { "x-chipmate-feature": "autocomplete", "x-chipmate-operation": crypto.randomUUID() } : {}),
         "Content-Type": "application/json",
       }
       const org = getOrganizationId(info)

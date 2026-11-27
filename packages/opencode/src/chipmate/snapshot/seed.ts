@@ -1,5 +1,6 @@
-import { Effect } from "effect"
+import { Effect, Option } from "effect"
 import path from "path"
+import { stat } from "node:fs/promises"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import * as Log from "@opencode-ai/core/util/log"
 import { ChipMateSnapshotMaterialize } from "./materialize"
@@ -40,9 +41,21 @@ export namespace ChipMateSnapshotSeed {
 
   const list = (text: string) => text.split("\0").filter(Boolean)
   const feed = (items: string[]) => items.join("\0") + "\0"
+  const falsy = (text: string) => ["", "false", "no", "off", "0"].includes(text.trim().toLowerCase())
+  // Git 查询未设置的配置项时返回 1。
+  const off = (result: Result) => result.code === 1 || (result.code === 0 && falsy(result.text))
+  const lines = (text: string) =>
+    text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .sort()
+      .join("\n")
+  // 两边均未设置，或均列出相同值，才认为配置语义一致。
+  const same = (a: Result, b: Result) =>
+    (a.code === 0 || a.code === 1) && (b.code === 0 || b.code === 1) && lines(a.text) === lines(b.text)
   const snap = (input: Input, cmd: string[]) => ["--git-dir", input.gitdir, "--work-tree", input.worktree, ...cmd]
-  // Match the existing snapshot add() stat fanout so seeding has the same filesystem pressure.
-  const concurrency = 8
+  const batch = 256
 
   export const seed = Effect.fnUntraced(function* (input: Input) {
     const started = Date.now()
@@ -90,20 +103,44 @@ export namespace ChipMateSnapshotSeed {
       if (unmerged.code !== 0) return yield* reset("unmerged-check-failed", true)
       if (unmerged.text) return yield* reset("unmerged-index")
 
-      const [src, root, idx, fmt, dst] = yield* Effect.all(
+      const [src, root, idx, fmt, dst, crlf, links, attrs, theirs, ours, mine, yours] = yield* Effect.all(
         [
           input.git(["-C", input.worktree, "rev-parse", "--path-format=absolute", "--git-dir"]),
           input.git(["-C", input.worktree, "rev-parse", "--path-format=absolute", "--git-common-dir"]),
           input.git(["-C", input.worktree, "rev-parse", "--path-format=absolute", "--git-path", "index"]),
           input.git(["-C", input.worktree, "rev-parse", "--show-object-format"]),
           input.git(["--git-dir", input.gitdir, "rev-parse", "--show-object-format"]),
+          input.git(["-C", input.worktree, "config", "--get", "core.autocrlf"]),
+          input.git(["-C", input.worktree, "config", "--get", "core.symlinks"]),
+          input.git(["-C", input.worktree, "rev-parse", "--path-format=absolute", "--git-path", "info/attributes"]),
+          input.git(["-C", input.worktree, "config", "--get-regexp", "^filter\\."]),
+          input.git(["--git-dir", input.gitdir, "config", "--get-regexp", "^filter\\."]),
+          input.git(["-C", input.worktree, "config", "--get", "core.attributesFile"]),
+          input.git(["--git-dir", input.gitdir, "config", "--get", "core.attributesFile"]),
         ],
-        { concurrency: 5 },
+        { concurrency: 12 },
       )
       if ([src, root, idx, fmt, dst].some((item) => item.code !== 0)) {
         return yield* reset("metadata", true)
       }
       if (fmt.text.trim() !== dst.text.trim()) return yield* reset("object-format")
+      // 只有行尾、符号链接及私有属性语义一致时，才能复用源索引的文件属性缓存。
+      const trusted = yield* Effect.gen(function* () {
+        if (!off(crlf) || (links.code === 0 && falsy(links.text)) || (links.code !== 0 && links.code !== 1))
+          return false
+        if (!same(mine, yours)) return false
+        if (attrs.code !== 0) return false
+        const file = attrs.text.trim()
+        if (!file) return false
+        const info = yield* input.fs
+          .stat(file)
+          .pipe(Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(undefined)))
+          .pipe(Effect.catch(() => Effect.succeed(null)))
+        if (info === null) return false
+        return !info || Number(info.size) === 0
+      })
+      // 快照仓库能够运行相同内容过滤器时，可继续复用对应条目的缓存。
+      const shared = trusted && same(theirs, ours)
 
       const source = src.text.trim()
       const common = root.text.trim()
@@ -116,15 +153,18 @@ export namespace ChipMateSnapshotSeed {
       if (!(yield* input.fs.exists(objects))) return yield* reset("source-objects")
       const staging = path.join(input.gitdir, "seed-objects")
       yield* input.fs.ensureDir(staging)
-      // Borrow committed objects while writing dirty content into snapshot-owned staging.
+      // 暂借已提交对象；未提交内容只写入快照自己的暂存对象目录。
       yield* input.fs.ensureDir(path.dirname(alt))
       changed.value = true
       yield* input.fs.writeFileString(pending, `${objects}\n${staging}\n`)
       yield* input.fs.rename(pending, alt)
 
-      // Normalize a private index copy so write-tree cannot mutate the user's index
-      // and the snapshot does not retain source-local index extensions.
+      // 仅规范化私有索引副本，保护用户暂存区并移除源仓库专有扩展。
+      const stamp = Option.getOrUndefined((yield* input.fs.stat(index)).mtime)
+      if (!stamp) return yield* reset("index-timestamp")
       yield* input.fs.copyFile(index, temp)
+      // 保留源索引时间，让 Git 在重写时识别同时间戳的等长修改，避免复制掩盖竞争写入。
+      yield* input.fs.utimes(temp, stamp, stamp)
       const env = {
         GIT_DIR: source,
         GIT_WORK_TREE: input.worktree,
@@ -148,18 +188,47 @@ export namespace ChipMateSnapshotSeed {
       pinned.hash = hash
       const materialize = { gitdir: common, staging, hash }
 
-      // Discard source stat data and entry flags so reconciliation observes the
-      // filesystem under snapshot filter and line-ending semantics.
-      const read = yield* input.git(snap(input, ["read-tree", hash]), { cwd: input.dir })
-      if (read.code !== 0) return yield* reset("read-tree", true)
-      yield* input.fs.remove(temp).pipe(Effect.catch(() => Effect.void))
+      // 语义一致时保留文件属性缓存；否则丢弃缓存并完整核对工作区内容。
+      if (trusted) {
+        yield* input.fs.rename(temp, path.join(input.gitdir, "index"))
+      }
+      if (!trusted) {
+        const read = yield* input.git(snap(input, ["read-tree", hash]), { cwd: input.dir })
+        if (read.code !== 0) return yield* reset("read-tree", true)
+        yield* input.fs.remove(temp).pipe(Effect.catch(() => Effect.void))
+      }
 
-      const tracked = yield* input.git(snap(input, ["ls-files", "-z", "--", "."]), { cwd: input.dir })
+      const tracked = yield* input.git(snap(input, ["ls-files", "-v", "-s", "-z", "--", "."]), { cwd: input.dir })
       if (tracked.code !== 0) return yield* reset("list", true)
-      const files = list(tracked.text)
+      const entries = list(tracked.text).flatMap((line) => {
+        const match = line.match(/^(\S) (\d+) ([0-9a-f]+) \d\t(.*)$/s)
+        return match ? [{ tag: match[1], mode: match[2], oid: match[3], path: match[4] }] : []
+      })
+      const files = entries.map((entry) => entry.path)
       if (!files.length) {
         log.info("snapshot seed complete", { paths: 0, dropped: 0, duration: Date.now() - started })
         return { source: materialize } satisfies Output
+      }
+
+      // 过滤器不兼容或条目隐藏了工作区修改时，清空缓存，强制重新读取内容。
+      const rewritten = new Set<string>()
+      if (trusted && !shared) {
+        const checked = yield* input.git(["-C", input.worktree, "check-attr", "--stdin", "-z", "filter"], {
+          stdin: feed(files),
+        })
+        if (checked.code !== 0) return yield* reset("attributes", true)
+        const parts = checked.text.split("\0")
+        for (let i = 0; i + 2 < parts.length; i += 3) {
+          if (parts[i + 2] !== "unspecified" && parts[i + 2] !== "unset") rewritten.add(parts[i])
+        }
+      }
+      const risky = trusted ? entries.filter((entry) => entry.tag !== "H" || rewritten.has(entry.path)) : []
+      if (risky.length) {
+        const result = yield* input.git(snap(input, ["update-index", "-z", "--index-info"]), {
+          cwd: input.dir,
+          stdin: feed(risky.map((entry) => `${entry.mode} ${entry.oid}\t${entry.path}`)),
+        })
+        if (result.code !== 0) return yield* reset("index-info", true)
       }
 
       const ignored = yield* input.git(["-C", input.worktree, "check-ignore", "--no-index", "--stdin", "-z"], {
@@ -167,21 +236,25 @@ export namespace ChipMateSnapshotSeed {
       })
       if (ignored.code !== 0 && ignored.code !== 1) return yield* reset("ignore", true)
 
-      const large = (yield* Effect.all(
-        files.map((file) =>
-          input.fs
-            .stat(path.join(input.dir, file))
-            .pipe(Effect.catch(() => Effect.void))
-            .pipe(
-              Effect.map((info) => {
-                if (!info || info.type !== "File") return
-                const size = typeof info.size === "bigint" ? Number(info.size) : info.size
-                return size > input.limit ? file : undefined
-              }),
+      // 分批直接查询文件属性，减少大量 Effect 对象；每批之间响应取消。
+      const large = yield* Effect.promise(async (signal) => {
+        const found: string[] = []
+        for (let i = 0; i < files.length; i += batch) {
+          signal.throwIfAborted()
+          const sizes = await Promise.all(
+            files.slice(i, i + batch).map((file) =>
+              stat(path.join(input.dir, file)).then(
+                (info) => (info.isFile() ? info.size : 0),
+                () => 0,
+              ),
             ),
-        ),
-        { concurrency },
-      )).filter((file): file is string => Boolean(file))
+          )
+          sizes.forEach((size, j) => {
+            if (size > input.limit) found.push(files[i + j])
+          })
+        }
+        return found
+      })
 
       const dropped = Array.from(new Set([...list(ignored.text), ...large]))
       if (dropped.length) {
@@ -194,6 +267,9 @@ export namespace ChipMateSnapshotSeed {
         dropped: dropped.length,
         ignored: list(ignored.text).length,
         large: large.length,
+        trusted,
+        shared,
+        reset: risky.length,
         duration: Date.now() - started,
       })
       return { source: materialize } satisfies Output

@@ -1,9 +1,11 @@
+import { sideChatMetadata } from "./shared/side-chat"
 import type { Session, Agent, Event, ProviderListResponse } from "@chipmate/sdk/v2/client"
 import type { SyncPayload } from "./services/cli-backend/sdk-sse-adapter"
 import { prettifyError } from "zod/v4"
 import type { CloudSessionMessage, IndexingStatus } from "./services/cli-backend/types"
 import type { PartBatch, PartUpdate } from "./chipmate-provider/session-stream-scheduler"
 import type { PartRemove } from "./shared/stream-messages"
+import { isColleagueCopy } from "./shared/colleague-messaging"
 import * as path from "path"
 
 export { SessionStreamScheduler } from "./chipmate-provider/session-stream-scheduler"
@@ -197,8 +199,10 @@ export async function runWithMessageConfirmation<T>(
 const DOCUMENT_AGENT_SCOPE_KEY = "chipmate.documentAgent.scope"
 
 export function sessionToWebview(
-  session: Pick<Session, "id" | "parentID" | "title" | "time" | "summary" | "revert" | "metadata">,
+  session: Pick<Session, "id" | "parentID" | "title" | "time" | "summary" | "revert" | "metadata" | "agent" | "model">,
 ) {
+  const model = session.model
+  const side = sideChatMetadata(session.metadata)
   return {
     id: session.id,
     parentID: session.parentID ?? null,
@@ -210,6 +214,14 @@ export function sessionToWebview(
     // SolidJS store merge never clears the existing revert state.
     revert: session.revert ?? null,
     summary: session.summary ?? null,
+    ...(isColleagueCopy(session.id) && {
+      colleaguePreferences: {
+        agent: session.agent,
+        model: model && { providerID: model.providerID, modelID: model.id },
+        variant: model?.variant === "default" ? undefined : model?.variant,
+      },
+    }),
+    ...(side && { sideChatParent: side.parent, sideChatBoundary: side.boundary }),
     documentAgentScope:
       session.metadata?.[DOCUMENT_AGENT_SCOPE_KEY] === "documents_and_code" ? "documents_and_code" : "documents",
   }
@@ -298,6 +310,7 @@ export async function loadSessions(ctx: SessionRefreshContext): Promise<string |
   ctx.postMessage({
     type: "sessionsLoaded",
     sessions: sessions.map((s) => sessionToWebview(s)),
+    ...(failed.size ? { partial: true } : {}),
     ...(preserve.length ? { preserveSessionIds: preserve } : {}),
   })
 
@@ -418,7 +431,13 @@ export type WebviewMessage =
       message: Record<string, unknown>
     }
   | { type: "sessionStatus"; sessionID: string; status: string; attempt?: number; message?: string; next?: number }
-  | { type: "sessionTurnClosed"; sessionID: string; reason: "completed" | "error" | "interrupted" | "superseded" }
+  | {
+      type: "sessionTurnClosed"
+      sessionID: string
+      sourceMessageID?: string
+      reason: "completed" | "error" | "interrupted" | "superseded"
+    }
+  | { type: "sessionQueue"; sessionID: string; queued: string[]; active?: string; revision?: number }
   | {
       type: "permissionRequest"
       permission: {
@@ -457,7 +476,7 @@ export type WebviewMessage =
   | { type: "sessionUpdated"; session: ReturnType<typeof sessionToWebview> }
   | { type: "sessionDeleted"; sessionID: string }
   | { type: "messageRemoved"; sessionID: string; messageID: string }
-  | { type: "sessionError"; sessionID?: string; error?: unknown }
+  | { type: "sessionError"; sessionID?: string; messageID?: string; error?: unknown }
   | {
       type: "sandboxStatus"
       sessionID: string
@@ -563,6 +582,15 @@ export function mapSSEEventToWebviewMessage(event: StreamEvent, sessionID: strin
         type: "sessionTurnClosed",
         sessionID: event.properties.sessionID,
         reason: event.properties.reason,
+        sourceMessageID: event.properties.sourceMessageID,
+      }
+    case "session.queue.changed":
+      return {
+        type: "sessionQueue",
+        sessionID: event.properties.sessionID,
+        queued: event.properties.queued,
+        active: event.properties.active,
+        revision: event.properties.revision,
       }
     case "permission.asked":
       return {
@@ -625,9 +653,11 @@ export function mapSSEEventToWebviewMessage(event: StreamEvent, sessionID: strin
         requestID: event.properties.requestID,
       }
     case "session.error": {
+      const properties: { sessionID?: string; messageID?: string } = event.properties
       return {
         type: "sessionError",
         sessionID: event.properties.sessionID,
+        messageID: properties.messageID,
         error: event.properties.error,
       }
     }

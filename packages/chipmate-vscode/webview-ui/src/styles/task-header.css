@@ -309,6 +309,39 @@
   backdrop-filter: blur(22px) saturate(1.2);
 }
 
+.side-chat-navigation {
+  min-width: 0;
+  font-size: var(--chipmate-font-size-12);
+}
+
+.side-chat-navigation summary {
+  cursor: pointer;
+}
+
+.side-chat-navigation ul {
+  max-height: 6em;
+  overflow-y: auto;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.side-chat-navigation button {
+  width: 100%;
+  overflow: hidden;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--vscode-foreground);
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-chat-navigation button:is(:hover, :focus-visible) {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
 .conversation-navigator-popover[data-component="popover-content"] {
   box-sizing: border-box;
   min-width: 0;

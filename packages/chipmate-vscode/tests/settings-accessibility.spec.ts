@@ -13,6 +13,7 @@ const NAMES = [
   "Autocomplete",
   "Notifications",
   "Context",
+  "Patent Center",
   "Commit Message",
   "Experimental",
   "Language",

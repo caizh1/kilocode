@@ -24,7 +24,6 @@ export interface TerminalContext {
 export function useTerminalContext(vscode: VSCodeContext): TerminalContext {
   const [pending, setPending] = createSignal(false)
   const requests = new Map<string, Pending>()
-  let counter = 0
 
   const settle = (requestId: string, run: (req: Pending) => void) => {
     const req = requests.get(requestId)
@@ -49,7 +48,8 @@ export function useTerminalContext(vscode: VSCodeContext): TerminalContext {
 
   onCleanup(() => {
     unsubscribe()
-    for (const req of requests.values()) {
+    for (const [requestId, req] of requests) {
+      vscode.postMessage({ type: "cancelTerminalContext", requestId })
       clearTimeout(req.timer)
       req.reject(new Error("Terminal context request cancelled"))
     }
@@ -58,9 +58,9 @@ export function useTerminalContext(vscode: VSCodeContext): TerminalContext {
 
   const request = (sessionID?: string) =>
     new Promise<string>((resolve, reject) => {
-      counter++
-      const requestId = `terminal-context-${counter}`
+      const requestId = `terminal-context-${crypto.randomUUID()}`
       const timer = setTimeout(() => {
+        vscode.postMessage({ type: "cancelTerminalContext", requestId })
         settle(requestId, (req) => req.reject(new Error("Timed out while reading terminal output")))
       }, TERMINAL_CONTEXT_TIMEOUT_MS)
 

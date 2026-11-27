@@ -75,6 +75,24 @@ describe("resolveCustomProviderKey", () => {
 })
 
 describe("sanitizeCustomProviderConfig", () => {
+  it("接受并保留 Max 推理等级，不混用输出强度", () => {
+    const result = sanitizeCustomProviderConfig({
+      name: "测试服务",
+      options: { baseURL: "https://example.com/v1" },
+      models: {
+        "deepseek-v4.1-flash": {
+          name: "DeepSeek V4.1 Flash",
+          reasoning: true,
+          variants: { max: { reasoningEffort: "max", thinking: { type: "enabled" } } },
+        },
+      },
+    })
+    expect("value" in result && result.value.models["deepseek-v4.1-flash"]?.variants?.max).toEqual({
+      reasoningEffort: "max",
+      thinking: { type: "enabled" },
+    })
+  })
+
   it("normalizes config and preserves an approved package", () => {
     const result = sanitizeCustomProviderConfig({
       npm: "@ai-sdk/anthropic",

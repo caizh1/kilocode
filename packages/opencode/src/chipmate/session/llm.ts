@@ -6,7 +6,6 @@ import type { Provider } from "@/provider/provider"
 import { ChipMateSessionOverflow } from "./overflow"
 
 const SAFETY = 2048
-const MIN_OUTPUT = 1024
 
 export namespace ChipMateLLM {
   // Stream failures and interruptions propagate while text deltas are collected.
@@ -72,11 +71,9 @@ export namespace ChipMateLLM {
       ChipMateSessionOverflow.measure({ messages: input.messages, tools: input.tools }).normalized
     const tokens = Math.max(input.reported ?? 0, estimated)
     const available = context - tokens - SAFETY
-    // If available is ≤0 the input alone exceeds context — return the original
-    // value so the provider returns a natural overflow error which triggers
-    // compaction (compactionAttempts guard stops the loop eventually).
-    if (available <= 0) return input.configured
+    // 已知预算不足时直接进入既有精简恢复，不发送必定越界的请求。
+    if (available <= 0) throw new ChipMateSessionOverflow.PreflightError()
     if (available >= input.configured) return input.configured
-    return Math.max(MIN_OUTPUT, available)
+    return Math.max(1, Math.floor(available))
   }
 }

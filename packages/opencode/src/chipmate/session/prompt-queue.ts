@@ -1,3 +1,5 @@
+import { trackTurn } from "./turn-tasks"
+import { conversationDiagnostic } from "./conversation-diagnostics"
 import { Effect } from "effect"
 import { MessageV2 } from "@/session/message-v2"
 import { MessageID, SessionID } from "@/session/schema"
@@ -17,10 +19,25 @@ type Target = {
   readonly extras: ReadonlySet<MessageID>
 }
 
+type Control = {
+  stopRequested: Effect.Effect<boolean>
+  stop: Effect.Effect<void>
+  stopped: Effect.Effect<void>
+}
+
+type Running = {
+  tasks: ReturnType<typeof trackTurn>
+  target: MessageID
+  stop: PromiseWithResolvers<void>
+  settled: PromiseWithResolvers<void>
+}
+
 export namespace ChipMateSessionPromptQueue {
   const tails = new Map<SessionID, Promise<void>>()
   const versions = new Map<SessionID, number>()
   const targets = new Map<SessionID, Target>()
+  const history = new Map<SessionID, Set<MessageID>>()
+  const reservations = new Map<SessionID, Set<MessageID>>()
   // Message IDs whose queued slot was cancelled via drop().
   const dropped = new Map<SessionID, Set<MessageID>>()
   // Monotonic arrival counter per session. latest holds the seq of the most
@@ -34,6 +51,7 @@ export namespace ChipMateSessionPromptQueue {
   // own message is never in this list. Published via session.queue.changed so
   // remote clients can reconcile "Queued" badges.
   const waiting = new Map<SessionID, MessageID[]>()
+  const running = new Map<SessionID, Running>()
   let seq = 0
 
   /** @internal - test-only helper */
@@ -41,6 +59,7 @@ export namespace ChipMateSessionPromptQueue {
     return (
       versions.has(sessionID) ||
       targets.has(sessionID) ||
+      history.has(sessionID) ||
       dropped.has(sessionID) ||
       latest.has(sessionID) ||
       activeSince.has(sessionID) ||
@@ -69,13 +88,12 @@ export namespace ChipMateSessionPromptQueue {
   // Emit session.queue.changed when the waiting set
   // actually changes; suppress the redundant empty→empty transition to keep
   // the bus quiet. Replay uses snapshot() directly so it is never affected.
-  const publishIfChanged = (sessionID: SessionID, next: MessageID[]) => {
+  const publishIfChanged = (sessionID: SessionID, next: MessageID[], force = false) => {
     const prev = waiting.get(sessionID) ?? []
-    if (prev.length === 0 && next.length === 0) return
-    if (prev.length === next.length && prev.every((id, i) => id === next[i])) return
+    if (!force && prev.length === next.length && prev.every((id, i) => id === next[i])) return
     if (next.length === 0) waiting.delete(sessionID)
     else waiting.set(sessionID, next)
-    ChipMateSession.publishQueueChangedAsync({ sessionID, queued: snapshot(sessionID) })
+    ChipMateSession.publishQueueChangedAsync({ sessionID, queued: snapshot(sessionID), active: active(sessionID) })
   }
 
   export function cancel(sessionID: SessionID) {
@@ -83,6 +101,7 @@ export namespace ChipMateSessionPromptQueue {
       if (!tails.has(sessionID)) {
         versions.delete(sessionID)
         targets.delete(sessionID)
+        history.delete(sessionID)
         dropped.delete(sessionID)
         latest.delete(sessionID)
         activeSince.delete(sessionID)
@@ -112,6 +131,56 @@ export namespace ChipMateSessionPromptQueue {
     })
   }
 
+  export const stop = Effect.fnUntraced(function* (sessionID: SessionID, messageID: MessageID) {
+    const turn = running.get(sessionID)
+    if (turn?.target === messageID) {
+      turn.tasks.stop()
+      turn.stop.resolve()
+      yield* Effect.promise(() => turn.settled.promise)
+      return "active" as const
+    }
+    if (yield* drop(sessionID, messageID)) return "queued" as const
+  })
+
+  function runControlled<A, E>(
+    sessionID: SessionID, target: MessageID, work: Effect.Effect<A, E>, cancelled: Effect.Effect<A, E>, control: Control,
+  ) {
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const turn = { target, tasks: trackTurn(sessionID, target), stop: Promise.withResolvers<void>(), settled: Promise.withResolvers<void>() }
+        running.set(sessionID, turn)
+        return turn
+      }),
+      (turn) => {
+        const stop = Effect.gen(function* () {
+          turn.tasks.stop()
+          yield* control.stop
+          yield* Effect.promise(turn.tasks.settled)
+        })
+        return Effect.gen(function* () {
+          if (yield* control.stopRequested) {
+            yield* control.stopped
+            return yield* cancelled
+          }
+          const result = yield* Effect.raceFirst(
+            work.pipe(Effect.map((value) => ({ value }))),
+            Effect.promise(() => turn.stop.promise).pipe(Effect.as(undefined)),
+          )
+          if (result) return result.value
+          // 先中断本条队列工作，再取消它启动的 runner；下一条必须等当前槽位释放。
+          yield* stop
+          yield* control.stopped
+          return yield* cancelled
+        }).pipe(Effect.onInterrupt(() => stop))
+      },
+      (turn) => Effect.sync(() => {
+        turn.tasks.release()
+        if (running.get(sessionID) === turn) running.delete(sessionID)
+        turn.settled.resolve()
+      }),
+    )
+  }
+
   /**
    * Exempt an injected user message from being hidden by scope().
    * Called after internal follow-ups or compaction markers are persisted so
@@ -122,6 +191,9 @@ export namespace ChipMateSessionPromptQueue {
     if (!current) return
     const extras = new Set(current.extras)
     extras.add(id)
+    const known = history.get(sessionID) ?? new Set<MessageID>()
+    known.add(id)
+    history.set(sessionID, known)
     targets.set(sessionID, { base: current.base, extras })
   }
 
@@ -129,11 +201,13 @@ export namespace ChipMateSessionPromptQueue {
     return targets.get(sessionID)?.base
   }
 
+  export function current(sessionID: SessionID) {
+    const target = targets.get(sessionID)
+    return target ? new Set([target.base, ...target.extras]) : undefined
+  }
+
   /**
-   * True when a newer prompt was enqueued after the currently running slot
-   * began. runLoop calls this between LLM steps to break out so the next
-   * queued prompt can take over without starting another LLM round-trip for
-   * the now-superseded turn.
+   * 当前执行项开始后是否又有消息排队。仅描述队列状态，不表示当前任务应提前结束。
    */
   export function hasFollowup(sessionID: SessionID): boolean {
     const l = latest.get(sessionID) ?? 0
@@ -141,16 +215,44 @@ export namespace ChipMateSessionPromptQueue {
     return l > a && (waiting.get(sessionID)?.length ?? 0) > 0
   }
 
-  export function scope(sessionID: SessionID, messages: MessageV2.WithParts[]) {
-    const target = targets.get(sessionID)
-    if (!target) return messages
+  export function reserve(sessionID: SessionID, id: MessageID) {
+    const ids = reservations.get(sessionID) ?? new Set()
+    ids.add(id)
+    reservations.set(sessionID, ids)
+  }
 
-    const hidden = new Set(
-      messages
-        .filter((item) => item.info.role === "user" && item.info.id > target.base && !target.extras.has(item.info.id))
-        .map((item) => item.info.id),
-    )
-    const visible = messages.filter((item) => {
+  export function release(sessionID: SessionID, id: MessageID) {
+    const ids = reservations.get(sessionID)
+    ids?.delete(id)
+    if (ids?.size === 0) reservations.delete(sessionID)
+  }
+
+  export function historyVisibility(sessionID: SessionID, freeze = false) {
+    const reserved = freeze ? new Set(reservations.get(sessionID)) : reservations.get(sessionID) ?? new Set<MessageID>()
+    const target = targets.get(sessionID)
+    const pending = new Set(waiting.get(sessionID))
+    const known = freeze ? new Set(history.get(sessionID)) : history.get(sessionID)
+    const orderedLast = target ? new Set([target.base, ...target.extras]) : new Set<MessageID>()
+    return {
+      reserved, base: target?.base, pending, orderedLast,
+      hides(id: MessageID, time: number, baseTime?: number) {
+        if (!target || target.extras.has(id) || known?.has(id)) return false
+        const later = baseTime === undefined || time === baseTime ? id > target.base : time > baseTime
+        return pending.has(id) || later
+      },
+    }
+  }
+
+  export function scope(sessionID: SessionID, messages: MessageV2.WithParts[]) {
+    const view = historyVisibility(sessionID)
+    const saved = view.reserved.size ? messages.filter((item) => !view.reserved.has(item.info.id)) : messages
+    if (!view.base) return saved
+
+    const baseTime = saved.find((item) => item.info.id === view.base)?.info.time.created
+    const hidden = new Set(saved.flatMap(({ info }) =>
+      info.role === "user" && view.hides(info.id, info.time.created, baseTime) ? [info.id] : [],
+    ))
+    const visible = saved.filter((item) => {
       if (item.info.role === "user") return !hidden.has(item.info.id)
       if (item.info.role === "assistant") return !hidden.has(item.info.parentID)
       return true
@@ -165,7 +267,7 @@ export namespace ChipMateSessionPromptQueue {
     // follow-ups) plus their own turn's assistant messages to the end so the
     // request always ends with the queued user prompt (or its latest assistant
     // step).
-    const ownsID = (id: MessageID) => id === target.base || target.extras.has(id)
+    const ownsID = (id: MessageID) => view.orderedLast.has(id)
     const owns = (item: MessageV2.WithParts) => {
       if (item.info.role === "user") return ownsID(item.info.id)
       if (item.info.role === "assistant") return ownsID(item.info.parentID)
@@ -184,15 +286,27 @@ export namespace ChipMateSessionPromptQueue {
     work: Effect.Effect<A, E>,
     cancelled: Effect.Effect<A, E>,
     reserved: Effect.Effect<void> = Effect.void,
+    control?: Control,
+    expected?: MessageID,
   ): Effect.Effect<A, E> {
+    const started = performance.now()
     return Effect.acquireUseRelease(
       Effect.sync(() => {
+        conversationDiagnostic("queue-enter", { sessionID, messageID: target })
         const mine = ++seq
         latest.set(sessionID, mine)
         // Record whether this slot starts immediately
         // (no existing tail) so we can publish the queue change exactly once
         // on the transition that actually mutates the waiting list.
         const startsImmediately = !tails.has(sessionID)
+        release(sessionID, target)
+        // Show the message to the active loop at its next model step. The queued
+        // slot still owns delivery if the previous loop exits before consuming it.
+        const steering = expected && expected === active(sessionID) && (waiting.get(sessionID)?.length ?? 0) === 0
+        if (steering) {
+          retarget(sessionID, target)
+          activeSince.set(sessionID, mine)
+        }
         const previous = tails.get(sessionID) ?? Promise.resolve()
         const done = Promise.withResolvers<void>()
         // Keep later queued prompts moving; each caller still observes its own failure.
@@ -209,11 +323,14 @@ export namespace ChipMateSessionPromptQueue {
         reserved.pipe(
           Effect.andThen(Effect.promise(() => settle(slot.previous))),
           Effect.flatMap(() => {
-            if (isCancelled(sessionID, slot)) return cancelled
-            // Snapshot the latest seq at the moment this slot actually starts
-            // running. hasFollowup compares against this value so the slot only
-            // breaks when something newer than itself arrives.
+            if (isCancelled(sessionID, slot)) {
+              conversationDiagnostic("queue-finished", { sessionID, messageID: target, result: "排队时取消" })
+              return control ? control.stopped.pipe(Effect.andThen(cancelled)) : cancelled
+            }
+            conversationDiagnostic("queue-start", { sessionID, messageID: target, elapsed: performance.now() - started })
+            // 记录开始时的队列代次，区分此前等待的消息与开始后新增的消息。
             activeSince.set(sessionID, latest.get(sessionID) ?? slot.seq)
+            targets.set(sessionID, { base: target, extras: new Set() })
             // This slot is taking over, so drop its
             // own message ID from the head of the waiting list (if present)
             // and publish the updated snapshot. Cancelled slots never reach
@@ -222,17 +339,22 @@ export namespace ChipMateSessionPromptQueue {
             if (list && list.length > 0) {
               const head = list[0]
               if (head === target) {
-                publishIfChanged(sessionID, list.slice(1))
+                publishIfChanged(sessionID, list.slice(1), true)
               }
             }
+            if (!list?.length) publishIfChanged(sessionID, [], true)
             return Effect.acquireUseRelease(
               Effect.sync(() => {
                 targets.set(sessionID, { base: target, extras: new Set() })
               }),
-              () => work,
+              () => control ? runControlled(sessionID, target, work, cancelled, control) : work,
               () =>
                 Effect.sync(() => {
-                  if (targets.get(sessionID)?.base === target) targets.delete(sessionID)
+                  conversationDiagnostic("queue-finished", { sessionID, messageID: target, elapsed: performance.now() - started })
+                  if (targets.get(sessionID)?.base === target) {
+                    targets.delete(sessionID)
+                    publishIfChanged(sessionID, snapshot(sessionID), true)
+                  }
                 }),
             )
           }),
@@ -248,6 +370,7 @@ export namespace ChipMateSessionPromptQueue {
             tails.delete(sessionID)
             versions.delete(sessionID)
             targets.delete(sessionID)
+            history.delete(sessionID)
             dropped.delete(sessionID)
             latest.delete(sessionID)
             activeSince.delete(sessionID)

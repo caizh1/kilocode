@@ -28,7 +28,6 @@ export function useGitChangesContext(
 ): GitChangesContext {
   const [pending, setPending] = createSignal(false)
   const requests = new Map<string, Pending>()
-  let counter = 0
 
   const settle = (requestId: string, run: (req: Pending) => void) => {
     const req = requests.get(requestId)
@@ -63,8 +62,7 @@ export function useGitChangesContext(
 
   const request = (sessionID?: string, scope?: string) =>
     new Promise<string>((resolve, reject) => {
-      counter++
-      const requestId = `git-changes-context-${counter}`
+      const requestId = `git-changes-context-${crypto.randomUUID()}`
       const timer = setTimeout(() => {
         settle(requestId, (req) => req.reject(new Error("Timed out while reading git changes")))
       }, GIT_CHANGES_TIMEOUT_MS)

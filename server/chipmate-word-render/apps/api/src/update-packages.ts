@@ -107,6 +107,8 @@ export function registerUpdatePackages(app: FastifyInstance, db: MarketDb, runti
     const base = resolve(root)
     const path = resolve(base, relative)
     if (path !== base && !path.startsWith(`${base}${sep}`)) return reply.code(403).send({ ok: false })
+    const removed = resolve(base, "runtimes/deepseek-harness")
+    if (path === removed || path.startsWith(`${removed}${sep}`)) return missing(reply)
     const info = await stat(path).catch(() => undefined)
     if (!info?.isFile()) return missing(reply)
     return reply

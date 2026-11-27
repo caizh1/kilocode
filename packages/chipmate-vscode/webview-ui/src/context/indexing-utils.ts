@@ -134,6 +134,7 @@ export function indexingButtonVisible(feature: boolean, show: boolean, config: C
 export function formatIndexingLabel(status: IndexingStatus, t?: Translate): string {
   const prefix = t?.("settings.indexing.status.badge") ?? "IDX"
   if (status.state === "In Progress") {
+    if (status.message.startsWith("Checking source files ")) return localizeIndexingText(status.message, t)
     if (status.totalFiles <= 0) return `${prefix} ${stateLabel(status.state, t)}`
     return `${prefix} ${status.percent}% ${status.processedFiles}/${status.totalFiles}`
   }
@@ -240,6 +241,8 @@ export function localizeIndexingText(value: string, t?: Translate): string {
       chunks: stats[4],
     })
   }
+  const checking = text.match(/^Checking source files (\d+) \/ (\d+)\.$/)
+  if (checking) return t("settings.indexing.message.checkingSourceFiles", { processed: checking[1], total: checking[2] })
   const files = text.match(/^Processed (\d+) \/ (\d+) files \((\d+)%\)\.(?: Current: (.+))?$/)
   if (files) {
     return t("settings.indexing.message.filesProcessed", {

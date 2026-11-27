@@ -1,3 +1,5 @@
+import { installAiRelay } from "./ai-relay"
+installAiRelay()
 import { createIndexingHost } from "./indexing-host"
 import type { Request } from "./indexing-worker-protocol"
 

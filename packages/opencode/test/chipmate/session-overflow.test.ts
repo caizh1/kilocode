@@ -140,6 +140,30 @@ describe("ChipMate post-step compaction safety", () => {
 })
 
 describe("ChipMate request estimation", () => {
+  test("输出下限不能把临界请求重新推过上下文上限", () => {
+    const mdl = model({ context: 262_144, output: 32_000 })
+    const cap = ChipMateLLM.capOutputTokens({
+      model: mdl,
+      messages: [],
+      tools: {},
+      configured: 32_000,
+      reported: 259_900,
+    })
+    expect(cap).toBe(196)
+    expect(259_900 + cap! + 2048).toBeLessThanOrEqual(262_144)
+  })
+
+  test("输入已无输出余量时直接触发精简，不向服务端重复发送越界请求", () => {
+    expect(() =>
+      ChipMateLLM.capOutputTokens({
+        model: model({ context: 262_144, output: 32_000 }),
+        messages: [],
+        tools: {},
+        configured: 32_000,
+        reported: 262_144,
+      }),
+    ).toThrow(ChipMateSessionOverflow.PreflightError)
+  })
   test("skips output estimation when no output cap can use it", () => {
     const mdl = model({ context: 200_000, output: 32_000 })
 
@@ -187,9 +211,9 @@ describe("ChipMate request estimation", () => {
     expect(ChipMateLLM.capOutputTokens({ model: mdl, messages, tools: {}, configured: 32_000 })).toBe(32_000)
 
     // With the provider-reported context size, output is capped to fit real usage.
-    expect(ChipMateLLM.capOutputTokens({ model: mdl, messages, tools: {}, configured: 32_000, reported: 280_000 })).toBe(
-      17_952,
-    )
+    expect(
+      ChipMateLLM.capOutputTokens({ model: mdl, messages, tools: {}, configured: 32_000, reported: 280_000 }),
+    ).toBe(17_952)
   })
 
   test("uses the media-normalized floor when reported usage is smaller", () => {

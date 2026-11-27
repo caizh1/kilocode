@@ -77,7 +77,7 @@ describe("Question.dismissAll", () => {
   )
 
   it.instance(
-    "ask rejects immediately when a followup is queued on the session",
+    "已有排队消息时提问仍等待用户回答",
     () =>
       Effect.gen(function* () {
         const question = yield* Question.Service
@@ -106,9 +106,11 @@ describe("Question.dismissAll", () => {
         yield* Effect.sleep("10 millis")
         expect(ChipMateSessionPromptQueue.hasFollowup(sessionID)).toBe(true)
 
-        const exit = yield* question.ask({ sessionID, questions: prompt }).pipe(Effect.exit)
-        expect(Exit.isFailure(exit)).toBe(true)
-        if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBeInstanceOf(Question.RejectedError)
+        const asking = yield* question.ask({ sessionID, questions: prompt }).pipe(Effect.forkScoped)
+        const pending = yield* waitFor(question, 1)
+        expect(pending).toHaveLength(1)
+        yield* question.reply({ requestID: pending[0]!.id, answers: [["Yes"]] })
+        expect(yield* Fiber.join(asking)).toEqual([["Yes"]])
         expect(yield* question.list()).toEqual([])
 
         release.resolve()

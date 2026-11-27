@@ -1,4 +1,4 @@
-import { Component, For, ParentComponent, createMemo, createSignal, createEffect, on, Show, type JSX } from "solid-js"
+import { Component, For, ParentComponent, createMemo, createSignal, createEffect, on, onMount, onCleanup, lazy, Show, Suspense, type JSX } from "solid-js"
 import { Tabs } from "@chipmate/chipmate-ui/tabs"
 import { Button } from "@chipmate/chipmate-ui/button"
 import { TextField } from "@chipmate/chipmate-ui/text-field"
@@ -8,31 +8,33 @@ import { useLanguage } from "../../context/language"
 import { useConfig } from "../../context/config"
 import { useFutureSkin } from "../../hooks/useFutureSkin"
 import { useSession } from "../../context/session"
-import ModelsTab from "./ModelsTab"
-import ProvidersTab from "./ProvidersTab"
-import ChipmateServerTab, { type ChipmateServerTabProps } from "./ChipmateServerTab"
-import AgentBehaviourTab from "./AgentBehaviourTab"
-import AutoApproveTab from "./AutoApproveTab"
-import BrowserTab from "./BrowserTab"
-import CheckpointsTab from "./CheckpointsTab"
-import DisplayTab from "./DisplayTab"
-import AutocompleteTab from "./AutocompleteTab"
-import NotificationsTab from "./NotificationsTab"
-import ContextTab from "./ContextTab"
-
-import CommitMessageTab from "./CommitMessageTab"
-import ExperimentalTab from "./ExperimentalTab"
-import LanguageTab from "./LanguageTab"
-import AboutChipMateTab from "./AboutChipMateTab"
-import IndexingTab from "./IndexingTab"
-import PatentCenterTab from "./PatentCenterTab"
-import SandboxingTab from "./SandboxingTab"
+import type { ChipmateServerTabProps } from "./ChipmateServerTab"
 import * as Sandboxing from "./sandboxing"
 import { useServer } from "../../context/server"
 import { isInternalOfflineBuild } from "../../../../src/shared/internal-offline"
 import { ChipMateLogo } from "../shared/ChipMateLogo"
 import { PopupSelector } from "../shared/PopupSelector"
 import { fields, match, type SettingSearchItem } from "./settings-search"
+import { settingsOpenOperation } from "../../context/settings-timing"
+
+const ModelsTab = lazy(() => import("./ModelsTab"))
+const AutoApproveTab = lazy(() => import("./AutoApproveTab"))
+const CheckpointsTab = lazy(() => import("./CheckpointsTab"))
+const DisplayTab = lazy(() => import("./DisplayTab"))
+const AutocompleteTab = lazy(() => import("./AutocompleteTab"))
+const NotificationsTab = lazy(() => import("./NotificationsTab"))
+const ContextTab = lazy(() => import("./ContextTab"))
+const CommitMessageTab = lazy(() => import("./CommitMessageTab"))
+const LanguageTab = lazy(() => import("./LanguageTab"))
+const SandboxingTab = lazy(() => import("./SandboxingTab"))
+const ProvidersTab = lazy(() => import("./ProvidersTab"))
+const AgentBehaviourTab = lazy(() => import("./AgentBehaviourTab"))
+const ChipmateServerTab = lazy(() => import("./ChipmateServerTab"))
+const AboutChipMateTab = lazy(() => import("./AboutChipMateTab"))
+const ExperimentalTab = lazy(() => import("./ExperimentalTab"))
+const BrowserTab = lazy(() => import("./BrowserTab"))
+const IndexingTab = lazy(() => import("./IndexingTab"))
+const PatentCenterTab = lazy(() => import("./PatentCenterTab"))
 
 export interface SettingsProps {
   tab?: string
@@ -120,7 +122,7 @@ const Panel: ParentComponent<{ title: string; description?: string; brand?: bool
       </div>
     </div>
     <div class="settings-page-groups" data-ui="settings-groups">
-      {props.children}
+      <Suspense fallback={<p role="status">加载中…</p>}>{props.children}</Suspense>
     </div>
   </>
 )
@@ -130,6 +132,18 @@ const Settings: Component<SettingsProps> = (props) => {
   const server = useServer()
   const language = useLanguage()
   const vscode = useVSCode()
+  const operationId = settingsOpenOperation()
+  onMount(() => {
+    if (!operationId) return
+    vscode.trace({ stage: "settings-mounted", operationId, elapsed: performance.now() })
+    const firstInput = (event: Event) => {
+      if (!event.isTrusted || !(event.target instanceof HTMLElement) || !event.target.closest(".settings-shell")) return
+      vscode.trace({ stage: "settings-first-input", operationId, elapsed: performance.now() })
+      document.removeEventListener("input", firstInput, true)
+    }
+    document.addEventListener("input", firstInput, true)
+    onCleanup(() => document.removeEventListener("input", firstInput, true))
+  })
   const { loading, isDirty, appearanceOnly, saving, canSave, saveError, saveConfig, discardConfig, features } =
     useConfig()
   const session = useSession()
@@ -296,6 +310,8 @@ const Settings: Component<SettingsProps> = (props) => {
     onTabChange("experimental")
   })
 
+  let shell!: HTMLDivElement
+
   const clearTarget = () => {
     setTarget(undefined)
     setNotice("")
@@ -410,37 +426,46 @@ const Settings: Component<SettingsProps> = (props) => {
   createEffect(() => {
     const item = target()
     if (!item || active() !== item.page) return
-    queueMicrotask(() => {
-      requestAnimationFrame(() => {
-        const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-setting-search-title]"))
-        const row = rows.find(
-          (entry) => entry.dataset.settingSearchTitle === item.title && entry.getClientRects().length > 0,
-        )
-        if (!row) return
-        for (const entry of document.querySelectorAll<HTMLElement>("[data-search-target]")) {
-          entry.removeAttribute("data-search-target")
-        }
-        row.setAttribute("data-search-target", "true")
-        const panel = row.closest<HTMLElement>("[data-ui='settings-content']")
-        const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"
-        if (panel) {
-          const box = panel.getBoundingClientRect()
-          const target = row.getBoundingClientRect()
-          panel.scrollTo({
-            behavior,
-            top: Math.max(0, panel.scrollTop + target.top - box.top - (panel.clientHeight - target.height) / 2),
-          })
-        } else {
-          row.scrollIntoView({ behavior, block: "center", inline: "nearest" })
-        }
-        setNotice(language.t("settings.navigation.located", { setting: item.title }))
-      })
+    let frame = 0
+    const reveal = () => {
+      frame = 0
+      const rows = Array.from(shell.querySelectorAll<HTMLElement>("[data-setting-search-title]"))
+      const row = rows.find(
+        (entry) => entry.dataset.settingSearchTitle === item.title && entry.getClientRects().length > 0,
+      )
+      if (!row) return
+      observer.disconnect()
+      for (const entry of shell.querySelectorAll<HTMLElement>("[data-search-target]")) {
+        entry.removeAttribute("data-search-target")
+      }
+      row.setAttribute("data-search-target", "true")
+      const panel = row.closest<HTMLElement>("[data-ui='settings-content']")
+      const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"
+      if (panel) {
+        const box = panel.getBoundingClientRect()
+        const target = row.getBoundingClientRect()
+        panel.scrollTo({
+          behavior,
+          top: Math.max(0, panel.scrollTop + target.top - box.top - (panel.clientHeight - target.height) / 2),
+        })
+      } else {
+        row.scrollIntoView({ behavior, block: "center", inline: "nearest" })
+      }
+      setNotice(language.t("settings.navigation.located", { setting: item.title }))
+    }
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(reveal) }
+    const observer = new MutationObserver(schedule)
+    observer.observe(shell, { childList: true, subtree: true })
+    schedule()
+    onCleanup(() => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
     })
   })
 
   return (
     <div class="settings-frame" data-ui="settings-frame">
-      <div class="settings-shell" data-ui="settings-shell" data-preview-nav={props.navPreview}>
+      <div ref={shell} class="settings-shell" data-ui="settings-shell" data-preview-nav={props.navPreview}>
         <header class="settings-header" data-ui="settings-header">
           <div class="settings-brand">
             <ChipMateLogo class="settings-brand-icon" welcome />
@@ -516,6 +541,11 @@ const Settings: Component<SettingsProps> = (props) => {
                                   data-ui="settings-nav-item"
                                 >
                                   <span class="label">{text()}</span>
+                                  <Show when={active() === item.id}>
+                                    <span class="settings-nav-check">
+                                      <Codicon name="check" />
+                                    </span>
+                                  </Show>
                                 </Tabs.Trigger>
                               )
                             }}
@@ -721,6 +751,7 @@ const Settings: Component<SettingsProps> = (props) => {
             <Tabs.Content value="providers" data-ui="settings-content">
               <Panel title={language.t("settings.providers.title")}>
                 <ProvidersTab />
+                <Button variant="secondary" onClick={() => vscode.postMessage({ type: "openForgeConnections" })}>代码托管连接</Button>
               </Panel>
             </Tabs.Content>
             <Tabs.Content value="chipmateServer" data-ui="settings-content">
@@ -744,7 +775,7 @@ const Settings: Component<SettingsProps> = (props) => {
             </Tabs.Content>
             <Tabs.Content value="browser" data-ui="settings-content">
               <Panel title={language.t("settings.browser.title")}>
-                <BrowserTab />
+                <Suspense fallback={<p role="status">加载中…</p>}><BrowserTab /></Suspense>
               </Panel>
             </Tabs.Content>
             <Tabs.Content value="checkpoints" data-ui="settings-content">
@@ -785,7 +816,7 @@ const Settings: Component<SettingsProps> = (props) => {
                   title={language.t("settings.indexing.title")}
                   description={language.t("settings.indexing.description")}
                 >
-                  <IndexingTab />
+                  <Suspense fallback={<p role="status">加载中…</p>}><IndexingTab /></Suspense>
                 </Panel>
               </Tabs.Content>
             </Show>
@@ -794,7 +825,7 @@ const Settings: Component<SettingsProps> = (props) => {
                 title={language.t("settings.patentCenter.title")}
                 description={language.t("settings.patentCenter.description")}
               >
-                <PatentCenterTab />
+                <Suspense fallback={<p role="status">加载中…</p>}><PatentCenterTab /></Suspense>
               </Panel>
             </Tabs.Content>
             <Tabs.Content value="experimental" data-ui="settings-content">

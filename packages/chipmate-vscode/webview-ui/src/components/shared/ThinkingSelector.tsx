@@ -46,20 +46,26 @@ export interface ThinkingSelectorBaseProps {
   cycleHint?: boolean
 }
 
+export function thinkingVariantLabel(value: string, noneLabel: string) {
+  if (value === "none") return noneLabel
+  if (value === "xhigh") return "XHigh"
+  return value.charAt(0).toUpperCase() + value.slice(1)
+}
+
 export const ThinkingSelectorBase: Component<ThinkingSelectorBaseProps> = (props) => {
   const [open, setOpen] = createSignal(false)
   const [focused, setFocused] = createSignal(-1)
   const language = useLanguage()
   let listRef: HTMLDivElement | undefined
+  let restoreFrame = 0
+  onCleanup(() => cancelAnimationFrame(restoreFrame))
 
   const rows = () => (props.allowClear ? [undefined, ...props.variants] : props.variants)
   const clearLabel = () => props.clearLabel ?? "Not set"
 
   function display(value: string | undefined) {
     if (!value) return clearLabel()
-    if (value === "none") return language.t("prompt.thinking.variant.none")
-    if (value === "xhigh") return "XHigh"
-    return value.charAt(0).toUpperCase() + value.slice(1)
+    return thinkingVariantLabel(value, language.t("prompt.thinking.variant.none"))
   }
 
   const desc = () => language.t("prompt.thinking.description", { value: display(props.value) })
@@ -73,11 +79,17 @@ export const ThinkingSelectorBase: Component<ThinkingSelectorBaseProps> = (props
   }
 
   function refocus() {
-    requestAnimationFrame(() => window.dispatchEvent(new CustomEvent("focusPrompt", { detail: { restore: true } })))
+    cancelAnimationFrame(restoreFrame)
+    restoreFrame = requestAnimationFrame(() => {
+      restoreFrame = 0
+      window.dispatchEvent(new CustomEvent("focusPrompt", { detail: { restore: true } }))
+    })
   }
 
   function onOpen(val: boolean) {
     if (val) {
+      cancelAnimationFrame(restoreFrame)
+      restoreFrame = 0
       const items = rows()
       const idx = items.findIndex((v) => v === props.value)
       setFocused(idx >= 0 ? idx : 0)

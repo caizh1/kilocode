@@ -2,8 +2,19 @@ import type { ChatSurfaceKind, SessionSurfaceKey } from "../shared/session-surfa
 import type { SessionSurfaceCoordinator } from "../services/session-surface/coordinator"
 import type { SessionForkCoordinator } from "../services/session-fork/coordinator"
 
+export type PendingSideChat = {
+  parent: string
+  operationID: string
+  directory: string
+  quote?: string
+  prepare: () => Promise<import("@chipmate/sdk/v2/client").Session>
+  onBound: () => void
+}
+
 export type ChipMateProviderOptions = {
+  pendingSideChat?: PendingSideChat
   projectDirectory?: string | null
+  initialPanel?: { view: "settings" | "profile"; tab?: string; operationId?: string }
   platform?: string
   snapshotInitialization?: "wait"
   slimEditMetadata?: boolean

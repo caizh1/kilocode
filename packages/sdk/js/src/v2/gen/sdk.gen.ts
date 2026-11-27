@@ -66,6 +66,12 @@ import type {
   ChipmateCloudSessionImportResponses,
   ChipmateCloudSessionsErrors,
   ChipmateCloudSessionsResponses,
+  ChipmateColleagueArchiveErrors,
+  ChipmateColleagueArchiveResponses,
+  ChipmateColleagueImportErrors,
+  ChipmateColleagueImportResponses,
+  ChipmateColleagueSnapshotErrors,
+  ChipmateColleagueSnapshotResponses,
   ChipmateCommandFilesErrors,
   ChipmateCommandFilesResponses,
   ChipmateEditErrors,
@@ -78,6 +84,8 @@ import type {
   ChipmateHistoryMigrationPrepareResponses,
   ChipmateHistoryMigrationReleaseErrors,
   ChipmateHistoryMigrationReleaseResponses,
+  ChipmateHistoryMigrationRenewErrors,
+  ChipmateHistoryMigrationRenewResponses,
   ChipmateModelsImagesErrors,
   ChipmateModelsImagesResponses,
   ChipmateModelsTranscriptionsErrors,
@@ -175,6 +183,7 @@ import type {
   DesignDocRetryWorkItemInput,
   EnhancePromptEnhanceErrors,
   EnhancePromptEnhanceResponses,
+  EventSubscribeErrors,
   EventSubscribeResponses,
   EventTuiCommandExecute2,
   EventTuiPromptAppend2,
@@ -186,6 +195,7 @@ import type {
   ExperimentalConsoleGetResponses,
   ExperimentalConsoleListOrgsErrors,
   ExperimentalConsoleListOrgsResponses,
+  ExperimentalConsoleSwitchOrgErrors,
   ExperimentalConsoleSwitchOrgResponses,
   ExperimentalControlPlaneMoveSessionErrors,
   ExperimentalControlPlaneMoveSessionResponses,
@@ -237,6 +247,8 @@ import type {
   GlobalEventResponses,
   GlobalHealthErrors,
   GlobalHealthResponses,
+  GlobalProviderSaveErrors,
+  GlobalProviderSaveResponses,
   GlobalUpgradeErrors,
   GlobalUpgradeResponses,
   IndexingDocumentsDiagnosticsErrors,
@@ -247,6 +259,10 @@ import type {
   IndexingModelsResponses,
   IndexingStatusErrors,
   IndexingStatusResponses,
+  IndexingStorageActionErrors,
+  IndexingStorageActionResponses,
+  IndexingStorageListErrors,
+  IndexingStorageListResponses,
   IndexingWarningsErrors,
   IndexingWarningsResponses,
   InstanceDisposeErrors,
@@ -366,6 +382,8 @@ import type {
   PermissionSaveAlwaysRulesResponses,
   PermissionV2Reply,
   PermissionV2Source,
+  PrAutopilotCommandErrors,
+  PrAutopilotCommandResponses,
   ProjectCommands,
   ProjectCurrentErrors,
   ProjectCurrentResponses,
@@ -379,6 +397,8 @@ import type {
   ProjectUpdateErrors,
   ProjectUpdateResponses,
   PromptInput,
+  PromptPredictionPredictErrors,
+  PromptPredictionPredictResponses,
   ProviderAuthErrors,
   ProviderAuthResponses,
   ProviderListErrors,
@@ -431,6 +451,8 @@ import type {
   ScheduledTaskTickResponses,
   SessionAbortErrors,
   SessionAbortResponses,
+  SessionBodyChunkErrors,
+  SessionBodyChunkResponses,
   SessionChildrenErrors,
   SessionChildrenResponses,
   SessionCommandErrors,
@@ -459,14 +481,20 @@ import type {
   SessionPromptAsyncResponses,
   SessionPromptErrors,
   SessionPromptResponses,
+  SessionPromptSubmissionErrors,
+  SessionPromptSubmissionResponses,
   SessionRevertErrors,
   SessionRevertResponses,
   SessionShareErrors,
   SessionShareResponses,
   SessionShellErrors,
   SessionShellResponses,
+  SessionSideChatErrors,
+  SessionSideChatResponses,
   SessionStatusErrors,
   SessionStatusResponses,
+  SessionStopPromptSubmissionErrors,
+  SessionStopPromptSubmissionResponses,
   SessionSummarizeErrors,
   SessionSummarizeResponses,
   SessionTodoErrors,
@@ -1096,7 +1124,11 @@ export class Console extends HeyApiClient {
         },
       ],
     )
-    return (options?.client ?? this.client).post<ExperimentalConsoleSwitchOrgResponses, unknown, ThrowOnError>({
+    return (options?.client ?? this.client).post<
+      ExperimentalConsoleSwitchOrgResponses,
+      ExperimentalConsoleSwitchOrgErrors,
+      ThrowOnError
+    >({
       url: "/experimental/console/switch",
       ...options,
       ...params,
@@ -1122,6 +1154,7 @@ export class Session extends HeyApiClient {
       projectID?: string
       worktrees?: boolean
       current?: "true" | "false"
+      cursorID?: string
       roots?: boolean | "true" | "false"
       start?: number
       cursor?: number
@@ -1141,6 +1174,7 @@ export class Session extends HeyApiClient {
             { in: "query", key: "projectID" },
             { in: "query", key: "worktrees" },
             { in: "query", key: "current" },
+            { in: "query", key: "cursorID" },
             { in: "query", key: "roots" },
             { in: "query", key: "start" },
             { in: "query", key: "cursor" },
@@ -1628,6 +1662,58 @@ export class Config extends HeyApiClient {
   }
 }
 
+export class Provider extends HeyApiClient {
+  /**
+   * Save provider configuration and credentials
+   */
+  public save<ThrowOnError extends boolean = false>(
+    parameters?: {
+      operation?: string
+      providerID?: string
+      config?: Config4
+      enable?: boolean
+      credential?:
+        | {
+            mode: "preserve"
+          }
+        | {
+            mode: "clear"
+          }
+        | {
+            mode: "set"
+            key: string
+            origin: string
+          }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "body", key: "operation" },
+            { in: "body", key: "providerID" },
+            { in: "body", key: "config" },
+            { in: "body", key: "enable" },
+            { in: "body", key: "credential" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<GlobalProviderSaveResponses, GlobalProviderSaveErrors, ThrowOnError>({
+      url: "/global/provider",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Global extends HeyApiClient {
   /**
    * Get health
@@ -1693,6 +1779,11 @@ export class Global extends HeyApiClient {
   get config(): Config {
     return (this._config ??= new Config({ client: this.client }))
   }
+
+  private _provider?: Provider
+  get provider(): Provider {
+    return (this._provider ??= new Provider({ client: this.client }))
+  }
 }
 
 export class Event extends HeyApiClient {
@@ -1719,7 +1810,7 @@ export class Event extends HeyApiClient {
         },
       ],
     )
-    return (options?.client ?? this.client).sse.get<EventSubscribeResponses, unknown, ThrowOnError>({
+    return (options?.client ?? this.client).sse.get<EventSubscribeResponses, EventSubscribeErrors, ThrowOnError>({
       url: "/event",
       ...options,
       ...params,
@@ -4149,7 +4240,7 @@ export class Oauth extends HeyApiClient {
   }
 }
 
-export class Provider extends HeyApiClient {
+export class Provider2 extends HeyApiClient {
   /**
    * List providers
    *
@@ -4571,6 +4662,8 @@ export class Session2 extends HeyApiClient {
   public messages<ThrowOnError extends boolean = false>(
     parameters: {
       sessionID: string
+      ownOnly?: "true"
+      bodyLimit?: string
       directory?: string
       workspace?: string
       limit?: number
@@ -4584,6 +4677,8 @@ export class Session2 extends HeyApiClient {
         {
           args: [
             { in: "path", key: "sessionID" },
+            { in: "query", key: "ownOnly" },
+            { in: "query", key: "bodyLimit" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "query", key: "limit" },
@@ -4667,6 +4762,46 @@ export class Session2 extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * 按页读取完整聊天正文
+   */
+  public bodyChunk<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      messageID: string
+      partID: string
+      directory?: string
+      workspace?: string
+      format?: "json" | "text" | "parts"
+      offset: string
+      limit: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "messageID" },
+            { in: "path", key: "partID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "format" },
+            { in: "query", key: "offset" },
+            { in: "query", key: "limit" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionBodyChunkResponses, SessionBodyChunkErrors, ThrowOnError>({
+      url: "/session/{sessionID}/message/{messageID}/part/{partID}/body",
+      ...options,
+      ...params,
     })
   }
 
@@ -4775,6 +4910,43 @@ export class Session2 extends HeyApiClient {
     )
     return (options?.client ?? this.client).post<SessionForkResponses, SessionForkErrors, ThrowOnError>({
       url: "/session/{sessionID}/fork",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  /**
+   * Open a side conversation
+   */
+  public sideChat<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      operationID?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "operationID" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<SessionSideChatResponses, SessionSideChatErrors, ThrowOnError>({
+      url: "/session/{sessionID}/side",
       ...options,
       ...params,
       headers: {
@@ -5035,6 +5207,78 @@ export class Session2 extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * Read the durable receipt of an editor prompt
+   */
+  public promptSubmission<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      messageID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "messageID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      SessionPromptSubmissionResponses,
+      SessionPromptSubmissionErrors,
+      ThrowOnError
+    >({
+      url: "/session/{sessionID}/prompt_async/{messageID}",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Stop the specified editor prompt
+   */
+  public stopPromptSubmission<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      messageID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "path", key: "messageID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      SessionStopPromptSubmissionResponses,
+      SessionStopPromptSubmissionErrors,
+      ThrowOnError
+    >({
+      url: "/session/{sessionID}/prompt_async/{messageID}/stop",
+      ...options,
+      ...params,
     })
   }
 
@@ -6786,7 +7030,12 @@ export class ScheduledTask extends HeyApiClient {
             modelID: string
           }
           variant?: string
+          sessionMode?: "bound" | "new"
           sessionID?: string
+          resources?: {
+            files?: Array<string>
+            skills?: Array<string>
+          }
           timeoutMinutes: number
         }
       }
@@ -6812,6 +7061,79 @@ export class ScheduledTask extends HeyApiClient {
       ThrowOnError
     >({
       url: "/scheduled-task/command",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
+export class PrAutopilot extends HeyApiClient {
+  /**
+   * 管理当前项目的 PR 自动维护
+   */
+  public command<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      op?: string
+      autonomous?: boolean
+      connection?: string
+      client?: string
+      device?: string
+      profile?: string
+      key?: string
+      id?: string
+      version?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      url?: string
+      token?: string
+      tokens?: {
+        [key: string]: string
+      }
+      policy?: unknown
+      run?: string
+      answer?: string
+      offset?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      source?: unknown
+      create?: unknown
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "op" },
+            { in: "body", key: "autonomous" },
+            { in: "body", key: "connection" },
+            { in: "body", key: "client" },
+            { in: "body", key: "device" },
+            { in: "body", key: "profile" },
+            { in: "body", key: "key" },
+            { in: "body", key: "id" },
+            { in: "body", key: "version" },
+            { in: "body", key: "url" },
+            { in: "body", key: "token" },
+            { in: "body", key: "tokens" },
+            { in: "body", key: "policy" },
+            { in: "body", key: "run" },
+            { in: "body", key: "answer" },
+            { in: "body", key: "offset" },
+            { in: "body", key: "source" },
+            { in: "body", key: "create" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<PrAutopilotCommandResponses, PrAutopilotCommandErrors, ThrowOnError>({
+      url: "/pr-autopilot/command",
       ...options,
       ...params,
       headers: {
@@ -7201,6 +7523,54 @@ export class EnhancePrompt extends HeyApiClient {
   }
 }
 
+export class PromptPrediction extends HeyApiClient {
+  /**
+   * 预测下一条 QA 提示词
+   */
+  public predict<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      sessionID?: string
+      sourceMessageID?: string
+      model?: {
+        providerID: string
+        modelID: string
+      }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "sessionID" },
+            { in: "body", key: "sourceMessageID" },
+            { in: "body", key: "model" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      PromptPredictionPredictResponses,
+      PromptPredictionPredictErrors,
+      ThrowOnError
+    >({
+      url: "/prompt-prediction",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+}
+
 export class Documents extends HeyApiClient {
   /**
    * Get document indexing diagnostics
@@ -7269,6 +7639,79 @@ export class Documents extends HeyApiClient {
       url: "/indexing/documents/rebuild",
       ...options,
       ...params,
+    })
+  }
+}
+
+export class Storage extends HeyApiClient {
+  /**
+   * List local project indexes
+   */
+  public list<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<IndexingStorageListResponses, IndexingStorageListErrors, ThrowOnError>({
+      url: "/indexing/storage",
+      ...options,
+      ...params,
+    })
+  }
+
+  /**
+   * Manage a local project index
+   */
+  public action<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      action?: "retry" | "cancel" | "delete" | "enable" | "location" | "project"
+      revision?: number
+      location?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "action" },
+            { in: "body", key: "revision" },
+            { in: "body", key: "location" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      IndexingStorageActionResponses,
+      IndexingStorageActionErrors,
+      ThrowOnError
+    >({
+      url: "/indexing/storage",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 }
@@ -7367,6 +7810,11 @@ export class Indexing extends HeyApiClient {
   private _documents?: Documents
   get documents(): Documents {
     return (this._documents ??= new Documents({ client: this.client }))
+  }
+
+  private _storage?: Storage
+  get storage(): Storage {
+    return (this._storage ??= new Storage({ client: this.client }))
   }
 }
 
@@ -8358,6 +8806,45 @@ export class HistoryMigration extends HeyApiClient {
       },
     })
   }
+
+  /**
+   * 续期本地数据维护门禁
+   */
+  public renew<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      token?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "token" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ChipmateHistoryMigrationRenewResponses,
+      ChipmateHistoryMigrationRenewErrors,
+      ThrowOnError
+    >({
+      url: "/chipmate/history-migration/renew",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
 }
 
 export class SessionImport extends HeyApiClient {
@@ -9188,6 +9675,10 @@ export class Chipmate extends HeyApiClient {
       workspace?: string
       location?: string
       scope?: "project" | "global"
+      expected?: {
+        token?: string
+        digest: string
+      }
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -9200,6 +9691,7 @@ export class Chipmate extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "location" },
             { in: "body", key: "scope" },
+            { in: "body", key: "expected" },
           ],
         },
       ],
@@ -9331,6 +9823,182 @@ export class Chipmate extends HeyApiClient {
       url: "/session/{sessionID}/model-usage",
       ...options,
       ...params,
+    })
+  }
+
+  public colleagueSnapshot<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<
+      ChipmateColleagueSnapshotResponses,
+      ChipmateColleagueSnapshotErrors,
+      ThrowOnError
+    >({
+      url: "/chipmate/session/{sessionID}/colleague-share",
+      ...options,
+      ...params,
+    })
+  }
+
+  public colleagueImport<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      key?: string
+      snapshot?: unknown
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "body", key: "key" },
+            { in: "body", key: "snapshot" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ChipmateColleagueImportResponses,
+      ChipmateColleagueImportErrors,
+      ThrowOnError
+    >({
+      url: "/chipmate/session/colleague-import",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
+    })
+  }
+
+  public colleagueArchive<ThrowOnError extends boolean = false>(
+    parameters?: {
+      directory?: string
+      workspace?: string
+      body?:
+        | {
+            action: "prepare"
+            owner: string
+            sessionID: string
+          }
+        | {
+            action: "prepare-start"
+            owner: string
+            id: string
+            sessionID: string
+          }
+        | {
+            action: "prepare-status" | "prepare-cancel" | "prepare-ack"
+            owner: string
+            id: string
+          }
+        | {
+            action: "receive"
+            owner: string
+            key: string
+            manifest: {
+              title: string
+              bytes: number
+              chunks: number
+              digest: string
+            }
+            consumer?: string
+          }
+        | {
+            action: "append"
+            owner: string
+            id: string
+            index: number
+            data: string
+          }
+        | {
+            action: "chunk"
+            owner: string
+            id: string
+            index: number
+            volume?: number
+          }
+        | {
+            action: "volume"
+            owner: string
+            id: string
+            index: number
+          }
+        | {
+            action: "page"
+            owner: string
+            id: string
+            cursor: {
+              offset: number
+              skip: number
+            }
+            mode?: "sections" | "last"
+          }
+        | {
+            action:
+              | "seal"
+              | "import"
+              | "import-start"
+              | "import-status"
+              | "import-cancel"
+              | "import-commit"
+              | "drop"
+              | "detach"
+            owner: string
+            id: string
+          }
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { key: "body", map: "body" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).post<
+      ChipmateColleagueArchiveResponses,
+      ChipmateColleagueArchiveErrors,
+      ThrowOnError
+    >({
+      url: "/chipmate/colleague-archive",
+      ...options,
+      ...params,
+      headers: {
+        "Content-Type": "application/json",
+        ...options?.headers,
+        ...params.headers,
+      },
     })
   }
 
@@ -11776,7 +12444,7 @@ export class Model extends HeyApiClient {
   }
 }
 
-export class Provider2 extends HeyApiClient {
+export class Provider3 extends HeyApiClient {
   /**
    * List providers
    *
@@ -12910,9 +13578,9 @@ export class V2 extends HeyApiClient {
     return (this._model ??= new Model({ client: this.client }))
   }
 
-  private _provider?: Provider2
-  get provider(): Provider2 {
-    return (this._provider ??= new Provider2({ client: this.client }))
+  private _provider?: Provider3
+  get provider(): Provider3 {
+    return (this._provider ??= new Provider3({ client: this.client }))
   }
 
   private _integration?: Integration
@@ -13084,9 +13752,9 @@ export class ChipMateClient extends HeyApiClient {
     return (this._permission ??= new Permission({ client: this.client }))
   }
 
-  private _provider?: Provider
-  get provider(): Provider {
-    return (this._provider ??= new Provider({ client: this.client }))
+  private _provider?: Provider2
+  get provider(): Provider2 {
+    return (this._provider ??= new Provider2({ client: this.client }))
   }
 
   private _session?: Session2
@@ -13134,6 +13802,11 @@ export class ChipMateClient extends HeyApiClient {
     return (this._scheduledTask ??= new ScheduledTask({ client: this.client }))
   }
 
+  private _prAutopilot?: PrAutopilot
+  get prAutopilot(): PrAutopilot {
+    return (this._prAutopilot ??= new PrAutopilot({ client: this.client }))
+  }
+
   private _commitMessage?: CommitMessage
   get commitMessage(): CommitMessage {
     return (this._commitMessage ??= new CommitMessage({ client: this.client }))
@@ -13147,6 +13820,11 @@ export class ChipMateClient extends HeyApiClient {
   private _enhancePrompt?: EnhancePrompt
   get enhancePrompt(): EnhancePrompt {
     return (this._enhancePrompt ??= new EnhancePrompt({ client: this.client }))
+  }
+
+  private _promptPrediction?: PromptPrediction
+  get promptPrediction(): PromptPrediction {
+    return (this._promptPrediction ??= new PromptPrediction({ client: this.client }))
   }
 
   private _indexing?: Indexing

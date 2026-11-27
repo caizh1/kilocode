@@ -1,3 +1,4 @@
+import { interruptOnAbort } from "@/chipmate/tool/abort" // chipmate_change
 import { Effect, Schema } from "effect"
 import * as Tool from "./tool"
 import { Question } from "../question"
@@ -32,7 +33,7 @@ export const QuestionTool = Tool.define<typeof Parameters, Metadata, Question.Se
               questions: params.questions,
               tool: ctx.callID ? { messageID: ctx.messageID, callID: ctx.callID } : undefined,
             })
-            .pipe(ChipMateQuestionTool.catchDismissed)
+            .pipe(interruptOnAbort(ctx.abort), ChipMateQuestionTool.catchDismissed) // chipmate_change
           if (ChipMateQuestionTool.isDismissed(answers)) return ChipMateQuestionTool.dismissedResult()
           // chipmate_change end
 

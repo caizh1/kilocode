@@ -137,6 +137,7 @@ export const MarketplaceListView = (props: Props) => {
                   <button
                     class="marketplace-tag-filter"
                     classList={{ active: tags().includes(tag) }}
+                    aria-pressed={tags().includes(tag)}
                     onClick={() => toggleTag(tag)}
                   >
                     <Tag>{tag}</Tag>
@@ -183,6 +184,7 @@ export const MarketplaceListView = (props: Props) => {
             </Button>
             <Button
               size="small"
+              variant="primary"
               disabled={props.batchRunning || selected().size === 0}
               onClick={() => props.onBatchSubmit?.(props.batchSelected ?? [])}
             >

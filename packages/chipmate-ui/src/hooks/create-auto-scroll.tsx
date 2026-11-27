@@ -4,9 +4,7 @@ import { createResizeObserver } from "@solid-primitives/resize-observer"
 import { canScroll, distanceFromBottom } from "./auto-scroll"
 import { createUserActivity } from "./scroll-user-activity"
 
-// Grace window after a real pointer/key/touch interaction during which a
-// ResizeObserver or non-user scroll event must not snap the view back to the
-// bottom. Upward wheel intent pauses immediately in its capture handler.
+// 指针和触摸结束后仍保留短暂惯性窗口；持续手势不受该时间限制。
 const USER_INTERACTION_GRACE_MS = 300
 
 export interface AutoScrollOptions {
@@ -43,6 +41,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
     if (!scroll) return
     // `scrollTop` assignment bypasses any CSS `scroll-behavior: smooth`.
     scroll.scrollTop = scroll.scrollHeight
+    userActivity.sync()
   }
 
   // ---------------------------------------------------------------------------
@@ -60,6 +59,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
 
   const force = () => {
     if (!scroll) return
+    userActivity.reset()
     if (store.userScrolled) setStore("userScrolled", false)
     if (distanceFromBottom(scroll) < 2) return
     bottom()
@@ -89,7 +89,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
     grace: USER_INTERACTION_GRACE_MS,
     // Upward wheel input anywhere in the transcript expresses the user's
     // intent to review earlier content, even when a nested region consumes it.
-    onWheelUp: stop,
+    onScrollUp: stop,
   })
 
   // ---------------------------------------------------------------------------
@@ -99,7 +99,7 @@ export function createAutoScroll(options: AutoScrollOptions) {
   const handleScroll = () => {
     if (!scroll) return
 
-    userActivity.consumeScroll()
+    const upward = userActivity.scrolledUp()
     const distance = distanceFromBottom(scroll)
 
     if (!canScroll(scroll)) return
@@ -109,20 +109,16 @@ export function createAutoScroll(options: AutoScrollOptions) {
       return
     }
 
-    stop()
+    if (upward) stop()
   }
 
   const onContentResize = () => {
     if (!scroll || !canScroll(scroll)) return
+    if (userActivity.scrolledUp()) stop()
     if (store.userScrolled) return
 
-    if (userActivity.isRecent() && distanceFromBottom(scroll) > threshold()) {
-      stop()
-      return
-    }
-
     if (!active()) {
-      if (!userActivity.isRecent() && distanceFromBottom(scroll) > threshold()) {
+      if (distanceFromBottom(scroll) > threshold()) {
         bottom()
       }
       return
@@ -134,7 +130,8 @@ export function createAutoScroll(options: AutoScrollOptions) {
   const onViewportResize = () => {
     if (!scroll) return
     if (!canScroll(scroll)) return
-    if (store.userScrolled || userActivity.isRecent()) return
+    if (userActivity.scrolledUp()) stop()
+    if (store.userScrolled) return
     bottom()
   }
 

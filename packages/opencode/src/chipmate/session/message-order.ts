@@ -18,7 +18,7 @@ export namespace ChipMateSessionMessageOrder {
   }
 
   /** Derive active messages by chronology while keeping queued tasks in model-facing projection order. */
-  export function latest(msgs: MessageV2.WithParts[]) {
+  export function latest(msgs: MessageV2.WithParts[], current?: ReadonlySet<string>) {
     let user: MessageV2.WithParts | undefined
     let assistant: MessageV2.WithParts | undefined
     let finished: MessageV2.WithParts | undefined
@@ -28,7 +28,11 @@ export namespace ChipMateSessionMessageOrder {
 
     for (const [index, msg] of msgs.entries()) {
       const info = msg.info
-      if (info.role === "user" && (!user || compare(msg, user, index, userIndex) > 0)) {
+      if (
+        info.role === "user" &&
+        (!current || current.has(info.id)) &&
+        (!user || compare(msg, user, index, userIndex) > 0)
+      ) {
         user = msg
         userIndex = index
       }

@@ -1,3 +1,4 @@
+import { ProductProfile } from "@/chipmate/product-profile" // chipmate_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
 import path from "path"
@@ -165,7 +166,7 @@ export const layer = Layer.effect(
         }
       }
 
-      for (const item of yield* skill.all()) {
+      for (const item of ProductProfile.chipmate ? [] : (yield* skill.all())) { // chipmate_change
         if (commands[item.name]) continue
         commands[item.name] = fromSkill(item, directory(item)) // chipmate_change
       }
@@ -174,6 +175,7 @@ export const layer = Layer.effect(
       for (const item of overrides) {
         const skillTarget = skillName(item.name)
         if (skillTarget) {
+          if (ProductProfile.chipmate) continue
           const found = yield* skill.get(skillTarget)
           if (found) {
             if (commands[skillTarget]?.source !== "skill") {
@@ -202,6 +204,8 @@ export const layer = Layer.effect(
 
     const state = yield* InstanceState.make<State>((ctx) => init(ctx))
 
+    const getOverrides = () => Effect.map(config.get(), (value) => value.command) // chipmate_change
+
     const get = Effect.fn("Command.get")(function* (name: string) {
       const s = yield* InstanceState.get(state)
       // chipmate_change start
@@ -216,14 +220,24 @@ export const layer = Layer.effect(
       if (alias) return alias
 
       const current = yield* skill.get(name)
-      if (current) return fromSkill(current)
+      if (current) {
+        const commands = { [name]: fromSkill(current, directory(current)) }
+        const config = yield* getOverrides()
+        const override = config?.[`${name}:skill`] ?? config?.[name]
+        if (override) applyOverride(commands, name, override, hints)
+        return commands[name]
+      }
 
       const target = skillName(name)
       if (target) {
-        const exact = s.commands[target]
-        if (exact?.source === "skill") return exact
         const item = yield* skill.get(target)
-        if (item) return fromSkill(item, directory(item))
+        if (item) {
+          const commands = { [name]: fromSkill(item, directory(item)) }
+          const config = yield* getOverrides()
+          const override = config?.[name]
+          if (override) applyOverride(commands, name, override, hints)
+          return commands[name]
+        }
         return undefined
       }
       // chipmate_change end
@@ -241,11 +255,7 @@ export const layer = Layer.effect(
     const list = Effect.fn("Command.list")(function* () {
       const s = yield* InstanceState.get(state)
       const result = Object.values(s.commands).filter((item) => item.source !== "skill")
-      const names = new Set(result.map((item) => item.name))
-      for (const item of yield* skill.all()) {
-        if (s.commands[item.name]?.source === "skill" || s.commands[`${item.name}:skill`]?.source === "skill") continue
-        if (names.has(item.name)) result.push(fromSkill(item, directory(item)))
-      }
+      for (const item of yield* skill.all()) result.push(fromSkill(item, directory(item)))
       return result
     })
     // chipmate_change end

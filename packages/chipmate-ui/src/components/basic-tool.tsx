@@ -7,6 +7,7 @@ import { toolOpenKey, readToolOpen, writeToolOpen } from "./tool-open-state"
 import { useToolApproval, ToolApprovalLine } from "./tool-approval"
 
 export { GenericTool }
+export { toolOpenKey, writeToolOpen, useToolApproval, ToolApprovalLine }
 export type { TriggerTitle }
 
 export interface BasicToolProps extends BaseProps {

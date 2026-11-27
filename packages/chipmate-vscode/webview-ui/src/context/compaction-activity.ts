@@ -21,6 +21,7 @@ export interface CompactionStatus {
   totalUnits?: number
   reduceDepth?: number
   activity?: CompactionActivity
+  rateLimit?: { next: number; turnID: string }
 }
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -46,6 +47,11 @@ function validAttempt(value: unknown): value is 1 | 2 | undefined {
 function validUnits(completed: unknown, total: unknown) {
   if (!optionalInteger(completed, 0) || !optionalInteger(total, 1)) return false
   return completed === undefined || total === undefined || completed <= total
+}
+
+function parseRateLimit(value: unknown): CompactionStatus["rateLimit"] {
+  if (!record(value) || typeof value.next !== "number" || !Number.isFinite(value.next)) return
+  if (typeof value.turnID === "string") return { next: value.next, turnID: value.turnID }
 }
 
 function parseCompactionStatus(metadata: Record<string, unknown>): CompactionStatus | undefined {
@@ -86,6 +92,7 @@ function parseCompactionStatus(metadata: Record<string, unknown>): CompactionSta
     totalUnits: totalUnits as number | undefined,
     reduceDepth,
     activity,
+    ...(state === "running" ? { rateLimit: parseRateLimit(metadata.rateLimit) } : {}),
   }
 }
 
@@ -107,6 +114,29 @@ export function compactionDisplayState(
 ): CompactionState {
   if (value.state !== "running" || status.type !== "idle") return value.state
   return now - value.startedAt >= COMPACTION_STALE_MS ? "failed" : "running"
+}
+
+/** 兼容旧服务端遗留的 running 标记；终态与计时属于消息，不能随卡片重建而丢失。 */
+export function createCompactionDisplay() {
+  const failed = new Map<string, { startedAt: number; completedAt: number }>()
+  return {
+    resolve(id: string, value: CompactionStatus, status: SessionStatusInfo, now = Date.now()): CompactionStatus {
+      if (value.state !== "running") {
+        failed.delete(id)
+        return value
+      }
+      const previous = failed.get(id)
+      if (previous && previous.startedAt !== value.startedAt) failed.delete(id)
+      const stopped = previous?.startedAt === value.startedAt ? previous : undefined
+      if (!stopped && compactionDisplayState(value, status, now) === "running") return value
+      const end = stopped ?? { startedAt: value.startedAt, completedAt: now }
+      failed.set(id, end)
+      return { ...value, state: "failed", completedAt: end.completedAt }
+    },
+    remove(id: string) {
+      failed.delete(id)
+    },
+  }
 }
 
 function compact(msg: Message | undefined, parts: (id: string) => Part[]) {
@@ -134,7 +164,12 @@ export function compactionBoundary(messages: Message[], parts: (id: string) => P
   return -1
 }
 
-export function compactionActive(messages: Message[], parts: (id: string) => Part[], status: SessionStatusInfo) {
+export function compactionActive(
+  messages: Message[],
+  parts: (id: string) => Part[],
+  status: SessionStatusInfo,
+  resolve?: (messageID: string, value: CompactionStatus) => CompactionStatus,
+) {
   const index = (() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const msg = messages[i]
@@ -146,7 +181,10 @@ export function compactionActive(messages: Message[], parts: (id: string) => Par
 
   const marker = messages[index]
   const tracked = marker ? compactionStatus(parts(marker.id)) : undefined
-  if (tracked) return tracked.state === "running" && status.type !== "idle"
+  if (tracked && marker) {
+    const current = resolve?.(marker.id, tracked) ?? tracked
+    return current.state === "running" && status.type !== "idle"
+  }
 
   if (status.type !== "busy") return false
 

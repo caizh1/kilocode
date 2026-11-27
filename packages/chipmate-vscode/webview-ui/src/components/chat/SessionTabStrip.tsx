@@ -27,7 +27,8 @@ export const SessionTabStrip: Component = () => {
   const items = createMemo(() => new Map(session.sessions().map((item) => [item.id, item])))
   const title = (id: string) => {
     if (isPendingTab(id)) return language.t("sidebar.session.newSession")
-    return items().get(id)?.title || language.t("session.untitled")
+    const known = items().get(id)?.title ?? tabs.knownTitle(id)
+    return known === undefined ? language.t("session.titleLoading") : known || language.t("session.untitled")
   }
   const working = (id: string) => {
     const status = session.allStatusMap()[id]
@@ -142,6 +143,7 @@ export const SessionTabStrip: Component = () => {
                           title={title(id)}
                           active={tabs.active() === id}
                           busy={working(id)}
+                          selecting={tabs.selecting() === id}
                           closeTitle={language.t("common.closeTab")}
                           closeLabel={language.t("common.closeTab")}
                           role="tab"
@@ -149,7 +151,7 @@ export const SessionTabStrip: Component = () => {
                           tabIndex={tabs.active() === id ? 0 : -1}
                           closeTabIndex={tabs.active() === id ? 0 : -1}
                           keyShortcuts="Meta+Shift+ArrowLeft Control+Shift+ArrowLeft Meta+Shift+ArrowRight Control+Shift+ArrowRight"
-                          onSelect={() => tabs.select(id)}
+                          onSelect={(event) => tabs.select(id, event)}
                           onMiddleClick={(event) => middle(id, event)}
                           onKeyDown={(event) => key(id, event)}
                           onClose={() => close(id)}
@@ -195,6 +197,9 @@ export const SessionTabStrip: Component = () => {
         {announcement()}
       </div>
       <DragOverlay>
+        <Show when={tabs.selecting()}>
+          {(id) => <span role="status" class="sr-only">正在切换到 {title(id())}</span>}
+        </Show>
         <Show when={dragging()}>{(id) => <div class="session-tab-overlay">{title(id())}</div>}</Show>
       </DragOverlay>
     </DragDropProvider>

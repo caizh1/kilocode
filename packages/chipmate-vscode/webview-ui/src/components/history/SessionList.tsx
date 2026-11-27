@@ -37,6 +37,7 @@ function dateGroupKey(iso: string): (typeof DATE_GROUP_KEYS)[number] {
 }
 
 interface SessionListProps {
+  onShare?: (id: string) => void
   onSelectSession: (id: string) => void
   sessionIds?: Accessor<ReadonlySet<string>>
 }
@@ -53,8 +54,7 @@ const SessionList: Component<SessionListProps> = (props) => {
 
   const items = createMemo(() => {
     const ids = props.sessionIds?.()
-    if (!ids) return session.sessions()
-    return session.sessions().filter((item) => ids.has(item.id))
+    return session.sessions().filter((item) => !item.sideChatParent && (!ids || ids.has(item.id)))
   })
 
   onMount(() => {
@@ -183,6 +183,11 @@ const SessionList: Component<SessionListProps> = (props) => {
             <ContextMenu.Item onSelect={() => session.exportSessionTranscript(item.id)}>
               <ContextMenu.ItemLabel>{language.t("command.session.export")}</ContextMenu.ItemLabel>
             </ContextMenu.Item>
+            <Show when={props.onShare}>
+              {(share) => <ContextMenu.Item onSelect={() => share()(item.id)}>
+                <ContextMenu.ItemLabel>分享给同事</ContextMenu.ItemLabel>
+              </ContextMenu.Item>}
+            </Show>
             <ContextMenu.Separator />
             <ContextMenu.Item onSelect={() => confirmDelete(item)}>
               <ContextMenu.ItemLabel>{language.t("common.delete")}</ContextMenu.ItemLabel>
@@ -195,6 +200,13 @@ const SessionList: Component<SessionListProps> = (props) => {
 
   return (
     <div class="session-list">
+      <Show when={session.sessionListLoading?.()}><p role="status">正在读取历史会话…</p></Show>
+      <Show when={session.sessionListFailed?.()}>
+        <div role="status">
+          <span>历史会话暂时无法读取</span>
+          <Button size="small" disabled={!session.canReadSessions?.()} onClick={() => session.loadSessions()}>重试</Button>
+        </div>
+      </Show>
       <List<SessionInfo>
         items={items()}
         key={(s) => s.id}

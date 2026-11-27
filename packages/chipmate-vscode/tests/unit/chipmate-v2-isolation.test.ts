@@ -2,7 +2,7 @@ import { describe, expect, it, mock } from "bun:test"
 import fs from "node:fs"
 import path from "node:path"
 import * as vscode from "vscode"
-import { isolate } from "../../src/chipmate/storage"
+import { isolate, originalStorage, storedPath } from "../../src/chipmate/storage"
 import { resolveManagedServerEnv } from "../../src/services/cli-backend/server-manager"
 
 const root = path.resolve(import.meta.dir, "../..")
@@ -104,6 +104,13 @@ describe("ChipMate v2 coexistence boundary", () => {
     expect(workspace.get("chipmate.v2.panel")).toBe("open")
     await scoped.secrets.store("token", "secret")
     expect(secrets.get("chipmate.v2.token")).toBe("secret")
+    const moved = isolate(context, vscode.Uri.file("/tmp/new-location"))
+    expect(moved.globalStorageUri.fsPath).toBe("/tmp/new-location/v2")
+    expect(originalStorage(moved).fsPath).toBe("/tmp/chipmate-storage")
+    expect(storedPath("/tmp/chipmate-storage/v2/attachment.png", moved.globalStorageUri)).toBe(
+      "/tmp/new-location/v2/attachment.png",
+    )
+    expect(storedPath("/tmp/project/file.c", moved.globalStorageUri)).toBe("/tmp/project/file.c")
   })
 
   it("drops inherited state/config paths before spawning the CLI", () => {

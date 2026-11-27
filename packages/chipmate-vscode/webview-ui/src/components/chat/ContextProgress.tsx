@@ -12,10 +12,12 @@
 import { Component, createMemo, Show } from "solid-js"
 import { Tooltip } from "@chipmate/chipmate-ui/tooltip"
 import { useSession } from "../../context/session"
+import { useLanguage } from "../../context/language"
 import { useProvider } from "../../context/provider"
 import { formatCompactCount as fmt } from "../../utils/format"
 
-export const ContextProgress: Component = () => {
+export const ContextProgress: Component<{ detailed?: boolean }> = (props) => {
+  const language = useLanguage()
   const session = useSession()
   const provider = useProvider()
 
@@ -51,15 +53,30 @@ export const ContextProgress: Component = () => {
   })
 
   return (
-    <Show when={data()}>
+    <Show
+      when={data()}
+      fallback={
+        props.detailed ? <p data-slot="task-header-empty">{language.t("task.header.unknownContext")}</p> : undefined
+      }
+    >
       {(d) => (
-        <div class="context-progress">
-          <span class="context-progress-count">{fmt(d().used)}</span>
+        <div class="context-progress" data-detailed={props.detailed ? "" : undefined}>
+          <Show when={props.detailed}>
+            <div class="context-progress-heading">
+              <h4>{language.t("task.header.context")}</h4>
+              <span>
+                {fmt(d().used)} / {fmt(d().limit)}
+              </span>
+            </div>
+          </Show>
+          <Show when={!props.detailed}>
+            <span class="context-progress-count">{fmt(d().used)}</span>
+          </Show>
           <Tooltip value={tip()} placement="top">
             <div class="context-progress-bar">
               <div
                 class="context-progress-used"
-                classList={{ "context-progress-used--hot": d().pctUsed >= 50 }}
+                classList={{ "context-progress-used--hot": d().pctUsed >= (props.detailed ? 90 : 50) }}
                 style={{ width: `${d().pctUsed}%` }}
               />
               <div class="context-progress-reserved" style={{ width: `${d().pctReserved}%` }} />
@@ -68,7 +85,17 @@ export const ContextProgress: Component = () => {
               </Show>
             </div>
           </Tooltip>
-          <span class="context-progress-count">{fmt(d().limit)}</span>
+          <Show when={!props.detailed}>
+            <span class="context-progress-count">{fmt(d().limit)}</span>
+          </Show>
+          <Show when={props.detailed}>
+            <span class="context-progress-description">
+              {language.t("task.header.contextSummary", {
+                percentage: String(Math.round(d().pctUsed)),
+                reserved: fmt(d().reserved),
+              })}
+            </span>
+          </Show>
         </div>
       )}
     </Show>

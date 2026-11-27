@@ -260,7 +260,7 @@ function trim() {
   }
 }
 
-function continuation(message: Message) {
+export function continuation(message: Message) {
   const text = message.parts
     .filter((part) => part.type === "text" && !part.ignored)
     .map((part) => part.text ?? "")
@@ -315,5 +315,47 @@ function declaration(messages: Message[]) {
       const root = part.state.metadata?.artifactDir
       if (typeof root === "string" && root.trim()) return { root, jobId: undefined, index }
     }
+  }
+}
+
+/** 逐条归约恢复所需证据，不保留整条会话。输入必须按时间升序。 */
+export function recovery() {
+  let user: Message | undefined
+  let declared: ReturnType<typeof declaration>
+  let declarationID: string | undefined
+  let enabled = false
+  let continued = true
+  return {
+    push(message: Message) {
+      enabled ||= loaded([message])
+      if (actual(message)) {
+        user = message
+        continued &&= continuation(message)
+      }
+      const found = declaration([message])
+      if (found) {
+        declared = found
+        declarationID = message.info.id
+        continued = true
+      }
+    },
+    sync(session: string) {
+      if (!user) return sync(session, [])
+      if (!declared || !enabled || !continued || declarationID === user.info.id) return sync(session, [user])
+      sync(session, [
+        {
+          info: { id: "workflow-evidence", role: "assistant" },
+          parts: [
+            { type: "tool", tool: "skill", state: { status: "completed", input: { name: NAME } } },
+            {
+              type: "tool",
+              tool: declared.jobId ? "source_backed_design_job" : "declare_artifact",
+              state: { status: "completed", metadata: { artifactDir: declared.root, jobId: declared.jobId } },
+            },
+          ],
+        },
+        user,
+      ])
+    },
   }
 }

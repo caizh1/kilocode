@@ -1,3 +1,4 @@
+import { skillWriteVersion } from "@opencode-ai/core/chipmate/skill-write"
 import { createHash, randomUUID } from "crypto"
 import * as fs from "node:fs/promises"
 import * as path from "path"
@@ -16,6 +17,16 @@ export class LocalImportRegistry {
 
   async get(skillId: string, scope: "global" | "project", workspaceId?: string) {
     return (await this.read())[key(skillId, scope, workspaceId)]
+  }
+
+  async getStrict(skillId: string, scope: "global" | "project", workspaceId?: string) {
+    return (await this.read(true))[key(skillId, scope, workspaceId)]
+  }
+
+  async version(skillId: string, scope: "global" | "project", project?: string) {
+    return localImportVersion(
+      await this.getStrict(skillId, scope, this.workspaceId(scope === "project" ? project : undefined)),
+    )
   }
 
   async list() {
@@ -46,7 +57,7 @@ export class LocalImportRegistry {
     after: LocalSkillRecord | undefined,
   ) {
     return this.locked(async () => {
-      const items = await this.read()
+      const items = await this.read(true)
       const id = key(skillId, scope, workspaceId)
       if (!equal(items[id], before)) return false
       if (after) items[id] = after
@@ -57,40 +68,48 @@ export class LocalImportRegistry {
   }
 
   async reconcile(project?: string) {
-    const items = await this.read()
-    const workspaceId = this.workspaceId(project)
-    const stale: string[] = []
-    for (const [id, item] of Object.entries(items)) {
-      if (item.scope === "project" && (!project || item.workspaceId !== workspaceId)) continue
-      const root =
-        item.scope === "global"
-          ? path.join(this.context.globalStorageUri.fsPath, "config", "skills")
-          : path.join(project!, ".chipmate-v2", "skills")
-      const exists = await vscode.workspace.fs.stat(vscode.Uri.file(path.join(root, item.skillId))).then(
-        () => true,
-        () => false,
-      )
-      if (!exists) stale.push(id)
-    }
-    if (stale.length === 0) return 0
-    for (const id of stale) delete items[id]
-    await this.write(items)
-    return stale.length
+    return this.locked(async () => {
+      const items = await this.read(true)
+      const workspaceId = this.workspaceId(project)
+      const stale: string[] = []
+      for (const [id, item] of Object.entries(items)) {
+        if (item.scope === "project" && (!project || item.workspaceId !== workspaceId)) continue
+        const root =
+          item.scope === "global"
+            ? path.join(this.context.globalStorageUri.fsPath, "config", "skills")
+            : path.join(project!, ".chipmate-v2", "skills")
+        if ((await skillWriteVersion(root, item.skillId)).pending) continue
+        const exists = await vscode.workspace.fs.stat(vscode.Uri.file(path.join(root, item.skillId))).then(
+          () => true,
+          (error: NodeJS.ErrnoException) => {
+            if (["ENOENT", "FileNotFound"].includes(error.code ?? "")) return false
+            throw error
+          },
+        )
+        if (!exists) stale.push(id)
+      }
+      if (stale.length === 0) return 0
+      for (const id of stale) delete items[id]
+      await this.write(items)
+      return stale.length
+    })
   }
 
-  private async read(): Promise<Record<string, LocalSkillRecord>> {
+  private async read(strict = false): Promise<Record<string, LocalSkillRecord>> {
     try {
       const bytes = await vscode.workspace.fs.readFile(this.file())
       const value = JSON.parse(Buffer.from(bytes).toString("utf8")) as unknown
-      if (!value || typeof value !== "object" || Array.isArray(value)) return {}
-      return Object.fromEntries(
-        Object.entries(value).filter(
-          (entry): entry is [string, LocalSkillRecord] =>
-            Boolean(entry[1]) && typeof entry[1] === "object" && (entry[1] as { version?: unknown }).version === 1,
-        ),
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("本地 Skill 登记表格式无效")
+      const entries = Object.entries(value)
+      const valid = entries.filter(
+        (entry): entry is [string, LocalSkillRecord] =>
+          Boolean(entry[1]) && typeof entry[1] === "object" && (entry[1] as { version?: unknown }).version === 1,
       )
+      if (strict && entries.length !== valid.length) throw new Error("本地 Skill 登记项格式无效")
+      return Object.fromEntries(valid)
     } catch (err) {
       if (["FileNotFound", "ENOENT"].includes((err as { code?: string }).code ?? "")) return {}
+      if (strict) throw err
       console.warn("[ChipMate New] Local Skill import metadata read failed:", err)
       return {}
     }
@@ -116,7 +135,7 @@ export class LocalImportRegistry {
       if ((err as { code?: string }).code !== "EEXIST") throw err
       const owner = await fs.readFile(file, "utf8").then(
         (value) => JSON.parse(value) as { pid?: number },
-        () => ({ pid: undefined } as { pid?: number }),
+        () => ({ pid: undefined }) as { pid?: number },
       )
       if (owner.pid && alive(owner.pid)) throw err
       const age = Date.now() - (await fs.stat(file)).mtimeMs
@@ -137,6 +156,10 @@ export class LocalImportRegistry {
 
 function key(skillId: string, scope: "global" | "project", workspaceId?: string) {
   return `${scope}|${workspaceId ?? ""}|${skillId}`
+}
+
+export function localImportVersion(record: LocalSkillRecord | undefined) {
+  return record ? createHash("sha256").update(JSON.stringify(record)).digest("hex") : null
 }
 
 function equal(left: LocalSkillRecord | undefined, right: LocalSkillRecord | undefined) {

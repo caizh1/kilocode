@@ -3,16 +3,16 @@ import { indexingBudget, pressureFor } from "../../src/chipmate/indexing-memory"
 
 const gib = 1024 * 1024 * 1024
 
-test("uses an adaptive 2 to 4 GiB indexing budget", () => {
+test("所有机器默认按 8GB 目标限制单个索引进程", () => {
   expect(indexingBudget({}, 8 * gib)).toEqual({
-    soft: 1.5 * gib,
-    critical: 1.75 * gib,
-    hard: 2 * gib,
-    recovery: Math.floor(1.5 * gib * 0.85),
+    soft: 0.5 * gib,
+    critical: 0.875 * gib,
+    hard: gib,
+    recovery: Math.floor(0.5 * gib * 0.85),
   })
-  expect(indexingBudget({}, 12 * gib).hard).toBe(3 * gib)
-  expect(indexingBudget({}, 16 * gib).hard).toBe(4 * gib)
-  expect(indexingBudget({}, 64 * gib).hard).toBe(4 * gib)
+  expect(indexingBudget({}, 12 * gib).hard).toBe(gib)
+  expect(indexingBudget({}, 16 * gib).hard).toBe(gib)
+  expect(indexingBudget({}, 64 * gib).hard).toBe(gib)
 })
 
 test("honors explicit indexing memory limits", () => {

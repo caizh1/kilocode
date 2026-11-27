@@ -7,6 +7,7 @@
  * upstream tool registrations have run (i.e. after importing message-part).
  */
 
+import { PrToolCard } from "../../../pr-autopilot/PrToolCard"
 import { ScheduledTaskCard } from "../../../scheduled-tasks/ScheduledTaskCard"
 import { createMemo, For, Show } from "solid-js"
 import { Dynamic } from "solid-js/web"
@@ -153,6 +154,10 @@ function BackgroundProcessTool(props: ToolProps) {
 }
 
 export function registerVscodeToolOverrides() {
+  if (!registered.has("pr_autopilot")) {
+    ToolRegistry.register({ name: "pr_autopilot", render: PrToolCard })
+    registered.add("pr_autopilot")
+  }
   if (!registered.has("scheduled_task")) {
     ToolRegistry.register({ name: "scheduled_task", render: ScheduledTaskCard })
     registered.add("scheduled_task")

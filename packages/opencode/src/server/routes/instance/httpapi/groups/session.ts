@@ -29,8 +29,10 @@ import {
 } from "../errors"
 import { described } from "./metadata"
 import { QueryBoolean } from "./query"
+import { PromptSubmissionStatus } from "@/chipmate/session/prompt-submission" // chipmate_change
 import { ProviderV2 } from "@opencode-ai/core/provider"
 import { ModelV2 } from "@opencode-ai/core/model"
+import { CommandConflictError } from "@/chipmate/server/httpapi/command-error" // chipmate_change
 
 const root = "/session"
 export const ListQuery = Schema.Struct({
@@ -47,7 +49,17 @@ export const DiffQuery = Schema.Struct({
   ...Struct.omit(SessionSummary.DiffInput.fields, ["sessionID", "full"]), // chipmate_change - full is a query boolean
   full: Schema.optional(QueryBoolean), // chipmate_change - request full-content detail
 })
+// chipmate_change start
+export const BodyQuery = Schema.Struct({
+  ...WorkspaceRoutingQueryFields,
+  format: Schema.optional(Schema.Literals(["json", "text", "parts"])),
+  offset: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  limit: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(65536)),
+})
+// chipmate_change end
 export const MessagesQuery = Schema.Struct({
+  ownOnly: Schema.optional(Schema.Literal("true")), // chipmate_change - display local side-chat turns only
+  bodyLimit: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1024), Schema.isLessThanOrEqualTo(65536))), // chipmate_change
   ...WorkspaceRoutingQueryFields,
   limit: Schema.optional(Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0))),
   before: Schema.optional(Schema.String),
@@ -63,7 +75,7 @@ export const UpdatePayload = Schema.Struct({
     }),
   ),
 })
-export const ForkPayload = Schema.Struct(Struct.omit(Session.ForkInput.fields, ["sessionID"]))
+export const ForkPayload = Schema.Struct(Struct.omit(Session.ForkInput.fields, ["sessionID", "sideConversation"])) // chipmate_change
 export const InitPayload = Schema.Struct({
   modelID: ModelV2.ID,
   providerID: ProviderV2.ID,
@@ -114,6 +126,8 @@ export const SessionPaths = {
   summarize: `${root}/:sessionID/summarize`,
   prompt: `${root}/:sessionID/message`,
   promptAsync: `${root}/:sessionID/prompt_async`,
+  promptSubmission: `${root}/:sessionID/prompt_async/:messageID`, // chipmate_change
+  stopPromptSubmission: `${root}/:sessionID/prompt_async/:messageID/stop`, // chipmate_change
   command: `${root}/:sessionID/command`,
   shell: `${root}/:sessionID/shell`,
   revert: `${root}/:sessionID/revert`,
@@ -209,6 +223,14 @@ export const SessionApi = HttpApi.make("session")
             description: "Retrieve all messages in a session, including user prompts and AI responses.",
           }),
         ),
+        // chipmate_change start
+        HttpApiEndpoint.get("bodyChunk", "/session/:sessionID/message/:messageID/part/:partID/body", {
+          params: { sessionID: SessionID, messageID: MessageID, partID: PartID },
+          query: BodyQuery,
+          success: Schema.Struct({ text: Schema.String, total: Schema.Number, offset: Schema.Number, next: Schema.NullOr(Schema.Number) }),
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(OpenApi.annotations({ identifier: "session.bodyChunk", summary: "按页读取完整聊天正文" })),
+        // chipmate_change end
         HttpApiEndpoint.get("message", SessionPaths.message, {
           params: { sessionID: SessionID, messageID: MessageID },
           query: WorkspaceRoutingQuery,
@@ -271,6 +293,17 @@ export const SessionApi = HttpApi.make("session")
             description: "Create a new session by forking an existing session at a specific message point.",
           }),
         ),
+        // chipmate_change start - side conversation uses the session fork runtime
+        HttpApiEndpoint.post("sideChat", `${root}/:sessionID/side`, {
+          params: { sessionID: SessionID },
+          query: WorkspaceRoutingQuery,
+          payload: Schema.Struct({ operationID: Session.ForkInput.fields.operationID }),
+          success: described(Session.Info, "200"),
+          error: [InvalidRequestError, ConflictError, ApiNotFoundError],
+        }).annotateMerge(
+          OpenApi.annotations({ identifier: "session.sideChat", summary: "Open a side conversation" }),
+        ),
+        // chipmate_change end
         HttpApiEndpoint.post("abort", SessionPaths.abort, {
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,
@@ -339,7 +372,7 @@ export const SessionApi = HttpApi.make("session")
           query: WorkspaceRoutingQuery,
           payload: PromptPayload,
           success: described(SessionV1.WithParts, "Created message"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, ConflictError], // chipmate_change
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.prompt",
@@ -361,12 +394,26 @@ export const SessionApi = HttpApi.make("session")
               "Create and send a new message to a session asynchronously, starting the session if needed and returning immediately.",
           }),
         ),
+        // chipmate_change start
+        HttpApiEndpoint.get("promptSubmission", SessionPaths.promptSubmission, {
+          params: { sessionID: SessionID, messageID: MessageID },
+          query: WorkspaceRoutingQuery,
+          success: PromptSubmissionStatus,
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(OpenApi.annotations({ summary: "Read the durable receipt of an editor prompt" })),
+        HttpApiEndpoint.post("stopPromptSubmission", SessionPaths.stopPromptSubmission, {
+          params: { sessionID: SessionID, messageID: MessageID },
+          query: WorkspaceRoutingQuery,
+          success: PromptSubmissionStatus,
+          error: [HttpApiError.BadRequest, ApiNotFoundError],
+        }).annotateMerge(OpenApi.annotations({ summary: "Stop the specified editor prompt" })),
+        // chipmate_change end
         HttpApiEndpoint.post("command", SessionPaths.command, {
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,
           payload: CommandPayload,
           success: described(SessionV1.WithParts, "Created message"),
-          error: [HttpApiError.BadRequest, ApiNotFoundError],
+          error: [HttpApiError.BadRequest, ApiNotFoundError, CommandConflictError], // chipmate_change
         }).annotateMerge(
           OpenApi.annotations({
             identifier: "session.command",

@@ -7,6 +7,9 @@ import { Snapshot } from "@/snapshot"
 import { Session } from "./session"
 import { SessionID, MessageID } from "./schema"
 import { appendSessionDiffs, readSessionDiffBase } from "@/chipmate/session-portability/cumulative-diff" // chipmate_change
+import { colleagueSession } from "@/chipmate/session/colleague-history" // chipmate_change
+import { readColleagueDiffs } from "@/chipmate/session/colleague-diff-reader" // chipmate_change
+import { Database } from "@opencode-ai/core/database/database" // chipmate_change
 import { Storage } from "@/storage/storage" // chipmate_change
 import { Config } from "@/config/config"
 
@@ -82,6 +85,11 @@ const layer = Layer.effect(
     const events = yield* EventV2Bridge.Service
     const config = yield* Config.Service
     const storage = yield* Storage.Service // chipmate_change
+    const database = yield* Database.Service // chipmate_change
+    // chipmate_change start
+    const importedDiffs = (id: SessionID, options: Parameters<typeof readColleagueDiffs>[1]) =>
+      readColleagueDiffs(id, options).pipe(Effect.provideService(Database.Service, database))
+    // chipmate_change end
 
     const computeDiff = Effect.fn("SessionSummary.computeDiff")(function* (input: { messages: SessionV1.WithParts[] }) {
       let from: string | undefined
@@ -107,9 +115,9 @@ const layer = Layer.effect(
       sessionID: SessionID
       messageID: MessageID
     }) {
-      const all = yield* sessions.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)
-      if (!all.length) return
       if ((yield* config.get()).snapshot === false) return // chipmate_change - respect snapshot config toggle
+      const all = yield* sessions.messages({ sessionID: input.sessionID, ownOnly: true, snapshotsOnly: colleagueSession(input.sessionID) }).pipe(Effect.orDie) // chipmate_change
+      if (!all.length) return // chipmate_change
 
       // chipmate_change start - preserve imported cumulative diffs when summarizing cloud-forked sessions
       const base = yield* readSessionDiffBase(storage, input.sessionID)
@@ -127,17 +135,18 @@ const layer = Layer.effect(
               ),
             )
           : yield* computeDiff({ messages: all })
+      const shared = yield* importedDiffs(input.sessionID, { headers: true }) // chipmate_change
       // chipmate_change end
       yield* sessions.setSummary({
         sessionID: input.sessionID,
         summary: {
-          additions: diffs.reduce((sum, x) => sum + x.additions, 0),
-          deletions: diffs.reduce((sum, x) => sum + x.deletions, 0),
-          files: diffs.length,
+          additions: shared.reduce((sum, x) => sum + x.additions, diffs.reduce((sum, x) => sum + x.additions, 0)), // chipmate_change
+          deletions: shared.reduce((sum, x) => sum + x.deletions, diffs.reduce((sum, x) => sum + x.deletions, 0)), // chipmate_change
+          files: diffs.length + shared.length, // chipmate_change
         },
       })
       yield* storage.write(["session_diff", input.sessionID], diffs).pipe(Effect.ignore) // chipmate_change
-      yield* events.publish(Session.Event.Diff, { sessionID: input.sessionID, diff: diffs })
+      yield* events.publish(Session.Event.Diff, { sessionID: input.sessionID, diff: [...shared, ...diffs] }) // chipmate_change
 
       if (!target || target.info.role !== "user") return
       const msgDiffs = base.length > 0 ? local : yield* computeDiff({ messages }) // chipmate_change
@@ -148,7 +157,11 @@ const layer = Layer.effect(
     const diff = Effect.fn("SessionSummary.diff")(function* (input: DiffInput) { // chipmate_change - full-content detail input
       // chipmate_change start - authoritative full-content detail for one file (editor diff tabs)
       if (input.full && input.file) {
-        const all = yield* sessions.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)
+        if (!input.messageID) {
+          const imported = yield* importedDiffs(input.sessionID, { file: input.file })
+          if (imported.length) return imported
+        }
+        const all = yield* sessions.messages({ sessionID: input.sessionID, snapshotsOnly: colleagueSession(input.sessionID) }).pipe(Effect.orDie)
         const messages = input.messageID
           ? all.filter(
               (m) => m.info.id === input.messageID || (m.info.role === "assistant" && m.info.parentID === input.messageID),
@@ -179,10 +192,11 @@ const layer = Layer.effect(
         if (next.some((item, index) => item !== diffs[index])) {
           yield* storage.write(["session_diff", input.sessionID], next).pipe(Effect.ignore)
         }
-        return next
+        const imported = yield* importedDiffs(input.sessionID, { headers: !input.full })
+        return [...imported, ...next]
       }
       // chipmate_change end
-      const message = (yield* sessions.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)).find(
+      const message = (yield* sessions.messages({ sessionID: input.sessionID, snapshotsOnly: colleagueSession(input.sessionID) }).pipe(Effect.orDie)).find( // chipmate_change
         (item) => item.info.id === input.messageID,
       )
       if (!message || message.info.role !== "user") return []
@@ -210,7 +224,7 @@ export type DiffInput = Schema.Schema.Type<typeof DiffInput>
 export const node = LayerNode.make({
   service: Service,
   layer: layer,
-  deps: [Session.node, Snapshot.node, EventV2Bridge.node, Config.node, Storage.node], // chipmate_change
+  deps: [Session.node, Snapshot.node, EventV2Bridge.node, Config.node, Storage.node, Database.node], // chipmate_change
 })
 export const defaultLayer = Layer.suspend(() => AppNodeBuilder.build(node))
 

@@ -86,12 +86,7 @@ import {
   restoreTrackedTabs,
   trackedSessionInventory,
 } from "../src/utils/local-tabs"
-import {
-  deletePendingDraft,
-  discardPendingDraft,
-  isPendingSend,
-  promotePendingDraftDiscard,
-} from "../src/utils/draft-store"
+import { useDraftStore } from "../src/context/enterprise"
 import { reorderTabs, applyTabOrder, firstOrderedTitle } from "./tab-order"
 import { createTabOrderSync } from "./tab-order-sync"
 import { reportRemoteSessions, reportVisibleSession, visible } from "./remote-sessions"
@@ -195,6 +190,12 @@ const defaultBindings: Record<string, string> = {
 import { parseBindingTokens } from "./keybind-tokens"
 
 export const AgentManagerContent: Component = () => {
+  const {
+    deletePendingDraft,
+    discardPendingDraft,
+    isPendingSend,
+    promotePendingDraftDiscard,
+  } = useDraftStore()
   const internal = isInternalOfflineBuild()
   const { t } = useLanguage()
   const session = useSession()
@@ -2593,6 +2594,10 @@ export const AgentManagerContent: Component = () => {
             <div class="am-tab-bar am-tab-bar-empty">
               <div class="am-tab-leading">
                 <SidebarToggleButton collapsed={sidebarCollapsed()} onClick={toggleSidebar} />
+                <button type="button" class="am-pr-entry" aria-label="我的 PR" title="我的 PR"
+                  onClick={() => vscode.postMessage({ type: "openMyPullRequests" })}>
+                  <i aria-hidden="true" class="codicon codicon-git-pull-request" />
+                </button>
               </div>
             </div>
           }
@@ -2608,6 +2613,10 @@ export const AgentManagerContent: Component = () => {
             <div class="am-tab-bar" onPointerLeave={releaseTabs}>
               <div class="am-tab-leading">
                 <SidebarToggleButton collapsed={sidebarCollapsed()} onClick={toggleSidebar} />
+                <button type="button" class="am-pr-entry" aria-label="我的 PR" title="我的 PR"
+                  onClick={() => vscode.postMessage({ type: "openMyPullRequests" })}>
+                  <i aria-hidden="true" class="codicon codicon-git-pull-request" />
+                </button>
               </div>
               <div class="am-tab-scroll-area">
                 <div class={`am-tab-fade am-tab-fade-left ${tabScroll.showLeft() ? "am-tab-fade-visible" : ""}`} />

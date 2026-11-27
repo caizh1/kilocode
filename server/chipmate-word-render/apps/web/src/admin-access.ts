@@ -1,3 +1,4 @@
+import { sessionStore } from "./storage"
 import { useCallback, useEffect, useRef, useState } from "react"
 
 export interface AdminAccess {
@@ -18,7 +19,7 @@ export function useAdminAccess(userId: string | undefined, csrf: string, path: s
     sequence.current++
     setAccess(undefined)
     setLoading(false)
-    sessionStorage.removeItem("chipmate-auth-admin-csrf")
+    sessionStore.removeItem("chipmate-auth-admin-csrf")
   }, [])
   const refresh = useCallback(async () => {
     const current = ++sequence.current

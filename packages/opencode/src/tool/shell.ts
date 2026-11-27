@@ -1,3 +1,5 @@
+import { active as prMaintenanceActive, gitEnvironment } from "@/chipmate/pr-autopilot/agent" // chipmate_change
+import { prepareCommand } from "@/chipmate/pr-autopilot/preparation" // chipmate_change
 import { Effect, Fiber, Stream } from "effect" // chipmate_change - Fiber
 import os from "os"
 import { createWriteStream } from "node:fs"
@@ -523,7 +525,18 @@ export const ShellTool = Tool.define(
         { cwd, sessionID: ctx.sessionID, callID: ctx.callID },
         { env: {} },
       )
-      return modelEnv(extra.env) // chipmate_change - model shells must not inherit backend credentials
+      return prMaintenanceActive(ctx.sessionID)
+        ? {
+            ...gitEnvironment(ctx.sessionID),
+            ...Object.fromEntries(
+              Object.entries(modelEnv(extra.env)).filter(([key]) =>
+                /^(PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|TMP|TEMP|TMPDIR|LANG|LC_[A-Z_]+)$/i.test(
+                  key,
+                ),
+              ),
+            ),
+          }
+        : modelEnv(extra.env) // chipmate_change - model shells must not inherit backend credentials
     })
 
     const run = Effect.fn("ShellTool.run")(function* (
@@ -730,6 +743,25 @@ export const ShellTool = Tool.define(
               }
               const timeout = CommandTimeout.clamp(params.timeout ?? defaultTimeoutMs).timeout // chipmate_change
               yield* permission.ask(ctx, { command: params.command, cwd, shell, description: params.description }) // chipmate_change
+
+              // chipmate_change start - use the bound connection for standard dependency commands
+              if (prMaintenanceActive(ctx.sessionID)) {
+                const prepared = yield* Effect.tryPromise(() =>
+                  prepareCommand(ctx.sessionID, cwd, params.command, ctx.abort),
+                ).pipe(Effect.orDie)
+                if (prepared)
+                  return {
+                    title: params.description ?? params.command,
+                    metadata: {
+                      output: prepared.text,
+                      exit: prepared.code,
+                      description: params.description ?? params.command,
+                      truncated: false,
+                    },
+                    output: prepared.text || "依赖准备完成。",
+                  }
+              }
+              // chipmate_change end
 
               return yield* run(
                 {

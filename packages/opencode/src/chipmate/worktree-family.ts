@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs"
+import path from "node:path"
 import { Effect } from "effect"
 import { InstanceState } from "../effect/instance-state"
 import { Project } from "../project/project"
@@ -5,6 +7,18 @@ import { Filesystem } from "../util/filesystem"
 import { Git } from "../git"
 
 export namespace WorktreeFamily {
+  export function root(directory: string, roots: readonly string[]) {
+    const dir = Filesystem.resolve(directory)
+    const candidates = roots.filter((root) => Filesystem.contains(root, dir)).sort((a, b) => b.length - a.length)
+    const root = candidates[0]
+    if (!root) return undefined
+    const relative = path.relative(root, dir)
+    for (let segment = relative; segment && segment !== "."; segment = path.dirname(segment)) {
+      if (existsSync(path.join(root, segment, ".git"))) return undefined
+    }
+    return root
+  }
+
   export const list = Effect.fn("WorktreeFamily.list")(function* () {
     const ctx = yield* InstanceState.context
     if (ctx.project.vcs !== "git") {

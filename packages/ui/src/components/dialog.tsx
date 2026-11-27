@@ -12,6 +12,7 @@ export interface DialogProps extends ParentProps {
   classList?: ComponentProps<"div">["classList"]
   fit?: boolean
   transition?: boolean
+  onCloseAutoFocus?: (event: Event) => void // chipmate_change
 }
 
 export function Dialog(props: DialogProps) {
@@ -31,6 +32,7 @@ export function Dialog(props: DialogProps) {
             ...props.classList,
             [props.class ?? ""]: !!props.class,
           }}
+          onCloseAutoFocus={props.onCloseAutoFocus /* chipmate_change */}
           onOpenAutoFocus={(e) => {
             const target = e.currentTarget as HTMLElement | null
             const autofocusEl = target?.querySelector("[autofocus]") as HTMLElement | null

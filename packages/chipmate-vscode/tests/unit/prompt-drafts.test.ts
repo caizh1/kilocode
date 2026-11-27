@@ -1,6 +1,6 @@
 import { beforeEach, describe, it, expect } from "bun:test"
 import { createEffect, createRoot, createSignal, on } from "solid-js"
-import { deleteDraftsForSession, drafts, imageDrafts, reviewDrafts } from "../../webview-ui/src/utils/draft-store"
+import { createDraftStore } from "../../webview-ui/src/utils/draft-store"
 import {
   createdDraftKey,
   movePromptDraft,
@@ -8,6 +8,8 @@ import {
   scopeDraftKey,
   sessionDraftKey,
 } from "../../webview-ui/src/utils/prompt-drafts"
+
+const { deleteDraftsForSession, drafts, imageDrafts, reviewDrafts } = createDraftStore()
 
 beforeEach(() => {
   drafts.clear()

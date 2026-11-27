@@ -4,6 +4,7 @@ import { accessSync, chmodSync, constants, statSync } from "fs"
 import path from "path"
 import { Global } from "../global"
 import { Log } from "../util/log"
+import { assertStorageDatabase } from "./storage-migration/runtime"
 
 const log = Log.create({ service: "db-preflight" })
 
@@ -30,6 +31,7 @@ function exists(target: string) {
 // with an opaque "attempt to write a readonly database".
 export function assertWritable(filename: string, trusted: string = Global.Path.data) {
   if (!filename || filename === ":memory:" || filename.startsWith("file:")) return
+  assertStorageDatabase(filename)
   const dir = path.dirname(filename)
   const owned = path.resolve(dir) === path.resolve(trusted)
   let missing = false

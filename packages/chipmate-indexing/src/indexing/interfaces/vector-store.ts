@@ -16,6 +16,7 @@ export type VectorStoreCompatibilityDecision = {
 }
 
 export interface IVectorStore {
+  isContentCurrent?(): boolean
   /**
    * Opens an existing complete store without mutating it.
    */
@@ -139,6 +140,7 @@ export interface Payload {
   filePath: string
   fileHash?: string
   codeChunk: string
+  identifier?: string
   startLine: number
   endLine: number
   [key: string]: any

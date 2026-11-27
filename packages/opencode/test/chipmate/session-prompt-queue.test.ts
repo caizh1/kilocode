@@ -56,14 +56,10 @@ const store = {
 }
 
 const sessions = {
-  create: (input?: Parameters<Session.Interface["create"]>[0]) =>
-    runtime.runPromise((svc) => svc.create(input)),
-  messages: (input: Parameters<Session.Interface["messages"]>[0]) =>
-    runtime.runPromise((svc) => svc.messages(input)),
-  updateMessage: <T extends MessageV2.Info>(msg: T) =>
-    runtime.runPromise((svc) => svc.updateMessage(msg)),
-  updatePart: <T extends MessageV2.Part>(part: T) =>
-    runtime.runPromise((svc) => svc.updatePart(part)),
+  create: (input?: Parameters<Session.Interface["create"]>[0]) => runtime.runPromise((svc) => svc.create(input)),
+  messages: (input: Parameters<Session.Interface["messages"]>[0]) => runtime.runPromise((svc) => svc.messages(input)),
+  updateMessage: <T extends MessageV2.Info>(msg: T) => runtime.runPromise((svc) => svc.updateMessage(msg)),
+  updatePart: <T extends MessageV2.Part>(part: T) => runtime.runPromise((svc) => svc.updatePart(part)),
 }
 
 function line(input: unknown) {
@@ -352,7 +348,10 @@ describe("session prompt queue", () => {
               )
               const messages = await sessions.messages({ sessionID: session.id })
               const compact = messages.find((msg) => msg.parts.some((part) => part.type === "compaction"))?.info.id
-              return { compact, ids: ChipMateSessionPromptQueue.scope(session.id, messages).map((item) => item.info.id) }
+              return {
+                compact,
+                ids: ChipMateSessionPromptQueue.scope(session.id, messages).map((item) => item.info.id),
+              }
             }),
             Effect.succeed({ compact: undefined, ids: [] }),
           ),
@@ -446,6 +445,7 @@ describe("session prompt queue", () => {
     const calls: number[] = []
     const bodies: Array<Record<string, unknown>> = []
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       async fetch(req) {
         const url = new URL(req.url)
@@ -557,19 +557,17 @@ describe("session prompt queue", () => {
     }
   })
 
-  test("closes a queued-handoff turn as superseded, not interrupted", async () => {
+  test("排队不会把正常完成的任务标记为被替代", async () => {
     const ready = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       async fetch(req) {
         const url = new URL(req.url)
         if (!url.pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 })
 
-        // Hold every stream open until the follow-up prompt is queued, so
-        // runLoop deterministically takes the hasFollowup break once its
-        // current step drains. Forked title/summary calls get held too; they
-        // are Effect.ignore'd and drain once released.
+        // 等下一条消息进入队列后再完成响应，验证正常终态。
         ready.resolve()
         const stream = reply({ text: "reply", wait: release.promise })
         return new Response(stream, {
@@ -616,8 +614,7 @@ describe("session prompt queue", () => {
               }),
             )
 
-            // Wait until the follow-up is actually queued behind the in-flight
-            // turn, then let the first stream drain so runLoop hands off.
+            // 确保后一条已排队，再结束前一条的响应。
             await Effect.runPromise(
               pollWithTimeout(
                 Effect.sync(() => (ChipMateSessionPromptQueue.hasFollowup(session.id) ? (true as const) : undefined)),
@@ -635,10 +632,7 @@ describe("session prompt queue", () => {
             unsubscribe()
 
             expect(closed).toHaveLength(2)
-            // The first turn drained its stream cleanly and handed off to the
-            // queued follow-up; it must not look like a user interruption to
-            // clients (they flash a "Turn interrupted" warning on that reason).
-            expect(closed[0]).toBe("superseded")
+            expect(closed[0]).toBe("completed")
             expect(closed[1]).toBe("completed")
           }),
       })
@@ -650,6 +644,7 @@ describe("session prompt queue", () => {
   test("bridges legacy instance context for prompts after a completed turn", async () => {
     const calls: number[] = []
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       async fetch(req) {
         const url = new URL(req.url)
@@ -732,6 +727,7 @@ describe("session prompt queue", () => {
     const ready = Promise.withResolvers<void>()
     const calls: number[] = []
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch(req) {
         const url = new URL(req.url)
@@ -750,10 +746,7 @@ describe("session prompt queue", () => {
       await using tmp = await tmpdir({
         git: true,
         init: async (dir) => {
-          await Bun.write(
-            path.join(dir, "opencode.json"),
-            JSON.stringify(providerCfg(server.url.origin)),
-          )
+          await Bun.write(path.join(dir, "opencode.json"), JSON.stringify(providerCfg(server.url.origin)))
         },
       })
 
@@ -836,7 +829,10 @@ describe("session prompt queue", () => {
   test("new prompt dismisses a pending suggestion", async () => {
     const shown = Promise.withResolvers<void>()
     const dismissed = Promise.withResolvers<void>()
-    await using tmp = await tmpdir({ git: true })
+    await using tmp = await tmpdir({
+      git: true,
+      init: (dir) => Bun.write(path.join(dir, "opencode.json"), JSON.stringify(providerCfg("http://127.0.0.1:1"))),
+    })
 
     await provideTestInstance({
       directory: tmp.path,
@@ -881,11 +877,7 @@ describe("session prompt queue", () => {
     })
   })
 
-  test("auto-dismisses a suggestion shown after a queued prompt", async () => {
-    // Reverse ordering of the "new prompt dismisses a pending suggestion" test:
-    // queue the follow-up first, then open the blocker. Suggestion.show must see
-    // hasFollowup=true and reject synchronously, before any pending entry or
-    // Shown event is published.
+  test("已有排队消息时仍保留当前任务的新建议供用户处理", async () => {
     await using tmp = await tmpdir({ git: true })
     await provideTestInstance({
       directory: tmp.path,
@@ -926,17 +918,20 @@ describe("session prompt queue", () => {
           if (event.properties.sessionID === sessionID) shown++
         })
         try {
-          await expect(
-            Suggestion.show({
-              sessionID,
-              text: "Continue with the task?",
-              actions: [{ label: "Continue", prompt: "Continue with the task" }],
-            }),
-          ).rejects.toBeInstanceOf(Suggestion.DismissedError)
+          const answer = Suggestion.show({
+            sessionID,
+            text: "是否继续当前任务？",
+            actions: [{ label: "继续", prompt: "继续当前任务" }],
+          })
+          const pending = await Suggestion.list()
+          expect(pending).toHaveLength(1)
+          await Suggestion.accept({ requestID: pending[0]!.id, index: 0 })
+          expect((await answer).prompt).toBe("继续当前任务")
+          await Bun.sleep(0)
         } finally {
           offShown()
         }
-        expect(shown).toBe(0)
+        expect(shown).toBe(1)
         expect(await Suggestion.list()).toEqual([])
 
         release.resolve()
@@ -951,6 +946,7 @@ describe("session prompt queue", () => {
     const release = Promise.withResolvers<void>()
     const calls: number[] = []
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch(req) {
         const url = new URL(req.url)
@@ -968,10 +964,7 @@ describe("session prompt queue", () => {
       await using tmp = await tmpdir({
         git: true,
         init: async (dir) => {
-          await Bun.write(
-            path.join(dir, "opencode.json"),
-            JSON.stringify(providerCfg(server.url.origin)),
-          )
+          await Bun.write(path.join(dir, "opencode.json"), JSON.stringify(providerCfg(server.url.origin)))
         },
       })
 
@@ -1051,7 +1044,9 @@ describe("session prompt queue", () => {
 
   test("drop returns false for an unknown message", async () => {
     const sessionID = SessionID.make("session_drop_unknown")
-    expect(await Effect.runPromise(ChipMateSessionPromptQueue.drop(sessionID, MessageID.make("msg_missing")))).toBe(false)
+    expect(await Effect.runPromise(ChipMateSessionPromptQueue.drop(sessionID, MessageID.make("msg_missing")))).toBe(
+      false,
+    )
   })
 
   test("drop cancels a queued prompt and is idempotent", async () => {
@@ -1165,9 +1160,13 @@ describe("session prompt queue", () => {
         directory: tmp.path,
         fn: async () => {
           const sessionID = SessionID.make("session_queue_idle")
-          const events: Array<{ type: string; queued: string[] }> = []
+          const events: Array<{ type: string; queued: string[]; active?: string }> = []
           const off = Bus.subscribe(ChipMateSession.Event.QueueChanged, (event) => {
-            events.push({ type: event.type, queued: [...(event.properties.queued as readonly string[])] })
+            events.push({
+              type: event.type,
+              queued: [...(event.properties.queued as readonly string[])],
+              active: event.properties.active,
+            })
           })
           try {
             await Effect.runPromise(
@@ -1179,7 +1178,15 @@ describe("session prompt queue", () => {
               ),
             )
             expect(ChipMateSessionPromptQueue.snapshot(sessionID)).toEqual([])
-            expect(events).toEqual([])
+            await Effect.runPromise(
+              pollWithTimeout(
+                Effect.sync(() => (events.length >= 2 ? true : undefined)),
+                "未收到开始与结束队列状态",
+              ),
+            )
+            expect(events.every((event) => event.queued.length === 0)).toBe(true)
+            expect(events[0]?.active).toBe("msg_idle_1")
+            expect(events.at(-1)?.active).toBeUndefined()
           } finally {
             off()
           }
@@ -1224,9 +1231,9 @@ describe("session prompt queue", () => {
             )
             await firstStarted.promise
 
-            // Idle-start for slot 1 must not have emitted anything.
+            // 首项开始时发布当前项，但等待列表仍为空。
             expect(ChipMateSessionPromptQueue.snapshot(sessionID)).toEqual([])
-            expect(events).toEqual([])
+            expect(events).toEqual([{ sessionID, queued: [] }])
 
             const second = Effect.runPromise(
               ChipMateSessionPromptQueue.enqueue(
@@ -1250,6 +1257,7 @@ describe("session prompt queue", () => {
             // Publishes are fire-and-forget microtasks; let them flush.
             await Bun.sleep(10)
             expect(events).toEqual([
+              { sessionID, queued: [] },
               { sessionID, queued: [m2] },
               { sessionID, queued: [m2, m3] },
             ])
@@ -1323,7 +1331,7 @@ describe("session prompt queue", () => {
                 "Timed out waiting for queued snapshot events",
               ),
             )
-            expect(events).toEqual([{ queued: [m2] }, { queued: [m2, m3] }])
+            expect(events).toEqual([{ queued: [] }, { queued: [m2] }, { queued: [m2, m3] }])
             events.length = 0
 
             expect(await Effect.runPromise(ChipMateSessionPromptQueue.drop(sessionID, m2))).toBe(true)
@@ -1399,7 +1407,7 @@ describe("session prompt queue", () => {
             // msg2 is waiting behind msg1.
             expect(ChipMateSessionPromptQueue.snapshot(sessionID)).toEqual([m2])
             await Bun.sleep(10)
-            expect(events.map((e) => e.queued)).toEqual([[m2]])
+            expect(events.map((e) => e.queued)).toEqual([[], [m2]])
 
             // Release msg1; msg2 takes over and the waiting list drops to empty.
             firstRelease.resolve()
@@ -1407,7 +1415,7 @@ describe("session prompt queue", () => {
 
             expect(ChipMateSessionPromptQueue.snapshot(sessionID)).toEqual([])
             await Bun.sleep(10)
-            expect(events.map((e) => e.queued)).toEqual([[m2], []])
+            expect(events.map((e) => e.queued)).toEqual([[], [m2], [m2], []])
 
             secondRelease.resolve()
             expect(await first).toBe("first")

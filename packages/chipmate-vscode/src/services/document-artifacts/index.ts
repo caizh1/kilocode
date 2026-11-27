@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../enterprise-login"
 import fs from "fs/promises"
 import path from "path"
 import * as vscode from "vscode"
@@ -33,13 +34,13 @@ export type DocumentArtifactCard = {
 
 export function registerDocumentArtifactCommands(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
-    vscode.commands.registerCommand("chipmate.v2.documents.openArtifact", async (input?: string | vscode.Uri) => {
+    registerEnterpriseCommand("chipmate.v2.documents.openArtifact", async (input?: string | vscode.Uri) => {
       if (!(await ensureDocumentToolsEnabled())) return
       const uri = await resolveInput(input, "Artifact file or folder path")
       if (!uri) return
       await vscode.commands.executeCommand("vscode.open", uri)
     }),
-    vscode.commands.registerCommand("chipmate.v2.documents.openArtifactFolder", async (input?: string | vscode.Uri) => {
+    registerEnterpriseCommand("chipmate.v2.documents.openArtifactFolder", async (input?: string | vscode.Uri) => {
       if (!(await ensureDocumentToolsEnabled())) return
       const uri = await resolveInput(input, "Artifact file or folder path")
       if (!uri) return
@@ -49,7 +50,7 @@ export function registerDocumentArtifactCommands(context: vscode.ExtensionContex
         stat.isDirectory() ? uri : vscode.Uri.file(path.dirname(uri.fsPath)),
       )
     }),
-    vscode.commands.registerCommand("chipmate.v2.documents.exportDiagnostics", async () => {
+    registerEnterpriseCommand("chipmate.v2.documents.exportDiagnostics", async () => {
       if (!(await ensureDocumentToolsEnabled())) return
       const root = artifactRoot()
       await fs.mkdir(root, { recursive: true })

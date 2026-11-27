@@ -22,6 +22,25 @@
   padding: 0;
 }
 
+.prompt-submission-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 4px 8px;
+  color: var(--text-weak);
+  font-size: var(--chipmate-font-size-12);
+}
+
+.prompt-submission-status > button {
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
 .prompt-collapsed-rail {
   display: flex;
   align-items: center;
@@ -1077,4 +1096,12 @@
 
 .enhance-spinner {
   animation: enhance-spin 1s linear infinite;
+}
+
+.prompt-prediction-hint {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 8px;
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
 }

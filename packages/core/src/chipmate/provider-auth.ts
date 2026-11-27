@@ -44,6 +44,17 @@ export function customProviderAuthMetadata(baseURL: string) {
   return { chipmateOrigin: new URL(baseURL).origin }
 }
 
+export function providerCredentialOriginMatches(credential: Credential, baseURL: unknown) {
+  const origin = credential.type === "api" ? credential.metadata?.chipmateOrigin : undefined
+  if (origin === undefined) return true
+  if (typeof baseURL !== "string") return false
+  try {
+    return new URL(baseURL).origin === origin
+  } catch {
+    return false
+  }
+}
+
 /** 配置和凭据分步写入时，任何错配状态都必须停止加载该提供商。 */
 export function mismatchedProviderCredentials(
   providers: Record<string, Provider | null> | undefined,
@@ -54,16 +65,8 @@ export function mismatchedProviderCredentials(
   )
   return [
     ...overridden,
-    ...Object.entries(credentials).flatMap(([id, credential]) => {
-      const origin = credential.type === "api" ? credential.metadata?.chipmateOrigin : undefined
-      if (origin === undefined) return []
-      const baseURL = providers?.[id]?.options?.baseURL
-      if (typeof baseURL !== "string") return [id]
-      try {
-        return new URL(baseURL).origin === origin ? [] : [id]
-      } catch {
-        return [id]
-      }
-    }),
+    ...Object.entries(credentials).flatMap(([id, credential]) =>
+      providerCredentialOriginMatches(credential, providers?.[id]?.options?.baseURL) ? [] : [id],
+    ),
   ]
 }

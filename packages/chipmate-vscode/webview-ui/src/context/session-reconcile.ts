@@ -1,5 +1,22 @@
-import type { Message, Part } from "../types/messages"
+import type { Message, MessageLoadMode, Part } from "../types/messages"
 import { sameParts } from "./session-parts"
+
+export function mergeMessages(current: Message[], incoming: Message[], mode: Exclude<MessageLoadMode, "focus">) {
+  if (mode === "reconcile") {
+    // 服务端快照覆盖同标识的条目，保留快照读取之后新增的本地待提交消息。
+    const byId = new Map<string, Message>()
+    for (const message of current) byId.set(message.id, message)
+    for (const message of incoming) byId.set(message.id, message)
+    return [...byId.values()].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
+  }
+  const seen = new Set<string>()
+  const source = mode === "prepend" ? [...incoming, ...current] : incoming
+  return source.filter((message) => {
+    if (seen.has(message.id)) return false
+    seen.add(message.id)
+    return true
+  })
+}
 
 function sameJSON(current: unknown, incoming: unknown): boolean {
   return JSON.stringify(current) === JSON.stringify(incoming)

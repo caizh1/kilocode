@@ -22,7 +22,7 @@ import { registerVscodeToolOverrides } from "../components/chat/VscodeToolOverri
 import { TurnOutcome } from "../components/shared/TurnOutcome"
 import { WorkingIndicator } from "../components/shared/WorkingIndicator"
 import { ServerContext } from "../context/server"
-import { SessionContext } from "../context/session"
+import { SessionContext, SessionProvider } from "../context/session"
 import type { TranscriptDiffRow } from "../context/transcript-rows"
 import type { PermissionRequest, QuestionRequest, SuggestionRequest } from "../types/messages"
 import { writeToolOpen } from "../../../../chipmate-ui/src/components/tool-open-state"
@@ -1251,4 +1251,40 @@ export const WorkingIndicatorZh: Story = {
       </StoryProviders>
     )
   },
+}
+
+const subagentTasks = [
+  tool(
+    "subagent-deploy",
+    "subagent-call-deploy",
+    "task",
+    completed({ subagent_type: "general", description: "审查 Mull 部署安全" }, "部署安全", "", {
+      sessionId: CHILD,
+    }),
+  ),
+  tool(
+    "subagent-duplication",
+    "subagent-call-duplication",
+    "task",
+    running({ subagent_type: "general", description: "审查 Mull 重复逻辑" }, "检查重复逻辑", {
+      sessionId: RUNNING,
+      approval: { source: "agent", agent: "code" },
+    }),
+  ),
+]
+
+export const Subagents: Story = {
+  name: "子智能体执行记录",
+  parameters: { layout: "fullscreen" },
+  render: () => (
+    <StoryProviders locale="zh">
+      <SessionProvider>
+        <div class="chat-view" data-ui="qa-shell">
+          <div class="vscode-session-turn-assistant">
+            <AssistantMessage message={base} parts={subagentTasks} />
+          </div>
+        </div>
+      </SessionProvider>
+    </StoryProviders>
+  ),
 }

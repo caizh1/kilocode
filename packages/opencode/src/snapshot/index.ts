@@ -1,7 +1,7 @@
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder" // chipmate_change
 import { Cause, Duration, Effect, Layer, Schedule, Schema, Semaphore, Context } from "effect"
-import { Struct } from "effect" // chipmate_change
+import { Struct, Fiber } from "effect" // chipmate_change
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process"
 import { formatPatch, structuredPatch } from "diff"
 import path from "path"
@@ -19,6 +19,7 @@ import { DiffFull } from "../chipmate/snapshot/diff-full"
 import { ChipMateSnapshotTrack } from "../chipmate/snapshot/track"
 import { ChipMateSnapshotSeed } from "../chipmate/snapshot/seed"
 import { ChipMateSnapshotMaterialize } from "../chipmate/snapshot/materialize"
+import { ChipMateSnapshotConfig } from "../chipmate/snapshot/config"
 import { SnapshotGit } from "../chipmate/snapshot/git"
 import type { MessageID, SessionID } from "../session/schema"
 import { withStatics } from "@opencode-ai/core/schema"
@@ -305,22 +306,38 @@ export const layer: Layer.Layer<Service, never, Requirements> =
             // chipmate_change end
             yield* sync(Array.from(block))
             // Stage only the allowed candidate paths so snapshot updates stay scoped.
-            // chipmate_change start - initial seeded writes stay protected by the source pin
+            // chipmate_change start - 大候选集合仅在没有过滤路径时使用整体暂存，保留旧版 Git 与嵌套仓库保护
+            const bulk = allow.length > 1000 && !ignored.size && !block.size && state.directory === state.worktree
             yield* stage(
               allow.filter((item) => !block.has(item)),
-              opts,
+              { ...opts, root: opts?.root || bulk },
             )
           })
 
-          const materialize = Effect.fnUntraced(function* () {
-            yield* locked(ChipMateSnapshotMaterialize.run({ gitdir: state.gitdir, git, fs }).pipe(Effect.orDie)).pipe(
-              Effect.timeout("5 minutes"),
-              Effect.catchCause((cause) =>
-                Effect.logError("snapshot materialization failed", { cause: Cause.pretty(cause) }),
+          // 打包持有快照锁；每次新快照重置空闲等待，避免紧跟首次快照阻塞后续步骤。
+          const scheduled = { fiber: undefined as Fiber.Fiber<void> | undefined, running: false }
+          const materialize = Effect.fnUntraced(function* (idle = 0) {
+            if (scheduled.running) return
+            if (scheduled.fiber) yield* Fiber.interrupt(scheduled.fiber)
+            const work = Effect.gen(function* () {
+              yield* Effect.sleep(Duration.millis(idle))
+              if (!(yield* exists(state.gitdir))) return
+              scheduled.running = true
+              yield* locked(ChipMateSnapshotMaterialize.run({ gitdir: state.gitdir, git, fs }).pipe(Effect.orDie)).pipe(
+                Effect.timeout("5 minutes"),
+                Effect.catchCause((cause) =>
+                  Effect.logError("snapshot materialization failed", { cause: Cause.pretty(cause) }),
+                ),
+              )
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  scheduled.running = false
+                  scheduled.fiber = undefined
+                }),
               ),
-              Effect.forkDetach,
-              Effect.asVoid,
             )
+            scheduled.fiber = yield* Effect.forkDetach(work)
           })
           // chipmate_change end
 
@@ -346,6 +363,7 @@ export const layer: Layer.Layer<Service, never, Requirements> =
           })
 
           // chipmate_change start
+          let configured = false
           const track = Effect.fnUntraced(function* (opts?: Parameters<Interface["track"]>[0]) {
             // chipmate_change end
             return yield* locked(
@@ -358,10 +376,14 @@ export const layer: Layer.Layer<Service, never, Requirements> =
                   yield* git(["init"], {
                     env: { GIT_DIR: state.gitdir, GIT_WORK_TREE: state.worktree },
                   })
-                  yield* git(["--git-dir", state.gitdir, "config", "core.autocrlf", "false"])
-                  yield* git(["--git-dir", state.gitdir, "config", "core.longpaths", "true"])
-                  yield* git(["--git-dir", state.gitdir, "config", "core.symlinks", "true"])
-                  yield* git(["--git-dir", state.gitdir, "config", "core.fsmonitor", "false"])
+                }
+                // chipmate_change start - 为新旧独立快照仓库启用大文件集合索引优化
+                if (!configured) {
+                  yield* ChipMateSnapshotConfig.configure({ gitdir: state.gitdir, fs })
+                  configured = true
+                }
+                // chipmate_change end
+                if (!existed) {
                   // chipmate_change start - seed all eligible new snapshots from the worktree index
                   seeded.value = yield* ChipMateSnapshotSeed.seed({
                     dir: state.directory,
@@ -407,7 +429,7 @@ export const layer: Layer.Layer<Service, never, Requirements> =
                   return
                 if (!(yield* ChipMateSnapshotMaterialize.pin({ gitdir: state.gitdir, git, fs }, hash))) return
                 const alt = path.join(state.gitdir, "objects", "info", "alternates")
-                if (yield* exists(alt)) yield* materialize()
+                if (yield* exists(alt)) yield* materialize(ChipMateSnapshotMaterialize.idle())
                 // chipmate_change end
                 yield* Effect.logInfo("tracking", { hash, cwd: state.directory, git: state.gitdir })
                 return hash

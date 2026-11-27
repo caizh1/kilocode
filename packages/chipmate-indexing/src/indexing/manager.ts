@@ -1,5 +1,4 @@
 import path from "path"
-import { readFile } from "node:fs/promises"
 import type { IVectorStore, VectorStoreSearchResult } from "./interfaces"
 import type { IndexingState } from "./interfaces/manager"
 import type {
@@ -22,9 +21,9 @@ import { DEFAULT_VECTOR_STORE, INITIAL_MANAGER_RECOVERY_DELAY_MS, MAX_MANAGER_RE
 import { CodeIndexStateManager } from "./state-manager"
 import { CodeIndexServiceFactory } from "./service-factory"
 import { CodeIndexSearchService } from "./search-service"
+import { ExactCodeSearch } from "./exact-code-search"
 import { CodeIndexAnalysisService } from "./analysis"
-import { CodeGraphSidecarLifecycle, disabledCodeGraphSidecarStatus } from "./codegraph"
-import { CodeGraphJsonStorage, CodePostingsJsonStorage } from "./codegraph/storage"
+import { disabledCodeGraphSidecarStatus } from "./codegraph"
 import { CodeIndexOrchestrator, type IndexingRunOutcome } from "./orchestrator"
 import { CacheManager } from "./cache-manager"
 import { Emitter } from "./runtime"
@@ -51,8 +50,6 @@ type Baseline = {
   overlay?: WorktreeOverlay
 }
 
-type GraphScanState = "never" | "interrupted" | "complete" | "needs-rebuild"
-
 /**
  * RATIONALE: Removed the static singleton Map and vscode.ExtensionContext.
  * The manager is now constructed directly with a workspace path and cache
@@ -70,17 +67,13 @@ export class CodeIndexManager {
   private _documentService: DocumentIndexService | undefined
   private _documentGate: DocumentIndexStatus | undefined
   private _documentStop: Promise<void> = Promise.resolve()
-  private _batch?: { generation: number; code: boolean; task: Promise<void> }
+  private _batch?: { generation: number; code: boolean; task: Promise<void>; controller: AbortController }
   private _start?: Promise<void>
   private _documentsChanged = false
   private _cancellation = 0
   private _stopped = false
   private _generation = 0
   private _pressure: IndexingPressure = "normal"
-  private readonly _analysisService: CodeIndexAnalysisService
-  private readonly _graphStorage: CodeGraphJsonStorage
-  private readonly _postingsStorage: CodePostingsJsonStorage
-  private readonly _codeGraph: CodeGraphSidecarLifecycle
   private _cacheManager: CacheManager | undefined
   private _baselineStore: IVectorStore | undefined
   private _fallbackStore: IVectorStore | undefined
@@ -108,21 +101,10 @@ export class CodeIndexManager {
     public readonly workspacePath: string,
     private readonly cacheDirectory: string,
     public readonly baselinePath?: string,
+    private readonly admission?: { run(work: () => Promise<void>, signal: AbortSignal): Promise<void>; activity(busy: boolean): void },
+    private readonly storage?: { compact?: boolean; baselineRoot?: string; runtime?: PreparedEmbeddingRuntime; identity?: string },
   ) {
     this._stateManager = new CodeIndexStateManager()
-    this._graphStorage = new CodeGraphJsonStorage({ workspacePath, cacheDirectory })
-    this._postingsStorage = new CodePostingsJsonStorage({ workspacePath, cacheDirectory })
-    this._analysisService = new CodeIndexAnalysisService(
-      this._graphStorage,
-      this._postingsStorage,
-      (query, options) => {
-        if (!this._searchService) throw new Error("vector-search-unavailable")
-        return this._searchService.searchIndexForEvidence(query, options.directoryPrefix, {
-          maxResults: options.maxResults,
-        })
-      },
-    )
-    this._codeGraph = new CodeGraphSidecarLifecycle({ workspacePath, cacheDirectory, storage: this._graphStorage })
   }
 
   public get onProgressUpdate() {
@@ -169,7 +151,7 @@ export class CodeIndexManager {
       return
     }
     const msg = err instanceof Error ? err.message : String(err)
-    this._telemetry.fire({
+    this.handleTelemetry({
       ...meta,
       type: "error",
       source: "scan",
@@ -228,6 +210,7 @@ export class CodeIndexManager {
     this._generation += 1
     const generation = this._generation
     if (batch) {
+      batch.controller.abort(new Error("索引配置已更新"))
       this._orchestrator?.stopWatcher?.()
       this._orchestrator?.cancelIndexing?.()
     }
@@ -241,14 +224,6 @@ export class CodeIndexManager {
     return !this._disposed && generation === this._generation
   }
 
-  private graphScanState(): GraphScanState {
-    const states = [this._graphStorage.getScanState(), this._postingsStorage.getScanState()]
-    if (states.includes("needs-rebuild")) return "needs-rebuild"
-    if (states.includes("interrupted")) return "interrupted"
-    if (states.every((state) => state === "complete")) return "complete"
-    return "never"
-  }
-
   private waiting(): boolean {
     if (!this.baselinePath || this._baselineStore) return false
     this._stateManager.setSystemState("Standby", BASELINE_PENDING)
@@ -256,26 +231,18 @@ export class CodeIndexManager {
     return true
   }
 
-  private async waitWithGraph(generation: number, trigger: IndexingTelemetryTrigger, reuse = false): Promise<void> {
-    await this._recreateGraphServices("worktree-baseline-wait", generation)
+  private async waitForBaseline(generation: number, trigger: IndexingTelemetryTrigger, reuse = false): Promise<void> {
+    await this.resetCodeServices(generation)
     if (!this.current(generation)) return
-    this._codeGraph.start("worktree-baseline-wait")
-    await this.configureDocuments(trigger, {
-      generation,
-      reuse,
-      code: async () => {
-        await this._orchestrator?.startIndexing(trigger)
-        if (this.current(generation)) this.waiting()
-      },
-    })
+    this.waiting()
+    await this.configureDocuments(trigger, { generation, reuse })
   }
 
-  private async graphFallback(err: unknown, trigger: IndexingTelemetryTrigger, reason: string): Promise<void> {
+  private async restoreAfterConfigFailure(err: unknown, trigger: IndexingTelemetryTrigger): Promise<void> {
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err))
-    const graphReady = this.graphScanState() === "complete"
     const generation = await this.nextGeneration(false)
     if (!this.current(generation)) return
-    await this._recreateGraphServices(reason, generation)
+    await this.resetCodeServices(generation)
     if (!this.current(generation)) return
     await this.configureDocuments(trigger, {
       generation,
@@ -289,16 +256,6 @@ export class CodeIndexManager {
           return undefined
         })
         const restored = fallback ? await this.restoreLastKnownGood(fallback, generation) : false
-        if (!this.current(generation)) return
-        this._codeGraph.start(reason)
-        if (graphReady) {
-          log.info("preserved completed Code Graph after RAG validation failure", {
-            workspacePath: this.workspacePath,
-            reason,
-          })
-        } else {
-          await this._orchestrator?.startIndexing(trigger)
-        }
         if (!this.current(generation)) return
         const hint = this._configManager?.currentDimensionMode === "fixed" ? " 清空 embedding 维度可恢复自动探测。" : ""
         this._stateManager.upsertNotice({
@@ -354,7 +311,7 @@ export class CodeIndexManager {
 
     this._fallbackStore = store
     this._runtime = runtime
-    this._searchService = new CodeIndexSearchService(this._configManager, this._stateManager, runtime.embedder, store)
+    this._searchService = new CodeIndexSearchService(this._configManager, this._stateManager, runtime.embedder, store, undefined, new ExactCodeSearch(this.workspacePath))
 
     if (!this._configManager.currentDocuments.enabled || this._documentService) return true
     await (async () => {
@@ -448,13 +405,10 @@ export class CodeIndexManager {
 
     if (event.type !== "error") return
     if (this._disposed || this._stopped) return
-    if (
-      event.location !== "orchestrator:startIndexing" &&
-      event.location !== "orchestrator:startRagIndexing" &&
-      event.location !== "orchestrator:watcher"
-    )
-      return
+    if (event.location !== "orchestrator:startIndexing" && event.location !== "orchestrator:watcher") return
     if (!this.isFeatureEnabled || !this.isFeatureConfigured) return
+    // 空间不足时重新初始化会释放仍可查询的旧索引。腾出空间后用户可从原入口重试。
+    if (/\b(?:ENOSPC|EDQUOT)\b/.test(event.error)) return
     if (event.pipeline === "rag" && nonRetryableEmbeddingFailure(event.error)) {
       log.info("indexing recovery skipped for non-retryable embedding configuration failure", {
         workspacePath: this.workspacePath,
@@ -536,12 +490,11 @@ export class CodeIndexManager {
         return
       }
       if (this.baselinePath && !this._baselineStore) {
-        await this.waitWithGraph(generation, trigger, true)
+        await this.waitForBaseline(generation, trigger, true)
         this.resetRetryState()
         this._isRecoveringFromError = false
         return
       }
-      this._codeGraph.start("indexing-recovery")
       this.emitStart(trigger)
       const scan = () => this._orchestrator!.startIndexing(trigger)
       await this.configureDocuments(trigger, { code: scan, generation, wait: true, reuse: true })
@@ -552,7 +505,7 @@ export class CodeIndexManager {
         err,
         attempt,
       })
-      this.emitError("manager:recoverFromError", err, trigger)
+      this.emitError("manager:recoverFromError", err, trigger, "rag")
       this._stateManager.setSystemState(
         "Error",
         `Failed during recovery: ${err instanceof Error ? err.message : String(err)}`,
@@ -681,28 +634,11 @@ export class CodeIndexManager {
     if (!this.isFeatureEnabled || !this.isFeatureConfigured) {
       const generation = await this.nextGeneration()
       if (!this.current(generation)) return { requiresRestart }
-      const reason = this.isFeatureEnabled ? "indexing-not-configured" : "indexing-disabled"
-      const msg = this.isFeatureEnabled
-        ? "RAG indexing is not configured. Code Graph is available."
-        : "RAG indexing is disabled. Code Graph is available."
-      log.info("starting code graph without RAG indexing", {
-        workspacePath: this.workspacePath,
-        reason,
-        provider: this._configManager.currentEmbedderProvider,
-      })
-      await this._recreateGraphServices(reason, generation)
-      if (!this.current(generation)) {
-        this._orchestrator?.cancelIndexing()
-        return { requiresRestart }
-      }
-      this._codeGraph.start("code-graph-default-enabled")
-      this._stateManager.setSystemState("Standby", msg)
-      const scan = () => this._orchestrator?.startIndexing("background")
-      await this.configureDocuments("background", { code: scan, generation })
+      await this.disableRag(generation)
       return { requiresRestart }
     }
 
-    const needsServiceRecreation = !this._serviceFactory || requiresServiceRecreation || Boolean(this._fallbackStore)
+    const needsServiceRecreation = !this._orchestrator || requiresServiceRecreation || Boolean(this._fallbackStore)
     log.info("evaluated indexing service lifecycle", {
       needsServiceRecreation,
       requiresRestart,
@@ -715,8 +651,12 @@ export class CodeIndexManager {
       const generation = await this.nextGeneration()
       if (!this.current(generation)) return { requiresRestart }
       try {
-        const graphReady = this.graphScanState() === "complete"
         log.info("recreating indexing services", { workspacePath: this.workspacePath })
+        // 主项目尚未落盘时，等待共享索引，避免重复创建向量运行时。
+        if (this.baselinePath && !(await new CacheManager(this.storage?.baselineRoot ?? this.cacheDirectory, this.baselinePath).stamp())) {
+          await this.waitForBaseline(generation, "background")
+          return { requiresRestart }
+        }
         await this._recreateServices(undefined, generation)
         if (!this.current(generation)) {
           this._orchestrator?.cancelIndexing()
@@ -724,24 +664,18 @@ export class CodeIndexManager {
         }
         log.info("indexing services recreated", { workspacePath: this.workspacePath })
         if (this.baselinePath && !this._baselineStore) {
-          await this.waitWithGraph(generation, "background")
+          await this.waitForBaseline(generation, "background")
           return { requiresRestart }
         }
-        this._codeGraph.start(
-          graphReady ? "indexing-services-recreated-code-graph-preserved" : "indexing-services-initialized",
-        )
         this.emitStart("background")
-        const scan = () =>
-          graphReady
-            ? (this._orchestrator?.startRagIndexing("background", "service-recreation") ?? Promise.resolve())
-            : (this._orchestrator?.startIndexing("background") ?? Promise.resolve())
+        const scan = () => this._orchestrator?.startIndexing("background")
         await this.configureDocuments("background", { code: scan, generation })
         return { requiresRestart }
       } catch (err) {
         if (!this.current(generation)) return { requiresRestart }
         log.error("failed to recreate services", { err })
-        this.emitError("manager:initialize", err, "background")
-        await this.graphFallback(err, "background", "rag-validation-failed")
+        this.emitError("manager:initialize", err, "background", "rag")
+        await this.restoreAfterConfigFailure(err, "background")
         return { requiresRestart }
       }
     }
@@ -750,7 +684,6 @@ export class CodeIndexManager {
 
     const shouldStartOrRestart =
       requiresServiceRecreation ||
-      this.graphScanState() !== "complete" ||
       this._orchestrator?.state === "Standby" ||
       this._orchestrator?.state === "Error" ||
       (needsServiceRecreation && (!this._orchestrator || this._orchestrator.state !== "Indexing"))
@@ -800,6 +733,7 @@ export class CodeIndexManager {
     this._stopped = false
     const revision = this._cancellation
 
+    if (!this.isFeatureEnabled || !this.isFeatureConfigured) return
     await this.refresh()
     if (this._disposed || revision !== this._cancellation) return
     if (this.waiting()) return
@@ -819,8 +753,8 @@ export class CodeIndexManager {
 
     if (!this._orchestrator) return
 
-    if (this.isFeatureEnabled && this.isFeatureConfigured) this.assertInitialized()
-    if (this.isFeatureEnabled && this.isFeatureConfigured) this.emitStart("manual")
+    this.assertInitialized()
+    this.emitStart("manual")
     log.info("delegating manual indexing start to orchestrator", { workspacePath: this.workspacePath })
     const generation = await this.nextGeneration()
     if (!this.current(generation)) return
@@ -833,6 +767,7 @@ export class CodeIndexManager {
   }
 
   public cancelIndexing(): void {
+    this._batch?.controller.abort(new Error("索引已取消"))
     this._stopped = true
     this._cancellation += 1
     this._start = undefined
@@ -886,20 +821,49 @@ export class CodeIndexManager {
   public async dispose(): Promise<void> {
     if (this._disposed) return
     this._disposed = true
+    this._batch?.controller.abort(new Error("索引实例正在退出"))
     this._cancellation += 1
     this._generation += 1
     this.clearRetryTimer()
     this.clearBaselineRetry()
     this._retryTask = undefined
-    await Promise.all([
+    const results = await Promise.allSettled([
+      this._batch?.task,
       this._orchestrator?.shutdown?.(),
       this._baselineStore?.close?.(),
       this._fallbackStore?.close?.(),
       this.stopDocuments(),
     ])
-    this._codeGraph.dispose("manager-disposed")
     this._stateManager.dispose()
     this._telemetry.dispose()
+    const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map((result) => result.reason)
+    if (errors.length) throw new AggregateError(errors, "索引资源释放失败")
+  }
+
+  /** 固定已提交的数据供迁移期间的查询使用。 */
+  public async freezeStorage(): Promise<PreparedEmbeddingRuntime | undefined> {
+    this._stopped = true
+    this.clearRetryTimer()
+    this.clearBaselineRetry()
+    await this._flow
+    await this._batch?.task
+    await this._baselineRefresh
+    await this._orchestrator?.freezeStorage()
+    await this._documentService?.freezeStorage()
+    await this.checkpoint()
+    return this._runtime
+  }
+
+  public async verifyRelocation(previous: CodeIndexManager): Promise<void> {
+    await this._batch?.task
+    const current = this.getCurrentStatus()
+    const original = previous.getCurrentStatus()
+    if (current.systemStatus === "Error" || (original.systemStatus === "Indexed" && current.systemStatus !== "Indexed")) {
+      throw new Error(current.message || "目标索引尚未就绪")
+    }
+    if (previous.getDocumentStatus().state === "Complete" && this.getDocumentStatus().state !== "Complete") {
+      throw new Error("目标文档索引尚未就绪")
+    }
   }
 
   public checkpoint(): Promise<void> {
@@ -920,10 +884,7 @@ export class CodeIndexManager {
     if (!this.current(generation)) return
     await this._orchestrator!.clearIndexData()
     await this._cacheManager!.clearCacheFile()
-    await this._graphStorage.clear()
-    await this._postingsStorage.clear()
     if (!this.current(generation)) return
-    this._codeGraph.start("index-data-cleared")
     const scan = () => this._orchestrator?.startIndexing("manual")
     await this.configureDocuments("manual", { code: scan, force: true, generation })
   }
@@ -938,18 +899,10 @@ export class CodeIndexManager {
   }
 
   public getCodeGraphStatus(): CodeGraphSidecarStatus {
-    if (this._disposed) return this._codeGraph.status()
-    if (!this._configManager) {
-      return disabledCodeGraphSidecarStatus({
-        workspacePath: this.workspacePath,
-        reason: "indexing-not-initialized",
-      })
-    }
-    return this._codeGraph.status()
-  }
-
-  public getCodeGraphProgress() {
-    return this._stateManager.getCodeGraphProgress()
+    return disabledCodeGraphSidecarStatus({
+      workspacePath: this.workspacePath,
+      reason: "code-graph-retired",
+    })
   }
 
   public getDocumentStatus(): DocumentIndexStatus {
@@ -971,65 +924,8 @@ export class CodeIndexManager {
     if (!this.isFeatureEnabled || !this.isFeatureConfigured) return []
     await this.refreshBaseline()
     if (this.waiting()) return []
-    this.assertInitialized()
-    const results = await this._searchService!.searchIndex(query, directoryPrefix)
-    const token = query.trim()
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(token)) return results
-
-    try {
-      const max = this._configManager!.currentSearchMaxResults
-      const hits = await this._postingsStorage.search(token, {
-        directoryPrefix,
-        maxResults: Math.max(max, Math.min(max * 16, 1000)),
-      })
-      const exact = hits
-        .filter(
-          (item) =>
-            item.displayName === token &&
-            item.fields.some((field) => field === "symbol" || field === "macro" || field === "type"),
-        )
-        .sort((left, right) => {
-          const body = (item: (typeof hits)[number]) => Number(item.shortSnippet?.includes("{ ... }") ?? false)
-          return body(right) - body(left) || right.score - left.score
-        })
-      if (!exact.length) return results
-
-      const points = await Promise.all(
-        exact.map(async (item) => {
-          const file = path.join(this.workspacePath, item.filePath)
-          const text = await readFile(file, "utf8").catch((err) => {
-            log.warn("failed to read exact symbol source", { workspacePath: this.workspacePath, file, err })
-            return item.shortSnippet ?? item.displayName
-          })
-          const lines = text.split(/\r?\n/)
-          const chunk = lines.slice(Math.max(0, item.startLine - 1), item.endLine).join("\n")
-          return {
-            id: `codegraph:${item.filePath}:${item.startLine}:${item.endLine}:${item.displayName}`,
-            score: Math.max(results[0]?.score ?? 0, 1),
-            payload: {
-              filePath: item.filePath,
-              codeChunk: chunk || item.shortSnippet || item.displayName,
-              startLine: item.startLine,
-              endLine: item.endLine,
-              source: "codegraph",
-            },
-          } satisfies VectorStoreSearchResult
-        }),
-      )
-      const merged = new Map<string, VectorStoreSearchResult>()
-      const key = (item: VectorStoreSearchResult) =>
-        [item.payload?.filePath, item.payload?.startLine, item.payload?.endLine].join("\0")
-      for (const item of points) merged.set(key(item), item)
-      for (const item of results) if (!merged.has(key(item))) merged.set(key(item), item)
-      return [...merged.values()].slice(0, max)
-    } catch (err) {
-      log.warn("failed to merge exact symbol evidence into semantic search", {
-        workspacePath: this.workspacePath,
-        query: token,
-        err,
-      })
-      return results
-    }
+    if (!this._searchService) return []
+    return this._searchService.searchIndex(query, directoryPrefix)
   }
 
   public async searchDocuments(query: string, options: DocumentSearchOptions = {}): Promise<DocumentSearchResult[]> {
@@ -1056,84 +952,55 @@ export class CodeIndexManager {
   }
 
   public async queryEvidence(query: string, options: CodeGraphEvidenceQueryOptions = {}): Promise<QueryEvidenceResult> {
-    return this._analysisService.queryEvidence(query, options, {
-      reason: this.evidenceReason(),
-    })
+    return CodeIndexAnalysisService.createStub(query, options, "code-graph-retired")
   }
 
-  private evidenceReason(): string {
-    if (!this._configManager) return "indexing-not-initialized"
-    if (this._codeGraph.status().enabled) return "phase-0-stub"
-    if (!this.isFeatureEnabled) return "indexing-disabled"
-    if (!this.isFeatureConfigured) return "indexing-not-configured"
-    if (!this._orchestrator || !this._searchService || !this._cacheManager) return "indexing-not-initialized"
-    return "phase-0-stub"
+  private async disableRag(generation: number): Promise<void> {
+    await this.resetCodeServices(generation)
+    if (!this.current(generation)) return
+    this._stateManager.setSystemState(
+      "Standby",
+      this.isFeatureEnabled ? "RAG indexing not configured." : "RAG indexing disabled.",
+    )
+    await this.configureDocuments("background", { generation })
   }
 
-  private async _recreateGraphServices(reason: string, generation = this._generation): Promise<void> {
-    log.info("starting code graph service recreation", { workspacePath: this.workspacePath, reason })
+  private async resetCodeServices(generation: number): Promise<void> {
     const previous = this._orchestrator
-    const store = this._baselineStore
-    const fallback = this._fallbackStore
     previous?.stopWatcher()
-    this._codeGraph.stop("code-graph-services-recreating")
+    await Promise.all([
+      previous?.shutdown?.(),
+      this._baselineStore?.close?.(),
+      this._fallbackStore?.close?.(),
+    ])
+    if (!this.current(generation)) return
 
-    const loaded = await loadIgnoreWithFingerprint(this.workspacePath)
-    const ignoreInstance = loaded.ignore
-    const factory = new CodeIndexServiceFactory(
-      this._configManager!,
-      this.workspacePath,
-      this._cacheManager!,
-      this.cacheDirectory,
-      loaded.fingerprint,
-      (event) => this.handleTelemetry(event),
-      this._graphStorage,
-      this._postingsStorage,
-    )
-
-    const { scanner, fileWatcher, ragMeta } = factory.createGraphServices(this._cacheManager!, ignoreInstance)
-    const orchestrator = new CodeIndexOrchestrator(
-      this._configManager!,
-      this._stateManager,
-      this.workspacePath,
-      this._cacheManager!,
-      undefined,
-      scanner,
-      fileWatcher,
-      this.cacheDirectory,
-      ragMeta,
-      (event) => this.handleTelemetry(event),
-    )
-    orchestrator.setMemoryPressure(this._pressure)
-    try {
-      await previous?.shutdown?.()
-      await store?.close?.()
-      await fallback?.close?.()
-    } catch (err) {
-      await orchestrator.shutdown()
-      throw err
-    }
-    if (!this.current(generation)) {
-      await orchestrator.shutdown()
-      if (this._orchestrator === previous) this._orchestrator = undefined
-      this._serviceFactory = undefined
-      this._searchService = undefined
-      if (this._baselineStore === store) this._baselineStore = undefined
-      if (this._fallbackStore === fallback) this._fallbackStore = undefined
-      return
-    }
-
-    this._serviceFactory = factory
+    this._serviceFactory = undefined
     this._runtime = undefined
-    this._orchestrator = orchestrator
+    this._orchestrator = undefined
     this._searchService = undefined
     this._baselineStore = undefined
     this._fallbackStore = undefined
     this._baselineSignature = undefined
     this._baselineStamp = undefined
     this._overlay = undefined
+    this._stateManager.setActivePipeline(undefined)
     this._stateManager.setSystemState("Standby", "")
-    log.info("code graph services are ready", { workspacePath: this.workspacePath, reason })
+
+    if (!this.isFeatureEnabled || !this.isFeatureConfigured) return
+    const loaded = await loadIgnoreWithFingerprint(this.workspacePath)
+    if (!this.current(generation)) return
+    this._serviceFactory = new CodeIndexServiceFactory(
+      this._configManager!,
+      this.workspacePath,
+      this._cacheManager!,
+      this.cacheDirectory,
+      loaded.fingerprint,
+      (event) => this.handleTelemetry(event),
+      undefined,
+      undefined,
+      this.storage?.identity,
+    )
   }
 
   private refreshBaseline(generation = this._generation): Promise<void> {
@@ -1141,7 +1008,7 @@ export class CodeIndexManager {
   }
 
   private async refresh(): Promise<void> {
-    if (!this.baselinePath || this._disposed || this._stopped) return
+    if (!this.baselinePath || this._disposed || this._stopped || !this.isFeatureEnabled || !this.isFeatureConfigured) return
     const revision = this._cancellation
     if (this._batch && this.current(this._batch.generation)) return
     if (this._baselineRefresh) return this._baselineRefresh
@@ -1151,8 +1018,9 @@ export class CodeIndexManager {
     const baselinePath = this.baselinePath
 
     const task = (async () => {
-      const cache = new CacheManager(this.cacheDirectory, baselinePath)
+      const cache = new CacheManager(this.storage?.baselineRoot ?? this.cacheDirectory, baselinePath)
       const stamp = await cache.stamp()
+      if (!stamp) { this.waiting(); return }
       const force = now - this._baselineSigned >= BASELINE_SIGNATURE_INTERVAL
       if (!force && stamp === this._baselineStamp) return
 
@@ -1160,9 +1028,10 @@ export class CodeIndexManager {
       const signature = cache.signature()
       this._baselineStamp = stamp
       this._baselineSigned = now
-      if (signature === this._baselineSignature && this._baselineStore) return
+      if (signature + ":current" === this._baselineSignature && this._baselineStore) return
 
-      const baseline = await this.createBaseline(this._serviceFactory!, this._runtime)
+      const runtime = this._runtime ?? (this._serviceFactory!.usesAdaptiveEmbedding() ? await this._serviceFactory!.prepareEmbeddingRuntime() : undefined)
+      const baseline = await this.createBaseline(this._serviceFactory!, runtime)
       if (this._disposed || revision !== this._cancellation) {
         await baseline?.store?.close?.()
         return
@@ -1174,6 +1043,7 @@ export class CodeIndexManager {
         this.waiting()
         return
       }
+      if (baseline.signature === this._baselineSignature && this._baselineStore) return
 
       this.resetBaselineRetry()
       log.info("shared indexing baseline changed; rebuilding worktree delta", {
@@ -1182,9 +1052,8 @@ export class CodeIndexManager {
       })
       const generation = await this.nextGeneration(false)
       if (!this.current(generation)) return
-      await this._recreateServices(baseline, generation)
+      await this._recreateServices(baseline, generation, runtime)
       if (!this.current(generation)) return
-      this._codeGraph.start("worktree-baseline-ready")
       this.emitStart("background")
       const scan = () => this._orchestrator?.startIndexing("background")
       await this.configureDocuments("background", { code: scan, generation, reuse: true })
@@ -1201,26 +1070,29 @@ export class CodeIndexManager {
   ): Promise<Baseline | undefined> {
     if (!this.baselinePath) return
 
-    const cache = new CacheManager(this.cacheDirectory, this.baselinePath)
+    const cache = new CacheManager(this.storage?.baselineRoot ?? this.cacheDirectory, this.baselinePath)
     await cache.initialize()
     const signature = cache.signature()
     const stamp = await cache.stamp()
     const hashes = new Map<string, string>()
-    for (const [filePath, hash] of Object.entries(cache.getAllHashes())) {
+    const current = cache.hasCurrentChunks()
+    for (const [filePath, hash] of Object.entries(current ? cache.getAllHashes() : {})) {
       const rel = path.relative(this.baselinePath, filePath)
       if (!rel || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) continue
       hashes.set(rel.replaceAll("\\", "/"), hash)
     }
 
-    const store = factory.createVectorStore(this.baselinePath, runtime?.profile)
+    const store = factory.createVectorStore(this.baselinePath, runtime?.profile, this.storage?.baselineRoot)
     try {
       if (!store.openExisting) throw new Error("The configured vector store cannot open a shared baseline")
       // Validate compatibility without keeping every worktree baseline connection open.
       await store.openExisting()
+      const reusable = current && store.isContentCurrent?.() !== false
+      if (!reusable) hashes.clear()
       await store.close?.()
       return {
         store,
-        signature,
+        signature: signature + (reusable ? ":current" : ":legacy"),
         stamp,
         overlay: new WorktreeOverlay(this.workspacePath, this.baselinePath, hashes),
       }
@@ -1235,7 +1107,7 @@ export class CodeIndexManager {
     }
   }
 
-  private async _recreateServices(prepared?: Baseline, generation = this._generation): Promise<void> {
+  private async _recreateServices(prepared?: Baseline, generation = this._generation, preparedRuntime?: PreparedEmbeddingRuntime): Promise<void> {
     log.info("starting indexing service recreation", { workspacePath: this.workspacePath })
     const previous = this._orchestrator
     const store = this._baselineStore
@@ -1250,13 +1122,15 @@ export class CodeIndexManager {
       this.cacheDirectory,
       loaded.fingerprint,
       (event) => this.handleTelemetry(event),
-      this._graphStorage,
-      this._postingsStorage,
+      undefined,
+      undefined,
+      this.storage?.identity,
     )
     const config = this._configManager!.getConfig()
-    const runtime = factory.usesAdaptiveEmbedding() ? await factory.prepareEmbeddingRuntime() : undefined
+    const runtime = preparedRuntime ?? this.storage?.runtime ?? (factory.usesAdaptiveEmbedding() ? await factory.prepareEmbeddingRuntime() : undefined)
+    if (this.storage) this.storage.runtime = undefined
     const baseline = prepared ?? (await this.createBaseline(factory, runtime))
-    const { embedder, vectorStore, scanner, fileWatcher, ragMeta } = factory.createServices(
+    const { embedder, vectorStore, parser, scanner, fileWatcher, ragMeta } = factory.createServices(
       this._cacheManager!,
       ignoreInstance,
       runtime,
@@ -1270,23 +1144,30 @@ export class CodeIndexManager {
     })
 
     let validated = runtime !== undefined
-    if (previous && !validated) {
-      log.info("validating replacement embedder before service swap", {
-        workspacePath: this.workspacePath,
-        provider: embedder.embedderInfo.name,
-      })
-      const result = await factory.validateEmbedder(embedder)
-      if (!result.valid) {
-        const model = config.modelId ?? "default"
-        const dimension = config.modelDimension ?? "default"
-        throw new Error(
-          `Embedder validation failed (provider=${embedder.embedderInfo.name}, model=${model}, dimensions=${dimension}): ${
-            result.error || "configuration validation returned no error message"
-          }`,
-        )
+    try {
+      if (previous && !validated) {
+        log.info("validating replacement embedder before service swap", {
+          workspacePath: this.workspacePath,
+          provider: embedder.embedderInfo.name,
+        })
+        const result = await factory.validateEmbedder(embedder)
+        if (!result.valid) {
+          const model = config.modelId ?? "default"
+          const dimension = config.modelDimension ?? "default"
+          throw new Error(
+            `Embedder validation failed (provider=${embedder.embedderInfo.name}, model=${model}, dimensions=${dimension}): ${
+              result.error || "configuration validation returned no error message"
+            }`,
+          )
+        }
+        validated = true
+        this.clearErrors("rag")
       }
-      validated = true
-      this.clearErrors("rag")
+    } catch (error) {
+      await parser.dispose?.()
+      await vectorStore.close?.()
+      await baseline?.store?.close?.()
+      throw error
     }
 
     const orchestrator = new CodeIndexOrchestrator(
@@ -1320,6 +1201,12 @@ export class CodeIndexManager {
         validated = true
         this.clearErrors("rag")
       },
+      parser,
+      async () => {
+        await this._batch?.task
+        if (this._disposed || this._orchestrator !== orchestrator) return
+        await this.startIndexing()
+      },
     )
     const search = new CodeIndexSearchService(
       this._configManager!,
@@ -1327,11 +1214,11 @@ export class CodeIndexManager {
       embedder,
       vectorStore,
       baseline?.store && baseline.overlay ? { store: baseline.store, overlay: baseline.overlay } : undefined,
+      new ExactCodeSearch(this.workspacePath, ignoreInstance),
     )
     orchestrator.setMemoryPressure(this._pressure)
 
     previous?.stopWatcher()
-    this._codeGraph.stop("indexing-services-recreating")
     try {
       await previous?.shutdown?.()
       await store?.close?.()
@@ -1354,6 +1241,7 @@ export class CodeIndexManager {
 
     this._serviceFactory = factory
     this._runtime = runtime
+    if (runtime) this.clearErrors("rag")
     this._orchestrator = orchestrator
     this._searchService = search
     this._baselineStore = baseline?.store
@@ -1380,6 +1268,7 @@ export class CodeIndexManager {
     const generation = opts.generation ?? (await this.nextGeneration())
     if (!this.current(generation)) return
     const run = async () => {
+      if (!this.current(generation)) return
       const resume = opts.code ? this._orchestrator?.deferForDocuments?.(trigger) : undefined
       if (opts.reuse) this._documentService?.setRefreshPaused(true)
       const active = this._stateManager.getCurrentStatus()
@@ -1433,7 +1322,9 @@ export class CodeIndexManager {
         }
       }
     }
-    const task = run()
+    const controller = new AbortController()
+    this.admission?.activity(true)
+    const task = (this.admission ? this.admission.run(run, controller.signal) : run())
       .catch((err) => {
         if (!this.current(generation)) return
         log.error("代码索引调度失败", { err })
@@ -1446,8 +1337,9 @@ export class CodeIndexManager {
       })
       .finally(() => {
         if (this._batch?.task === task) this._batch = undefined
+        this.admission?.activity(!!this._batch)
       })
-    this._batch = { generation, code: !!opts.code, task }
+    this._batch = { generation, code: !!opts.code, task, controller }
     if (opts.wait) await task
   }
 
@@ -1488,8 +1380,9 @@ export class CodeIndexManager {
       this.cacheDirectory,
       loaded.fingerprint,
       (event) => this.handleTelemetry(event),
-      this._graphStorage,
-      this._postingsStorage,
+      undefined,
+      undefined,
+      this.storage?.identity,
     )
     const runtime =
       this._runtime ?? (factory.usesAdaptiveEmbedding() ? await factory.prepareEmbeddingRuntime() : undefined)
@@ -1563,20 +1456,9 @@ export class CodeIndexManager {
     if (!this.isFeatureEnabled || !this.isFeatureConfigured) {
       const generation = await this.nextGeneration()
       if (!this.current(generation)) return
-      const reason = this.isFeatureEnabled ? "indexing-not-configured" : "indexing-disabled"
       await this.ensureCache()
-      if (this._disposed) return
-      await this._recreateGraphServices(reason, generation)
       if (!this.current(generation)) return
-      this._codeGraph.start("code-graph-default-enabled")
-      this._stateManager.setSystemState(
-        "Standby",
-        this.isFeatureEnabled
-          ? "RAG indexing is not configured. Code Graph is available."
-          : "RAG indexing is disabled. Code Graph is available.",
-      )
-      const scan = () => this._orchestrator?.startIndexing("background")
-      await this.configureDocuments("background", { code: scan, generation })
+      await this.disableRag(generation)
       return
     }
 
@@ -1584,29 +1466,19 @@ export class CodeIndexManager {
       const generation = await this.nextGeneration(false)
       if (!this.current(generation)) return
       try {
-        const graphReady = this.graphScanState() === "complete"
         if (!this._cacheManager) {
           this._cacheManager = new CacheManager(this.cacheDirectory, this.workspacePath)
           await this._cacheManager.initialize()
         }
-        log.info("recreating RAG services for indexing settings change", {
-          workspacePath: this.workspacePath,
-          ragOnly: graphReady,
-          codeGraphPreserved: true,
-          reason: graphReady ? "completed Code Graph can be reused" : "Code Graph is incomplete",
-        })
+        log.info("recreating RAG services for indexing settings change", { workspacePath: this.workspacePath })
         await this._recreateServices(undefined, generation)
         if (!this.current(generation)) return
         if (this.baselinePath && !this._baselineStore) {
-          await this.waitWithGraph(generation, "background")
+          await this.waitForBaseline(generation, "background")
           return
         }
-        this._codeGraph.start(graphReady ? "rag-settings-updated-code-graph-preserved" : "rag-settings-updated")
         this.emitStart("background")
-        const scan = () =>
-          graphReady
-            ? this._orchestrator?.startRagIndexing("background", "settings-change")
-            : this._orchestrator?.startIndexing("background")
+        const scan = () => this._orchestrator?.startIndexing("background")
         await this.configureDocuments("background", {
           force: requiresIndexRebuild || documentsChanged,
           code: scan,
@@ -1616,18 +1488,6 @@ export class CodeIndexManager {
         if (!this.current(generation)) return
         log.error("failed to recreate services on settings change", { err })
         this.emitError("manager:settings", err, "background", "rag")
-        const meta = this.getTelemetryMeta()
-        if (meta) {
-          this.recordError({
-            ...meta,
-            type: "error",
-            source: "scan",
-            location: "manager:settings",
-            trigger: "background",
-            pipeline: "rag",
-            error: sanitizeErrorMessage(err instanceof Error ? err.message : String(err)),
-          })
-        }
         if (this._orchestrator && this._searchService) {
           const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err))
           this._stateManager.upsertNotice({
@@ -1643,7 +1503,7 @@ export class CodeIndexManager {
           this._stateManager.setActivePipeline(undefined)
           return
         }
-        await this.graphFallback(err, "background", "rag-settings-unapplied")
+        await this.restoreAfterConfigFailure(err, "background")
       }
       return
     }

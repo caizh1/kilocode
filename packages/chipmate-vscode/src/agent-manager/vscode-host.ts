@@ -1,4 +1,5 @@
 import { bindAppearance } from "../appearance"
+import { bindRemoteSound } from "../services/attention/remote"
 /**
  * VS Code adapter implementing the Host interface.
  *
@@ -86,6 +87,7 @@ export class VscodeHost implements Host {
 
     const port = this.connectionService.getServerInfo()?.port
     bindAppearance(panel)
+    bindRemoteSound(panel, this.extensionUri)
     panel.webview.html = buildWebviewHtml(panel.webview, {
       scriptUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "agent-manager.js")),
       styleUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "agent-manager.css")),
@@ -93,8 +95,8 @@ export class VscodeHost implements Host {
       motionBaseUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "assets", "loading-motion")),
       workerUri: panel.webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "shiki-worker.js")),
       title: "Agent Manager",
+      audio: Boolean(vscode.env.remoteName),
       port,
-      allowUnsafeEval: true,
     })
 
     const provider = new ChipMateProvider(this.extensionUri, this.connectionService, this.context, {
@@ -239,6 +241,11 @@ export class VscodeHost implements Host {
 
   openExternal(url: string): void {
     void vscode.env.openExternal(vscode.Uri.parse(url))
+  }
+
+  async openMyPullRequests() {
+    await vscode.commands.executeCommand("chipmate.v2.myPullRequests")
+    return null
   }
 
   refreshGit(): void {

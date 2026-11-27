@@ -6,6 +6,10 @@ export type CustomProviderPackage = (typeof CUSTOM_PROVIDER_PACKAGES)[number]
 export const CUSTOM_PROVIDER_PACKAGE: CustomProviderPackage = "@ai-sdk/openai-compatible"
 export const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9-_]*$/
 
+export function isDeepSeekV41Model(id: string) {
+  return /(?:^|\/)\s*deepseek[\s_-]+(?:flash|v4\.1[\s_-]+flash(?:[\s_-]+1017)?)\s*$/i.test(id)
+}
+
 // Legacy/static fallback for provider objects created before backend metadata is available.
 export const PROVIDER_PRIORITY = [
   CHIPMATE_PROVIDER_ID,

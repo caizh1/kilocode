@@ -3,6 +3,7 @@ import path from "path"
 import { chmod, rm, stat, symlink } from "fs/promises"
 import * as Log from "@opencode-ai/core/util/log"
 import { Global } from "@opencode-ai/core/global"
+import { Flock } from "@opencode-ai/core/util/flock"
 import { Server } from "../../../src/server/server"
 import { Config } from "../../../src/config/config"
 import { GlobalBus, type GlobalEvent } from "../../../src/bus/global"
@@ -96,6 +97,30 @@ async function setGlobal(dir: string, value: Config.Info) {
 }
 
 describe("config overlay routes", () => {
+  test("全局配置编辑器与全局配置接口共用写锁", async () => {
+    await using global = await tmpdir()
+    await using project = await tmpdir()
+    ;(Global.Path as { config: string }).config = global.path
+    await config(global.path, { model: "test/old" })
+    const before = await json<Overlay>(await req(project.path, "/config/overlay?scope=global"))
+    const { path: file, revision } = before.targets.global
+    const lock = await Flock.acquire(`config:global:${path.resolve(global.path)}`)
+    const saving = req(project.path, "/config/overlay", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ scope: "global", expected: { path: file, revision }, set: { model: "test/new" } }),
+    })
+    let during
+    try {
+      await Promise.race([saving, Bun.sleep(500)])
+      during = await Bun.file(file).json()
+    } finally {
+      await lock.release()
+    }
+    expect(await json<Overlay>(await saving)).toHaveProperty("global.model", "test/new")
+    expect(during).toHaveProperty("model", "test/old")
+  })
+
   test("writes a missing project target atomically", async () => {
     await using project = await tmpdir()
     const target = await ChipMateConfigOverlay.target({ scope: "project", directory: project.path })

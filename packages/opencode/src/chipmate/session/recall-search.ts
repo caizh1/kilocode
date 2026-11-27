@@ -1,5 +1,4 @@
-import path from "path"
-import { eq, inArray, sql } from "drizzle-orm"
+import { and, eq, inArray, sql } from "drizzle-orm"
 import { Effect } from "effect"
 import { Database } from "@opencode-ai/core/database/database"
 import { RecallPartIndex } from "@opencode-ai/core/chipmate/session/recall-part-index"
@@ -9,7 +8,8 @@ import type { MessageID, PartID, SessionID } from "@/session/schema"
 import { Filesystem } from "@/util/filesystem"
 import { ProjectTable } from "@opencode-ai/core/project/sql"
 import { ProjectV2 } from "@opencode-ai/core/project"
-import { AbsolutePath } from "@opencode-ai/core/schema"
+import { ChipMateSession } from "./index"
+import { WorktreeFamily } from "../worktree-family"
 
 export namespace RecallSearch {
   const BATCH = 8_192
@@ -100,6 +100,7 @@ export namespace RecallSearch {
   export type Match = {
     source: Source
     partID: string
+    messageID: string
     text: string
   }
 
@@ -155,6 +156,8 @@ export namespace RecallSearch {
     directories: string[]
     limit?: number
     signal?: AbortSignal
+    sessionID?: SessionID
+    allowDirectory?: (directory: string) => boolean
     excludeSessionID?: SessionID
     excludeFromMessageID?: MessageID
   }) {
@@ -169,22 +172,26 @@ export namespace RecallSearch {
 
     yield* abort(input.signal)
     const { db } = yield* Database.Service
-    const projects = (yield* family(input.projectID)).map((id) => ProjectV2.ID.make(id))
+    const projects = ChipMateSession.family(input.projectID, yield* db.select({
+      id: ProjectTable.id, worktree: ProjectTable.worktree, sandboxes: ProjectTable.sandboxes,
+    }).from(ProjectTable).all().pipe(Effect.orDie), roots).map((id) => ProjectV2.ID.make(id))
     const rows = yield* db
       .select({
         id: SessionTable.id,
         title: SessionTable.title,
         directory: SessionTable.directory,
         updated: SessionTable.time_updated,
+        revert: SessionTable.revert,
       })
       .from(SessionTable)
-      .where(inArray(SessionTable.project_id, projects))
+      .where(and(inArray(SessionTable.project_id, projects), input.sessionID ? eq(SessionTable.id, input.sessionID) : undefined))
       .all()
       .pipe(Effect.orDie)
     const items = new Map<SessionID, Item>()
+    const reverts = new Map(rows.map((row) => [row.id, row.revert]))
     for (const row of rows) {
       const directory = Filesystem.resolve(row.directory)
-      if (!roots.some((root) => Filesystem.contains(root, directory))) continue
+      if (!WorktreeFamily.root(directory, roots) || input.allowDirectory?.(directory) === false) continue
 
       const title = row.id === input.excludeSessionID ? "" : fold(row.title)
       const titleMask = mask(title, parsed.terms)
@@ -222,6 +229,7 @@ export namespace RecallSearch {
         {
           source,
           partID: row.partID,
+          messageID: row.messageID,
           mask: row.mask,
           phrase: row.phrase,
         },
@@ -258,6 +266,10 @@ export namespace RecallSearch {
         for (const row of hits) {
           const message = messages.get(row.messageID)
           if (!message) continue
+          const revert = reverts.get(row.sessionID)
+          const reverted = revert && String(revert.messageID)
+          if (reverted && (message.id > reverted ||
+            (message.id === reverted && (!revert.partID || row.partID >= String(revert.partID))))) continue
           if (row.sessionID === excludeSessionID) {
             if (message.role === "user" && message.id >= excludeFromMessageID) continue
             if (message.role === "assistant" && message.parentID >= excludeFromMessageID) continue
@@ -320,25 +332,6 @@ export namespace RecallSearch {
     return info.parentID < messageID
   }
 
-  const family = Effect.fn("RecallSearch.family")(function* (id: string) {
-    const { db } = yield* Database.Service
-    const row = yield* db
-      .select({ worktree: ProjectTable.worktree })
-      .from(ProjectTable)
-      .where(eq(ProjectTable.id, ProjectV2.ID.make(id)))
-      .get()
-      .pipe(Effect.orDie)
-    const root = row?.worktree ? Filesystem.resolve(row.worktree) : undefined
-    if (!root || root === path.parse(root).root) return [id]
-    const ids = (yield* db
-      .select({ id: ProjectTable.id })
-      .from(ProjectTable)
-      .where(eq(ProjectTable.worktree, AbsolutePath.make(root)))
-      .all()
-      .pipe(Effect.orDie)).map((item) => item.id)
-    return ids.length ? ids : [id]
-  })
-
   function parse(query: string) {
     const value = query.trim()
     if (!value) throw new Error("The 'query' parameter is required when mode is 'search'")
@@ -398,12 +391,12 @@ export namespace RecallSearch {
       candidates.sort((a, b) => bits(b.mask & missing) - bits(a.mask & missing) || compareCandidate(a, b))
       const value = candidates.shift()
       if (!value || (value.mask & missing) === 0) break
-      result.push({ source: value.source, partID: value.partID, text: value.text })
+      result.push({ source: value.source, partID: value.partID, messageID: value.messageID, text: value.text })
       missing &= ~value.mask
     }
     if (result.length === 0 && candidates[0]) {
       const value = candidates.sort(compareCandidate)[0]
-      result.push({ source: value.source, partID: value.partID, text: value.text })
+      result.push({ source: value.source, partID: value.partID, messageID: value.messageID, text: value.text })
     }
     return result
   }

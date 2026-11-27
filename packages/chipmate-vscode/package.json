@@ -2,7 +2,7 @@
   "name": "chipmate",
   "displayName": "ChipMate: AI Coding Agent, Copilot, and Autocomplete",
   "description": "Open Source AI coding agent that generates code from natural language, automates tasks, and runs terminal commands. Features inline autocomplete, browser automation, automated refactoring, and custom modes for planning, coding, and debugging. Supports 500+ AI models including Claude (Anthropic), Gemini, Grok, GPT, Codex and GLM.",
-  "version": "1.2.25",
+  "version": "1.2.56",
   "icon": "assets/icons/logo-outline-black.png",
   "galleryBanner": {
     "color": "#FFFFFF",
@@ -96,6 +96,21 @@
     },
     "commands": [
       {
+        "command": "chipmate.v2.retryStorageMigration",
+        "title": "协调本地数据迁移",
+        "category": "ChipMate"
+      },
+      {
+        "command": "chipmate.v2.storageStatus",
+        "title": "查看本地数据迁移状态",
+        "category": "ChipMate"
+      },
+      {
+        "command": "chipmate.v2.verifyStorageMigration",
+        "title": "检查本地数据迁移",
+        "category": "ChipMate"
+      },
+      {
         "command": "chipmate.v2.plusButtonClicked",
         "title": "New Task",
         "category": "ChipMate",
@@ -118,6 +133,806 @@
         "title": "ChipMateClaw",
         "category": "ChipMate",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread1",
+        "title": "私聊 · 1 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-001-light.svg",
+          "dark": "assets/colleague-unread/badge-001-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread2",
+        "title": "私聊 · 2 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-002-light.svg",
+          "dark": "assets/colleague-unread/badge-002-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread3",
+        "title": "私聊 · 3 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-003-light.svg",
+          "dark": "assets/colleague-unread/badge-003-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread4",
+        "title": "私聊 · 4 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-004-light.svg",
+          "dark": "assets/colleague-unread/badge-004-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread5",
+        "title": "私聊 · 5 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-005-light.svg",
+          "dark": "assets/colleague-unread/badge-005-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread6",
+        "title": "私聊 · 6 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-006-light.svg",
+          "dark": "assets/colleague-unread/badge-006-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread7",
+        "title": "私聊 · 7 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-007-light.svg",
+          "dark": "assets/colleague-unread/badge-007-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread8",
+        "title": "私聊 · 8 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-008-light.svg",
+          "dark": "assets/colleague-unread/badge-008-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread9",
+        "title": "私聊 · 9 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-009-light.svg",
+          "dark": "assets/colleague-unread/badge-009-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread10",
+        "title": "私聊 · 10 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-010-light.svg",
+          "dark": "assets/colleague-unread/badge-010-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread11",
+        "title": "私聊 · 11 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-011-light.svg",
+          "dark": "assets/colleague-unread/badge-011-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread12",
+        "title": "私聊 · 12 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-012-light.svg",
+          "dark": "assets/colleague-unread/badge-012-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread13",
+        "title": "私聊 · 13 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-013-light.svg",
+          "dark": "assets/colleague-unread/badge-013-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread14",
+        "title": "私聊 · 14 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-014-light.svg",
+          "dark": "assets/colleague-unread/badge-014-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread15",
+        "title": "私聊 · 15 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-015-light.svg",
+          "dark": "assets/colleague-unread/badge-015-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread16",
+        "title": "私聊 · 16 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-016-light.svg",
+          "dark": "assets/colleague-unread/badge-016-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread17",
+        "title": "私聊 · 17 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-017-light.svg",
+          "dark": "assets/colleague-unread/badge-017-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread18",
+        "title": "私聊 · 18 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-018-light.svg",
+          "dark": "assets/colleague-unread/badge-018-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread19",
+        "title": "私聊 · 19 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-019-light.svg",
+          "dark": "assets/colleague-unread/badge-019-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread20",
+        "title": "私聊 · 20 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-020-light.svg",
+          "dark": "assets/colleague-unread/badge-020-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread21",
+        "title": "私聊 · 21 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-021-light.svg",
+          "dark": "assets/colleague-unread/badge-021-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread22",
+        "title": "私聊 · 22 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-022-light.svg",
+          "dark": "assets/colleague-unread/badge-022-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread23",
+        "title": "私聊 · 23 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-023-light.svg",
+          "dark": "assets/colleague-unread/badge-023-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread24",
+        "title": "私聊 · 24 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-024-light.svg",
+          "dark": "assets/colleague-unread/badge-024-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread25",
+        "title": "私聊 · 25 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-025-light.svg",
+          "dark": "assets/colleague-unread/badge-025-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread26",
+        "title": "私聊 · 26 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-026-light.svg",
+          "dark": "assets/colleague-unread/badge-026-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread27",
+        "title": "私聊 · 27 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-027-light.svg",
+          "dark": "assets/colleague-unread/badge-027-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread28",
+        "title": "私聊 · 28 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-028-light.svg",
+          "dark": "assets/colleague-unread/badge-028-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread29",
+        "title": "私聊 · 29 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-029-light.svg",
+          "dark": "assets/colleague-unread/badge-029-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread30",
+        "title": "私聊 · 30 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-030-light.svg",
+          "dark": "assets/colleague-unread/badge-030-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread31",
+        "title": "私聊 · 31 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-031-light.svg",
+          "dark": "assets/colleague-unread/badge-031-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread32",
+        "title": "私聊 · 32 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-032-light.svg",
+          "dark": "assets/colleague-unread/badge-032-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread33",
+        "title": "私聊 · 33 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-033-light.svg",
+          "dark": "assets/colleague-unread/badge-033-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread34",
+        "title": "私聊 · 34 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-034-light.svg",
+          "dark": "assets/colleague-unread/badge-034-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread35",
+        "title": "私聊 · 35 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-035-light.svg",
+          "dark": "assets/colleague-unread/badge-035-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread36",
+        "title": "私聊 · 36 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-036-light.svg",
+          "dark": "assets/colleague-unread/badge-036-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread37",
+        "title": "私聊 · 37 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-037-light.svg",
+          "dark": "assets/colleague-unread/badge-037-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread38",
+        "title": "私聊 · 38 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-038-light.svg",
+          "dark": "assets/colleague-unread/badge-038-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread39",
+        "title": "私聊 · 39 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-039-light.svg",
+          "dark": "assets/colleague-unread/badge-039-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread40",
+        "title": "私聊 · 40 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-040-light.svg",
+          "dark": "assets/colleague-unread/badge-040-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread41",
+        "title": "私聊 · 41 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-041-light.svg",
+          "dark": "assets/colleague-unread/badge-041-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread42",
+        "title": "私聊 · 42 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-042-light.svg",
+          "dark": "assets/colleague-unread/badge-042-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread43",
+        "title": "私聊 · 43 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-043-light.svg",
+          "dark": "assets/colleague-unread/badge-043-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread44",
+        "title": "私聊 · 44 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-044-light.svg",
+          "dark": "assets/colleague-unread/badge-044-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread45",
+        "title": "私聊 · 45 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-045-light.svg",
+          "dark": "assets/colleague-unread/badge-045-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread46",
+        "title": "私聊 · 46 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-046-light.svg",
+          "dark": "assets/colleague-unread/badge-046-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread47",
+        "title": "私聊 · 47 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-047-light.svg",
+          "dark": "assets/colleague-unread/badge-047-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread48",
+        "title": "私聊 · 48 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-048-light.svg",
+          "dark": "assets/colleague-unread/badge-048-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread49",
+        "title": "私聊 · 49 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-049-light.svg",
+          "dark": "assets/colleague-unread/badge-049-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread50",
+        "title": "私聊 · 50 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-050-light.svg",
+          "dark": "assets/colleague-unread/badge-050-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread51",
+        "title": "私聊 · 51 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-051-light.svg",
+          "dark": "assets/colleague-unread/badge-051-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread52",
+        "title": "私聊 · 52 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-052-light.svg",
+          "dark": "assets/colleague-unread/badge-052-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread53",
+        "title": "私聊 · 53 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-053-light.svg",
+          "dark": "assets/colleague-unread/badge-053-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread54",
+        "title": "私聊 · 54 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-054-light.svg",
+          "dark": "assets/colleague-unread/badge-054-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread55",
+        "title": "私聊 · 55 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-055-light.svg",
+          "dark": "assets/colleague-unread/badge-055-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread56",
+        "title": "私聊 · 56 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-056-light.svg",
+          "dark": "assets/colleague-unread/badge-056-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread57",
+        "title": "私聊 · 57 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-057-light.svg",
+          "dark": "assets/colleague-unread/badge-057-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread58",
+        "title": "私聊 · 58 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-058-light.svg",
+          "dark": "assets/colleague-unread/badge-058-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread59",
+        "title": "私聊 · 59 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-059-light.svg",
+          "dark": "assets/colleague-unread/badge-059-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread60",
+        "title": "私聊 · 60 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-060-light.svg",
+          "dark": "assets/colleague-unread/badge-060-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread61",
+        "title": "私聊 · 61 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-061-light.svg",
+          "dark": "assets/colleague-unread/badge-061-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread62",
+        "title": "私聊 · 62 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-062-light.svg",
+          "dark": "assets/colleague-unread/badge-062-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread63",
+        "title": "私聊 · 63 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-063-light.svg",
+          "dark": "assets/colleague-unread/badge-063-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread64",
+        "title": "私聊 · 64 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-064-light.svg",
+          "dark": "assets/colleague-unread/badge-064-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread65",
+        "title": "私聊 · 65 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-065-light.svg",
+          "dark": "assets/colleague-unread/badge-065-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread66",
+        "title": "私聊 · 66 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-066-light.svg",
+          "dark": "assets/colleague-unread/badge-066-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread67",
+        "title": "私聊 · 67 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-067-light.svg",
+          "dark": "assets/colleague-unread/badge-067-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread68",
+        "title": "私聊 · 68 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-068-light.svg",
+          "dark": "assets/colleague-unread/badge-068-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread69",
+        "title": "私聊 · 69 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-069-light.svg",
+          "dark": "assets/colleague-unread/badge-069-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread70",
+        "title": "私聊 · 70 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-070-light.svg",
+          "dark": "assets/colleague-unread/badge-070-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread71",
+        "title": "私聊 · 71 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-071-light.svg",
+          "dark": "assets/colleague-unread/badge-071-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread72",
+        "title": "私聊 · 72 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-072-light.svg",
+          "dark": "assets/colleague-unread/badge-072-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread73",
+        "title": "私聊 · 73 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-073-light.svg",
+          "dark": "assets/colleague-unread/badge-073-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread74",
+        "title": "私聊 · 74 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-074-light.svg",
+          "dark": "assets/colleague-unread/badge-074-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread75",
+        "title": "私聊 · 75 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-075-light.svg",
+          "dark": "assets/colleague-unread/badge-075-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread76",
+        "title": "私聊 · 76 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-076-light.svg",
+          "dark": "assets/colleague-unread/badge-076-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread77",
+        "title": "私聊 · 77 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-077-light.svg",
+          "dark": "assets/colleague-unread/badge-077-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread78",
+        "title": "私聊 · 78 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-078-light.svg",
+          "dark": "assets/colleague-unread/badge-078-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread79",
+        "title": "私聊 · 79 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-079-light.svg",
+          "dark": "assets/colleague-unread/badge-079-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread80",
+        "title": "私聊 · 80 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-080-light.svg",
+          "dark": "assets/colleague-unread/badge-080-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread81",
+        "title": "私聊 · 81 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-081-light.svg",
+          "dark": "assets/colleague-unread/badge-081-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread82",
+        "title": "私聊 · 82 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-082-light.svg",
+          "dark": "assets/colleague-unread/badge-082-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread83",
+        "title": "私聊 · 83 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-083-light.svg",
+          "dark": "assets/colleague-unread/badge-083-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread84",
+        "title": "私聊 · 84 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-084-light.svg",
+          "dark": "assets/colleague-unread/badge-084-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread85",
+        "title": "私聊 · 85 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-085-light.svg",
+          "dark": "assets/colleague-unread/badge-085-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread86",
+        "title": "私聊 · 86 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-086-light.svg",
+          "dark": "assets/colleague-unread/badge-086-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread87",
+        "title": "私聊 · 87 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-087-light.svg",
+          "dark": "assets/colleague-unread/badge-087-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread88",
+        "title": "私聊 · 88 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-088-light.svg",
+          "dark": "assets/colleague-unread/badge-088-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread89",
+        "title": "私聊 · 89 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-089-light.svg",
+          "dark": "assets/colleague-unread/badge-089-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread90",
+        "title": "私聊 · 90 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-090-light.svg",
+          "dark": "assets/colleague-unread/badge-090-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread91",
+        "title": "私聊 · 91 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-091-light.svg",
+          "dark": "assets/colleague-unread/badge-091-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread92",
+        "title": "私聊 · 92 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-092-light.svg",
+          "dark": "assets/colleague-unread/badge-092-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread93",
+        "title": "私聊 · 93 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-093-light.svg",
+          "dark": "assets/colleague-unread/badge-093-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread94",
+        "title": "私聊 · 94 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-094-light.svg",
+          "dark": "assets/colleague-unread/badge-094-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread95",
+        "title": "私聊 · 95 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-095-light.svg",
+          "dark": "assets/colleague-unread/badge-095-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread96",
+        "title": "私聊 · 96 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-096-light.svg",
+          "dark": "assets/colleague-unread/badge-096-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread97",
+        "title": "私聊 · 97 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-097-light.svg",
+          "dark": "assets/colleague-unread/badge-097-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread98",
+        "title": "私聊 · 98 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-098-light.svg",
+          "dark": "assets/colleague-unread/badge-098-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread99",
+        "title": "私聊 · 99 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-099-light.svg",
+          "dark": "assets/colleague-unread/badge-099-dark.svg"
+        }
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat.unread100",
+        "title": "私聊 · 99+ 条未读",
+        "icon": {
+          "light": "assets/colleague-unread/badge-100-light.svg",
+          "dark": "assets/colleague-unread/badge-100-dark.svg"
+        }
       },
       {
         "command": "chipmate.v2.marketplaceButtonClicked",
@@ -163,6 +978,12 @@
         "icon": "$(extensions)"
       },
       {
+        "command": "chipmate.v2.sidebarTitle.colleagueChat",
+        "title": "私聊",
+        "category": "ChipMate",
+        "icon": "$(comment-discussion)"
+      },
+      {
         "command": "chipmate.v2.sidebarTitle.historyButtonClicked",
         "title": "History",
         "icon": "$(history)"
@@ -176,6 +997,11 @@
         "command": "chipmate.v2.sidebarTitle.settingsButtonClicked",
         "title": "Settings",
         "icon": "$(settings-gear)"
+      },
+      {
+        "command": "chipmate.v2.sidebarTitle.enterpriseAccount",
+        "title": "企业账户",
+        "icon": "$(account)"
       },
       {
         "command": "chipmate.v2.openInTab",
@@ -496,12 +1322,6 @@
         "icon": "$(folder-opened)"
       },
       {
-        "command": "chipmate.v2.retryDeepSeekHarnessRuntime",
-        "title": "重新下载 DeepSeek Harness 运行时",
-        "category": "ChipMate",
-        "icon": "$(cloud-download)"
-      },
-      {
         "command": "chipmate.v2.generateCommentsForSelectedCodeTargets",
         "title": "为选中源码目标生成高可信注释",
         "category": "ChipMate",
@@ -616,6 +1436,10 @@
         "title": "ChipMate: 提交诊断"
       },
       {
+        "command": "chipmate.v2.diagnostics.copyConversation",
+        "title": "ChipMate: 复制最近对话诊断"
+      },
+      {
         "command": "chipmate.v2.diagnostics.export",
         "title": "ChipMate: 保存日志包"
       },
@@ -623,7 +1447,17 @@
         "command": "chipmate.v2.scheduledTasks",
         "title": "定时任务",
         "category": "ChipMate",
-        "icon": "$(clock)"
+        "icon": "$(calendar)"
+      },
+      {
+        "command": "chipmate.v2.forgeConnections",
+        "title": "ChipMate: 代码托管连接"
+      },
+      {
+        "command": "chipmate.v2.myPullRequests",
+        "title": "我的 PR",
+        "category": "ChipMate",
+        "icon": "$(git-pull-request)"
       }
     ],
     "submenus": [
@@ -638,6 +1472,410 @@
     ],
     "menus": {
       "commandPalette": [
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread1",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread2",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread3",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread4",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread5",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread6",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread7",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread8",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread9",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread10",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread11",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread12",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread13",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread14",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread15",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread16",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread17",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread18",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread19",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread20",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread21",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread22",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread23",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread24",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread25",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread26",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread27",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread28",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread29",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread30",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread31",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread32",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread33",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread34",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread35",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread36",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread37",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread38",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread39",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread40",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread41",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread42",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread43",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread44",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread45",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread46",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread47",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread48",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread49",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread50",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread51",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread52",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread53",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread54",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread55",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread56",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread57",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread58",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread59",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread60",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread61",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread62",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread63",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread64",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread65",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread66",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread67",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread68",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread69",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread70",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread71",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread72",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread73",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread74",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread75",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread76",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread77",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread78",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread79",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread80",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread81",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread82",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread83",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread84",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread85",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread86",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread87",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread88",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread89",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread90",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread91",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread92",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread93",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread94",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread95",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread96",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread97",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread98",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread99",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread100",
+          "when": "false"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.enterpriseAccount",
+          "when": "false"
+        },
         {
           "command": "chipmate.v2.applyCodeCommentPreview",
           "when": "false"
@@ -699,24 +1937,529 @@
           "when": "view == chipmate.v2.SidebarProvider"
         },
         {
-          "command": "chipmate.v2.sidebarTitle.agentManagerOpen",
+          "command": "chipmate.v2.sidebarTitle.colleagueChat",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 0"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread1",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 1"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread2",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 2"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread3",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 3"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread4",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 4"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread5",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 5"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread6",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 6"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread7",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 7"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread8",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 8"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread9",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 9"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread10",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 10"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread11",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 11"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread12",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 12"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread13",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 13"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread14",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 14"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread15",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 15"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread16",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 16"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread17",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 17"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread18",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 18"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread19",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 19"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread20",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 20"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread21",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 21"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread22",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 22"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread23",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 23"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread24",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 24"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread25",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 25"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread26",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 26"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread27",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 27"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread28",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 28"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread29",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 29"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread30",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 30"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread31",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 31"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread32",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 32"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread33",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 33"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread34",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 34"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread35",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 35"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread36",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 36"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread37",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 37"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread38",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 38"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread39",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 39"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread40",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 40"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread41",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 41"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread42",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 42"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread43",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 43"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread44",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 44"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread45",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 45"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread46",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 46"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread47",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 47"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread48",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 48"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread49",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 49"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread50",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 50"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread51",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 51"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread52",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 52"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread53",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 53"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread54",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 54"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread55",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 55"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread56",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 56"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread57",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 57"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread58",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 58"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread59",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 59"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread60",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 60"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread61",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 61"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread62",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 62"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread63",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 63"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread64",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 64"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread65",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 65"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread66",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 66"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread67",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 67"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread68",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 68"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread69",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 69"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread70",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 70"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread71",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 71"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread72",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 72"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread73",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 73"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread74",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 74"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread75",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 75"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread76",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 76"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread77",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 77"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread78",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 78"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread79",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 79"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread80",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 80"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread81",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 81"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread82",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 82"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread83",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 83"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread84",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 84"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread85",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 85"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread86",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 86"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread87",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 87"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread88",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 88"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread89",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 89"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread90",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 90"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread91",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 91"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread92",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 92"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread93",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 93"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread94",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 94"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread95",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 95"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread96",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 96"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread97",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 97"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread98",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 98"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread99",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 99"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.colleagueChat.unread100",
+          "group": "navigation@1.5",
+          "when": "view == chipmate.v2.SidebarProvider && chipmate.v2.colleagueUnread == 100"
+        },
+        {
+          "command": "chipmate.v2.scheduledTasks",
           "group": "navigation@2",
           "when": "view == chipmate.v2.SidebarProvider"
         },
         {
-          "command": "chipmate.v2.sidebarTitle.chipmateClawOpen",
+          "command": "chipmate.v2.sidebarTitle.agentManagerOpen",
           "group": "navigation@3",
+          "when": "view == chipmate.v2.SidebarProvider"
+        },
+        {
+          "command": "chipmate.v2.sidebarTitle.chipmateClawOpen",
+          "group": "navigation@4",
           "when": "view == chipmate.v2.SidebarProvider && !chipmate.v2.internalOffline"
         },
         {
           "command": "chipmate.v2.sidebarTitle.marketplaceButtonClicked",
-          "group": "navigation@4",
-          "when": "view == chipmate.v2.SidebarProvider"
-        },
-        {
-          "command": "chipmate.v2.sidebarTitle.profileButtonClicked",
           "group": "navigation@5",
-          "when": "view == chipmate.v2.SidebarProvider && !chipmate.v2.internalOffline"
+          "when": "view == chipmate.v2.SidebarProvider"
         },
         {
           "command": "chipmate.v2.sidebarTitle.settingsButtonClicked",
@@ -729,9 +2472,9 @@
           "when": "view == chipmate.v2.SidebarProvider"
         },
         {
-          "command": "chipmate.v2.scheduledTasks",
-          "when": "view == chipmate.v2.SidebarProvider",
-          "group": "navigation@9"
+          "command": "chipmate.v2.sidebarTitle.enterpriseAccount",
+          "group": "navigation@8",
+          "when": "view == chipmate.v2.SidebarProvider"
         }
       ],
       "scm/title": [
@@ -1086,6 +2829,28 @@
     "configuration": {
       "title": "ChipMate",
       "properties": {
+        "chipmate.v2.prAutopilot.autonomous": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "启用 PR 维护会话的自主工具执行。"
+        },
+        "chipmate.v2.prAutopilot.enabled": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "启用 Gitea PR 自动维护。对应的受信任项目需要保持打开。"
+        },
+        "chipmate.v2.backendMode": {
+          "type": "string",
+          "enum": [
+            "shared",
+            "isolated"
+          ],
+          "default": "shared",
+          "scope": "window",
+          "markdownDescription": "共享模式复用兼容窗口的后端。仅在排查兼容问题时选择 isolated；修改后重载窗口。共享失败不会自动启动独立后端。"
+        },
         "chipmate.v2.language": {
           "type": "string",
           "default": "zh",
@@ -1713,6 +3478,11 @@
           "default": true,
           "description": "Show decode speed and time to first token for the latest completed response."
         },
+        "chipmate.v2.chat.promptPredictionEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "根据当前对话预测下一条消息，会使用当前模型产生额外调用。"
+        },
         "chipmate.v2.chat.shiftTabCyclesVariant": {
           "type": "boolean",
           "default": true,
@@ -1751,7 +3521,6 @@
     }
   },
   "scripts": {
-    "package:dsh-runtimes": "bun script/package-dsh-runtimes.ts",
     "prepare:cli-binary": "bun script/local-bin.ts",
     "compile": "bun run prepare:cli-binary -- --force && bun run rebuild-sdk && bun run typecheck && bun run lint && node esbuild.js",
     "watch": "bun run rebuild-sdk && bun run --parallel watch:esbuild watch:tsc",
@@ -1809,8 +3578,6 @@
     "@types/mocha": "^10.0.10",
     "@types/node": "22.x",
     "@types/qrcode": "^1.5.6",
-    "@types/react": "18.3.1",
-    "@types/react-dom": "18.3.0",
     "@types/ws": "8.18.1",
     "@types/yazl": "^2.4.5",
     "@types/yauzl": "^3.4.0",
@@ -1836,18 +3603,6 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.39.0",
-    "@deepseek-ai/cordis": "4.0.1",
-    "@deepseek-ai/cordis-plugin-loader": "1.0.2",
-    "@deepseek-ai/dsh-client-connection": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-modules": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-runtime": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-schema-form": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-ui-attachment": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-ui-conversation": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-ui-primitives": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-ui-slots": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-web": "0.1.0-rc.6",
-    "@deepseek-ai/dsh-client-web-react": "0.1.0-rc.6",
     "@chipmate/skill-spec": "workspace:*",
     "@kobalte/core": "catalog:",
     "fuzzysort": "3.1.0",
@@ -1877,8 +3632,6 @@
     "marked": "catalog:",
     "openai": "^4.85.4",
     "quick-lru": "^7.0.0",
-    "react": "18.2.0",
-    "react-dom": "18.2.0",
     "simple-git": "3.36.0",
     "solid-js": "^1.9.11",
     "uri-js": "^4.4.1",

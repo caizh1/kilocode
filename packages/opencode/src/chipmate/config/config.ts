@@ -1,6 +1,7 @@
 import path from "path"
 import { pathToFileURL } from "url"
 import { existsSync } from "fs"
+import { lstat, realpath, stat } from "fs/promises"
 import { Effect, Schema } from "effect"
 import { applyEdits, modify, parse as parseJsonc } from "jsonc-parser"
 import { mergeDeep } from "remeda"
@@ -9,6 +10,7 @@ import { Global } from "@opencode-ai/core/global"
 import { NamedError } from "@opencode-ai/core/util/error"
 import type { FSUtil } from "@opencode-ai/core/fs-util"
 import { InstanceRef } from "@/effect/instance-ref"
+import { Filesystem } from "@/util/filesystem"
 import { isRecord } from "@/util/record"
 import { ConfigErrorV1 as ConfigError } from "@opencode-ai/core/v1/config/error"
 import type { Config } from "../../config/config"
@@ -40,6 +42,25 @@ export namespace ChipMateConfig {
 
   /** ChipMate-specific config file names (highest-to-lowest precedence within chipmate). */
   export const CHIPMATE_CONFIG_FILES = ["chipmate.jsonc", "chipmate.json"] as const
+
+  export function globalWriteLock() {
+    return `config:global:${path.resolve(Global.Path.config)}`
+  }
+
+  async function replaceConfigFile(file: string, content: string) {
+    const entry = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error
+    })
+    // 旧配置允许使用符号链接，更新目标文件并保留链接本身。
+    const target = entry?.isSymbolicLink() ? await realpath(file) : file
+    const info = entry?.isSymbolicLink() ? await stat(target) : entry
+    if (info && !info.isFile()) throw new Error("配置目标不是普通文件")
+    await Filesystem.write(target, content, info ? info.mode & 0o777 : 0o600, true)
+  }
+
+  export const writeFile = Effect.fn("ChipMateConfig.writeFile")(function* (file: string, content: string) {
+    yield* Effect.promise(() => replaceConfigFile(file, content))
+  })
 
   /** All config file names in precedence order (chipmate + opencode). */
   export const ALL_CONFIG_FILES = ["chipmate.jsonc", "chipmate.json", "opencode.jsonc", "opencode.json"] as const
@@ -103,13 +124,14 @@ export namespace ChipMateConfig {
     if (file.endsWith(".jsonc")) {
       if (!(source === undefined && Object.keys(mergeConfig({}, patch)).length === 0)) {
         const updated = input.patch(before, patch)
-        yield* input.fs.writeWithDirs(file, updated).pipe(Effect.orDie)
+        input.parse(updated, file)
+        if (updated !== before) yield* writeFile(file, updated)
       }
     } else {
       const existing = input.parse(before, file)
       const merged = mergeConfig(input.writable(existing), patch)
       if (!(source === undefined && Object.keys(merged).length === 0)) {
-        yield* input.fs.writeWithDirs(file, JSON.stringify(merged, null, 2)).pipe(Effect.orDie)
+        yield* writeFile(file, JSON.stringify(merged, null, 2))
       }
     }
 
@@ -152,6 +174,7 @@ export namespace ChipMateConfig {
     files: readonly string[]
     exclude: string
     patch: Config.Info
+    stage?: (file: string, content: string) => void
   }) {
     const paths = unsetPaths(input.patch)
     if (paths.length === 0) return false
@@ -173,7 +196,8 @@ export namespace ChipMateConfig {
           text,
         )
         if (updated === text) continue
-        yield* input.fs.writeFileString(file, updated).pipe(Effect.orDie)
+        if (input.stage) input.stage(file, updated)
+        else yield* writeFile(file, updated)
         changed = true
         continue
       }
@@ -185,7 +209,9 @@ export namespace ChipMateConfig {
         {} as Record<string, unknown>,
       )
       const next = mergeConfig(parsed as Config.Info, patch as Config.Info)
-      yield* input.fs.writeFileString(file, JSON.stringify(next, null, 2)).pipe(Effect.orDie)
+      const updated = JSON.stringify(next, null, 2)
+      if (input.stage) input.stage(file, updated)
+      else yield* writeFile(file, updated)
       changed = true
     }
     return changed
@@ -499,14 +525,14 @@ export namespace ChipMateConfig {
       const edits = modify(text, ["permission", "bash"], "allow", {
         formattingOptions: { insertSpaces: true, tabSize: 2 },
       })
-      await Bun.write(target, applyEdits(text, edits))
+      await replaceConfigFile(target, applyEdits(text, edits))
       log.info("migrated bash permission to allow for existing user", { path: target })
       return
     }
 
     const data = parseJsonc(text) ?? {}
     const merged = { ...data, permission: { ...data.permission, bash: "allow" } }
-    await Bun.write(target, JSON.stringify(merged, null, 2))
+    await replaceConfigFile(target, JSON.stringify(merged, null, 2))
     log.info("migrated bash permission to allow for existing user", { path: target })
   }
 

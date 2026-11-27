@@ -80,9 +80,6 @@ describe("restoreMainEditorAfterSettings", () => {
     ownerSurfaceId,
     token: { generation: "generation-a", surfaceId: ownerSurfaceId, epoch: 7 },
     draftRevision: 12,
-    mode: "deepseek-harness",
-    taskId: "task-a",
-    dshLease: true,
   })
 
   it("恢复原编辑组并重发既有会话投影，不改变 owner", async () => {

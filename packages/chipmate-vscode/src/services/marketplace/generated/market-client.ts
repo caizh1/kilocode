@@ -5,6 +5,14 @@ import type { paths } from "./market-api"
 type Path = keyof paths
 
 export const MARKET_ENDPOINTS = [
+  "/api/v1/ai/config",
+  "/api/v1/ai/requests",
+  "/api/v1/ai/summary",
+  "/api/v1/ai/requests/batch",
+  "/api/v1/ai/presence/{window}",
+  "/api/v1/admin/ai/online",
+  "/api/v1/admin/ai/qa-days",
+  "/api/v1/ai/{route}/{operation}",
   "/api/v1/diagnostics/bundles",
   "/api/v1/diagnostics/bundles/{id}",
   "/api/v1/diagnostics/bundles/{id}/archive",
@@ -18,6 +26,8 @@ export const MARKET_ENDPOINTS = [
   "/api/v1/auth/device/deny",
   "/api/v1/auth/device/token",
   "/api/v1/auth/token/refresh",
+  "/api/v1/auth/token/exchange",
+  "/api/v1/auth/token/status",
   "/api/v1/auth/token/revoke",
   "/api/v1/admin/auth/session",
   "/api/v1/admin/auth/admins",

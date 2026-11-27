@@ -22,6 +22,7 @@ import { pathToFileURL } from "url"
 import { Effect, Layer, Context, Schema, Types } from "effect"
 import { EffectBridge } from "@/effect/bridge"
 import { mismatchedProviderCredentials } from "@opencode-ai/core/chipmate/provider-auth" // chipmate_change
+import { providerConfigRevision, readConsistentProviderState } from "@/chipmate/provider/config-transaction" // chipmate_change
 import { InstanceState } from "@/effect/instance-state"
 import { EffectPromise } from "@/effect/promise"
 import { FSUtil } from "@opencode-ai/core/fs-util"
@@ -1192,6 +1193,7 @@ export interface Interface {
 }
 
 interface State {
+  providerRevision: string // chipmate_change
   models: Map<string, LanguageModelV3>
   providers: Record<ProviderV2.ID, Info>
   catalog: Record<ProviderV2.ID, Info>
@@ -1368,8 +1370,14 @@ const layer = Layer.effect(
     const state = yield* InstanceState.make<State>(() =>
       Effect.gen(function* () {
         const bridge = yield* EffectBridge.make()
-        const cfg = replacePackagedConfigModels(yield* config.get()) // chipmate_change
-        const auths = yield* auth.all().pipe(Effect.orDie) // chipmate_change - 同一实例使用一致的 API 密钥快照
+        // chipmate_change start - 同一实例使用同次提交的配置和鉴权快照
+        const { cfg, auths, providerRevision } = yield* readConsistentProviderState(Effect.gen(function* () {
+          const providerRevision = yield* Effect.promise(providerConfigRevision)
+          const cfg = replacePackagedConfigModels(yield* config.get())
+          const auths = yield* auth.all().pipe(Effect.orDie)
+          return { cfg, auths, providerRevision }
+        }))
+        // chipmate_change end
         const modelsDev = yield* modelsDevSvc.get()
         const catalog = mapValues(modelsDev, fromModelsDevProvider)
         const database = mapValues(catalog, toPublicInfo)
@@ -1737,6 +1745,7 @@ const layer = Layer.effect(
         }
 
         return {
+          providerRevision, // chipmate_change
           models: languages,
           providers,
           catalog,
@@ -1748,7 +1757,16 @@ const layer = Layer.effect(
     )
     yield* ModelsRefresh.watch(state) // chipmate_change
 
-    const list = Effect.fn("Provider.list")(() => InstanceState.use(state, (s) => s.providers))
+    // chipmate_change start - refresh only provider data, without disposing chat sessions
+    const currentState = Effect.fnUntraced(function* () {
+      for (;;) {
+        const value = yield* InstanceState.get(state)
+        if (value.providerRevision === (yield* Effect.promise(providerConfigRevision))) return value
+        yield* InstanceState.invalidate(state)
+      }
+    })
+    const list = Effect.fn("Provider.list")(() => Effect.map(currentState(), (s) => s.providers))
+    // chipmate_change end
 
     async function resolveSDK(model: Model, s: State, envs: Record<string, string | undefined>) {
       try {
@@ -1909,12 +1927,12 @@ const layer = Layer.effect(
     }
 
     const getProvider = Effect.fn("Provider.getProvider")((providerID: ProviderV2.ID) =>
-      InstanceState.use(state, (s) => s.providers[providerID]),
+      Effect.map(currentState(), (s) => s.providers[providerID]), // chipmate_change
     )
 
     const getModel = Effect.fn("Provider.getModel")(function* (providerID: ProviderV2.ID, modelID: ModelV2.ID) {
       modelID = ModelV2.ID.make(replacePackagedModelID(providerID, modelID)) // chipmate_change
-      const s = yield* InstanceState.get(state)
+      const s = yield* currentState() // chipmate_change
       const provider = s.providers[providerID]
       if (!provider) {
         const catalogProvider = s.catalog[providerID]
@@ -1940,7 +1958,7 @@ const layer = Layer.effect(
     })
 
     const getLanguage = Effect.fn("Provider.getLanguage")(function* (model: Model) {
-      const s = yield* InstanceState.get(state)
+      const s = yield* currentState() // chipmate_change
       const envs = yield* env.all()
       const key = `${model.providerID}/${model.id}`
       if (s.models.has(key)) return s.models.get(key)!
@@ -1971,7 +1989,7 @@ const layer = Layer.effect(
     })
 
     const closest = Effect.fn("Provider.closest")(function* (providerID: ProviderV2.ID, query: string[]) {
-      const s = yield* InstanceState.get(state)
+      const s = yield* currentState() // chipmate_change
       const provider = s.providers[providerID]
       if (!provider) return undefined
       for (const item of query) {
@@ -1992,7 +2010,7 @@ const layer = Layer.effect(
         )
       }
 
-      const s = yield* InstanceState.get(state)
+      const s = yield* currentState() // chipmate_change
       const provider = s.providers[providerID]
       if (!provider) return undefined
 
@@ -2070,7 +2088,7 @@ const layer = Layer.effect(
       const cfg = yield* config.get()
       if (cfg.model) return parseModel(cfg.model)
 
-      const s = yield* InstanceState.get(state)
+      const s = yield* currentState() // chipmate_change
       const recent = yield* fs.readJson(path.join(Global.Path.state, "model.json")).pipe(
         Effect.map((x): { providerID: ProviderV2.ID; modelID: ModelV2.ID }[] => {
           if (!isRecord(x) || !Array.isArray(x.recent)) return []

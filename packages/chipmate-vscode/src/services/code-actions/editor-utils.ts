@@ -1,6 +1,7 @@
 import * as vscode from "vscode"
 
 export interface EditorContext {
+  uri: vscode.Uri
   filePath: string
   selectedText: string
   startLine: number
@@ -15,6 +16,7 @@ export function getEditorContext(): EditorContext | undefined {
   if (selection.isEmpty) return undefined
   const doc = editor.document
   return {
+    uri: doc.uri,
     filePath: vscode.workspace.asRelativePath(doc.uri),
     selectedText: doc.getText(selection),
     startLine: selection.start.line + 1,

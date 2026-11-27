@@ -1,9 +1,11 @@
 import * as vscode from "vscode"
+import { randomUUID } from "node:crypto"
 import { ChipMateProvider } from "./ChipMateProvider"
 import { resolvePanelProjectDirectory } from "./project-directory"
 import type { ChipMateConnectionService } from "./services/cli-backend"
 import type { RemoteStatusService } from "./services/RemoteStatusService"
 import { SettingsPanelReturnState, type SettingsReturnTarget } from "./settings-panel-return"
+import { conversationDiagnostic } from "./services/diagnostics/conversation"
 
 type PanelView = "settings" | "profile" | "indexing"
 
@@ -57,6 +59,7 @@ export class SettingsEditorProvider implements vscode.Disposable {
   }
 
   openPanel(view: PanelView, tab?: string, returnTarget?: SettingsReturnTarget): void {
+    const started = performance.now()
     if (tab) this.tabs.set(view, tab)
     const returnState = this.returns.get(view) ?? new SettingsPanelReturnState()
     returnState.setTarget(returnTarget)
@@ -66,15 +69,16 @@ export class SettingsEditorProvider implements vscode.Disposable {
     const existing = this.panels.get(view)
     if (existing) {
       this.providers.get(view)?.setProjectDirectory(projectDirectory)
-      if (tab) {
-        const provider = this.providers.get(view)
-        provider?.postMessage({ type: "navigate", view, tab })
-      }
       existing.reveal(existing.viewColumn ?? vscode.ViewColumn.Active, false)
-      this.providers.get(view)?.postMessage({ type: "navigate", view, ...(tab ? { tab } : {}) })
+      this.providers.get(view)?.postMessage({
+        type: "navigate", view: view === "profile" ? "profile" : "settings",
+        tab: tab ?? this.tabs.get(view) ?? (view === "indexing" ? "indexing" : undefined),
+      })
       return
     }
 
+    const operationId = randomUUID()
+    conversationDiagnostic({ stage: "settings-open", operationId, result: view })
     const panel = vscode.window.createWebviewPanel(
       `chipmate.v2.${view}Panel`,
       PANEL_TITLES[view],
@@ -86,7 +90,8 @@ export class SettingsEditorProvider implements vscode.Disposable {
       },
     )
 
-    this.wirePanel(panel, view, projectDirectory)
+    conversationDiagnostic({ stage: "settings-panel-created", operationId, elapsed: performance.now() - started })
+    this.wirePanel(panel, view, projectDirectory, { operationId, started })
   }
 
   /** Re-wire a deserialized panel after extension restart. */
@@ -99,7 +104,9 @@ export class SettingsEditorProvider implements vscode.Disposable {
     this.wirePanel(panel, view, this.getProjectDirectory())
   }
 
-  private wirePanel(panel: vscode.WebviewPanel, view: PanelView, projectDirectory: string | null): void {
+  private wirePanel(panel: vscode.WebviewPanel, view: PanelView, projectDirectory: string | null,
+    timing?: { operationId: string; started: number },
+  ): void {
     const returnState = this.returns.get(view) ?? new SettingsPanelReturnState()
     returnState.setActive(panel.active)
     this.returns.set(view, returnState)
@@ -112,12 +119,15 @@ export class SettingsEditorProvider implements vscode.Disposable {
     // backend connectivity (config, providers, agents, profile, auth).
     const provider = new ChipMateProvider(this.extensionUri, this.connectionService, this.context, {
       projectDirectory,
+      initialPanel: {
+        view: view === "profile" ? "profile" : "settings",
+        tab: this.tabs.get(view) ?? (view === "indexing" ? "indexing" : undefined),
+        operationId: timing?.operationId,
+      },
     })
     if (this.remoteService) {
       provider.setRemoteService(this.remoteService)
     }
-    provider.resolveWebviewPanel(panel)
-
     // Close the editor tab when the Settings header close button requests it.
     const closePanelDisposable = panel.webview.onDidReceiveMessage((msg) => {
       if (msg.type === "closePanel") {
@@ -130,14 +140,16 @@ export class SettingsEditorProvider implements vscode.Disposable {
       returnState.setActive(event.webviewPanel.active)
     })
 
-    // Navigate to the target view on every webviewReady (including after
-    // "Developer: Reload Webviews" which re-creates the JS context).
     const readyDisposable = panel.webview.onDidReceiveMessage((msg) => {
       if (msg.type === "webviewReady") {
-        // Small delay to let ChipMateProvider's own webviewReady handler finish first
-        setTimeout(() => {
-          provider.postMessage({ type: "navigate", view, tab: this.tabs.get(view) })
-        }, 50)
+        if (timing) conversationDiagnostic({
+          stage: "settings-webview-ready", operationId: timing.operationId, elapsed: performance.now() - timing.started,
+        })
+        provider.postMessage({
+          type: "navigate",
+          view: view === "profile" ? "profile" : "settings",
+          tab: this.tabs.get(view) ?? (view === "indexing" ? "indexing" : undefined),
+        })
       }
     })
 
@@ -150,6 +162,7 @@ export class SettingsEditorProvider implements vscode.Disposable {
 
     this.panels.set(view, panel)
     this.providers.set(view, provider)
+    provider.resolveWebviewPanel(panel)
 
     const title = PANEL_TITLES[view]
     panel.onDidDispose(() => {

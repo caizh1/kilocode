@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test"
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test" // chipmate_change
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Database } from "@opencode-ai/core/database/database"
@@ -856,6 +856,27 @@ describe("session.compaction.prune", () => {
 })
 
 describe("session.compaction.process", () => {
+  // chipmate_change start - 摘要完成后不得重新读取整个会话正文
+  it.instance(
+    "压缩完成只读取当前摘要，不重读全部历史",
+    Effect.gen(function* () {
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      const msg = yield* createUserMessage(session.id, "需要压缩的当前上下文")
+      const msgs = yield* ssn.messages({ sessionID: session.id })
+      const reads = spyOn(ssn, "messages").mockImplementation(() => Effect.die(new Error("禁止重新读取全部历史")))
+      yield* Effect.addFinalizer(() => Effect.sync(() => reads.mockRestore()))
+      const result = yield* SessionCompaction.use.process({
+        parentID: msg.id,
+        messages: msgs,
+        sessionID: session.id,
+        auto: false,
+      })
+      expect(result).toBe("continue")
+      expect(reads).not.toHaveBeenCalled()
+    }),
+  )
+  // chipmate_change end
   // chipmate_change start - compaction lifecycle persistence
   it.instance(
     "persists a model-ignored running marker with the manual or automatic source",
@@ -1407,6 +1428,36 @@ describe("session.compaction.process", () => {
       ).toBe(true)
     }),
   )
+
+  // chipmate_change start
+  it.instance(
+    "压缩重放保留结构化结果契约",
+    Effect.gen(function* () {
+      const ssn = yield* SessionNs.Service
+      const session = yield* ssn.create({})
+      yield* createUserMessage(session.id, "早期上下文")
+      const replay = yield* createUserMessage(session.id, "继续维护")
+      yield* ssn.updateMessage({
+        ...replay,
+        format: new SessionV1.OutputFormatJsonSchema({
+          type: "json_schema",
+          schema: { type: "object", properties: { summary: { type: "string" } } },
+          retryCount: 1,
+        }),
+      })
+      const current = yield* createUserMessage(session.id, "触发压缩")
+      yield* SessionCompaction.use.process({
+        parentID: current.id,
+        messages: yield* ssn.messages({ sessionID: session.id }),
+        sessionID: session.id,
+        auto: true,
+        overflow: true,
+      })
+      const last = (yield* ssn.messages({ sessionID: session.id })).at(-1)
+      expect(last?.info.role === "user" && last.info.format?.type).toBe("json_schema")
+    }),
+  )
+  // chipmate_change end
 
   it.instance(
     "falls back to overflow guidance when no replayable turn exists",

@@ -1,3 +1,5 @@
+import { getSnapshot } from "@/chipmate/session/side-chat-history" // chipmate_change
+import { sideChatCutoff } from "@/chipmate/session/side-chat" // chipmate_change
 import type { Session as SDKSession, Message, Part } from "@chipmate/sdk/v2"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Session } from "@/session/session"
@@ -216,7 +218,12 @@ const runImport = Effect.fn("Cli.import.body")(function* (file: string, ctx: Ins
     .run()
     .pipe(Effect.orDie)
 
-  for (const msg of exportData.messages) {
+  // chipmate_change start - the local copy already has the inherited history
+  const marker = sideChatCutoff(info.metadata)
+  const inherited = marker && (yield* getSnapshot(row.id))
+  const first = inherited ? exportData.messages.findIndex((item) => item.info.id === marker.id) : -1
+  for (const msg of first < 0 ? exportData.messages : exportData.messages.slice(first)) {
+  // chipmate_change end
     const msgInfo = decodeMessageInfo(msg.info) as SessionV1.Info
     const { id, sessionID: _, ...msgData } = msgInfo
     yield* db

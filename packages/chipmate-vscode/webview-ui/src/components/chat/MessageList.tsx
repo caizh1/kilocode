@@ -21,9 +21,15 @@ import {
   on,
   onCleanup,
 } from "solid-js"
+import { Button } from "@chipmate/chipmate-ui/button"
+import type { TextSelection } from "../../../../src/shared/text-selections"
+import { AnswerSelectionMenu } from "./AnswerSelectionMenu"
+import { revealSelection } from "./text-selection-dom"
+import { showToast } from "@chipmate/chipmate-ui/toast"
 import { Icon } from "@chipmate/chipmate-ui/icon"
 import { Spinner } from "@chipmate/chipmate-ui/dynamic-spinner"
 import { createAutoScroll } from "@chipmate/chipmate-ui/hooks"
+import { useVSCode } from "../../context/vscode"
 import { useSession } from "../../context/session"
 import { useServer } from "../../context/server"
 import { useLanguage } from "../../context/language"
@@ -72,6 +78,8 @@ import {
   type TranscriptRow,
 } from "../../context/transcript-rows"
 import { onTimelineHighlight, type TimelineHighlight } from "../../utils/timeline/highlight"
+import { historyBodyParts, readSearchBody, searchBody } from "./history-body-search"
+import { isHistoryMessage } from "../../context/history-budget"
 import { useTranscriptSearch, type SearchMatch } from "../../context/transcript-search"
 import { applyTranscriptHighlights, clearTranscriptHighlights } from "./transcript-search-highlight"
 import type { UserInputJumpRequest } from "./conversation-navigation"
@@ -100,9 +108,12 @@ interface MessageListProps {
   /** Announce transcript changes as a live log. Disable for multi-session surfaces with concurrent streams. */
   announce?: boolean
   sessionID?: Accessor<string | undefined>
+  onSelectText?: (selection: TextSelection) => void
+  selectionTarget?: TextSelection
 }
 
 export const MessageList: Component<MessageListProps> = (props) => {
+  const vscode = useVSCode()
   const session = useSession()
   const server = useServer()
   const language = useLanguage()
@@ -166,7 +177,6 @@ export const MessageList: Component<MessageListProps> = (props) => {
 
   const [scrollEl, setScrollEl] = createSignal<HTMLElement>()
   const [virtualizer, setVirtualizer] = createSignal<VirtualizerHandle>()
-  const [layout, setLayout] = createSignal("")
 
   const revert = () => session.revert() ?? undefined
   const turns = createMemo((prev: MessageTurn[] | undefined) =>
@@ -175,13 +185,19 @@ export const MessageList: Component<MessageListProps> = (props) => {
       prev,
     ),
   )
-  const isEmpty = () => turns().length === 0 && !session.loading() && !revert()
+  const isEmpty = () => turns().length === 0 && !session.loading() && !session.messageLoadFailed?.() && !revert()
 
   const activeUserID = createMemo(() =>
-    getActiveUserMessageID(session.messages(), session.statusInfo(), (msg) => session.getParts(msg.id)),
+    session.queue(session.currentSessionID())
+      ? session.queue(session.currentSessionID())?.active
+      : getActiveUserMessageID(session.messages(), session.statusInfo(), (msg) => session.getParts(msg.id)),
   )
   const queuedIDs = createMemo(
-    () => new Set(queuedUserMessageIDs(session.messages(), session.statusInfo(), (msg) => session.getParts(msg.id))),
+    () =>
+      new Set(
+        session.queue(session.currentSessionID())?.queued ??
+          queuedUserMessageIDs(session.messages(), session.statusInfo(), (msg) => session.getParts(msg.id)),
+      ),
   )
   const rows = createMemo((prev: TranscriptRow[] | undefined) => {
     const active = activeUserID()
@@ -251,7 +267,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
     for (const part of row.parts) {
       switch (part.type) {
         case "text":
-          if (!part.synthetic) push(markdown ? stripMarkdownLinkUrls(part.text) : part.text, part.id)
+          if (!part.synthetic && !part.metadata?.chipmateBody) push(markdown ? stripMarkdownLinkUrls(part.text) : part.text, part.id)
           break
         case "reasoning":
           push(stripMarkdownLinkUrls(part.text), part.id)
@@ -707,56 +723,121 @@ export const MessageList: Component<MessageListProps> = (props) => {
     search.setInvalid(search.active() && !!q && search.regex() && !pattern())
   })
 
-  // Sessions only load the most recent page (session.tsx's MESSAGE_PAGE_LIMIT)
-  // up front; matches() only ever sees currently-loaded rows(). Without this,
-  // an active search would silently miss everything in older, not-yet-loaded
-  // history — undermining the main "find something in a long session" use
-  // case, and a partial match count while some history remains unsearched
-  // could actively mislead a user into the wrong conclusion. While a query
-  // is active, keep requesting older pages until there aren't any more or
-  // the search is no longer active; each completed load feeds back into
-  // hasOlderMessages()/loadingOlderMessages(), both tracked here, so this
-  // effect naturally re-fires and continues the chain without an explicit
-  // loop. searchingHistory (surfaced to the widget) stays true for that
-  // whole stretch, so "No results"/a final count aren't shown until the
-  // entire session has actually been searched.
-  //
-  // Deliberately uncapped: an earlier revision capped this and offered an
-  // opt-in to search further, but a possibly-incomplete count is worse than
-  // the cost of loading a very long session's full history. Revisit with a
-  // cap (or a lazy/incremental search strategy) in a follow-up if this
-  // proves too slow/expensive in practice on very long sessions.
-  createEffect(() => {
-    const searching = search.active() && !!search.query() && session.hasOlderMessages()
-    search.setSearchingHistory(searching)
-    if (!searching || session.loadingOlderMessages()) return
-    session.loadOlderMessages()
-  })
-
-  const matches = createMemo(() => {
-    const p = pattern()
-    if (!p) return []
-    const list = rows()
-    const result: SearchMatch[] = []
-    for (const row of list) {
-      const { text, ranges } = rowText(row)
-      p.lastIndex = 0
-      let occurrence = 0
-      let hit = p.exec(text)
-      while (hit) {
-        if (hit[0].length === 0) {
-          p.lastIndex += 1
-          hit = p.exec(text)
-          continue
-        }
-        const range = rangeAt(ranges, hit.index)
-        result.push({ key: row.key, occurrence, partId: range?.partId, partFile: range?.file })
-        occurrence += 1
-        hit = p.exec(text)
-      }
+  type HistoryMatch = SearchMatch & { before?: string; bodyOffset?: number }
+  const [historyMatches, setHistoryMatches] = createSignal<HistoryMatch[]>([])
+  const [historyMore, setHistoryMore] = createSignal(false)
+  const [historyError, setHistoryError] = createSignal("")
+  let historyRequest: string | undefined
+  let historyBefore: string | undefined
+  let historyCursor: string | undefined
+  let historyIterator: AsyncGenerator<HistoryMatch> | undefined
+  let historyController = new AbortController()
+  let historyTimer: ReturnType<typeof setTimeout> | undefined
+  const requestSearchPage = (before?: string) => {
+    const sessionID = session.currentSessionID()
+    if (!sessionID || !search.active() || !pattern()) return
+    historyBefore = before
+    historyRequest = crypto.randomUUID()
+    search.setSearchingHistory(true)
+    vscode.postMessage({ type: "historySearchPage", requestId: historyRequest, sessionID, before })
+  }
+  const consumeSearchPage = async () => {
+    const controller = historyController
+    try {
+    const found = [...historyMatches()]
+    while (historyIterator && found.length < 2000) {
+      const iterator = historyIterator
+      const item = await iterator.next()
+      if (controller.signal.aborted || iterator !== historyIterator) return
+      if (item.done) { historyIterator = undefined; break }
+      found.push(item.value)
     }
-    return result
+    setHistoryMatches(found)
+    if (historyIterator || (historyCursor && found.length >= 2000)) {
+      setHistoryMore(true)
+      search.setSearchingHistory(false)
+      return
+    }
+    if (historyCursor) {
+      historyTimer = setTimeout(() => requestSearchPage(historyCursor), 0)
+      return
+    }
+    search.setSearchingHistory(false)
+    setHistoryMore(false)
+      } catch (error) {
+      if (controller.signal.aborted) return
+      setHistoryError(error instanceof Error ? error.message : String(error))
+      search.setSearchingHistory(false)
+    }
+  }
+  const stopHistorySearch = () => {
+    historyController.abort()
+    historyController = new AbortController()
+    if (historyTimer) clearTimeout(historyTimer)
+    historyTimer = undefined
+    historyRequest = undefined
+    historyIterator = undefined
+    historyCursor = undefined
+    vscode.postMessage({ type: "cancelHistorySearch" })
+    search.setSearchingHistory(false)
+  }
+  const stopSearchListener = vscode.onMessage((message) => {
+    if (message.type !== "historySearchPage" || message.requestId !== historyRequest) return
+    historyRequest = undefined
+    if (message.error) { historyRequest = undefined; setHistoryError(message.error); search.setSearchingHistory(false); return }
+    const p = pattern()
+    if (!p) return
+    const regex = new RegExp(p.source, p.flags)
+    const messages = message.messages ?? []
+    const byID = new Map(messages.map((item) => [item.id, item.parts ?? []]))
+    const pageRows = transcriptRows(messageTurns(messages, revert()), (id) => byID.get(id) ?? [], { messages, revert: revert() })
+    const before = historyBefore
+    historyCursor = message.cursor
+    const signal = historyController.signal
+    const query = search.query()
+    const regular = search.regex()
+    historyIterator = (async function* () {
+      for (const row of pageRows) {
+        const { text, ranges } = rowText(row)
+        regex.lastIndex = 0
+        let occurrence = 0
+        let hit = regex.exec(text)
+        while (hit) {
+          if (!hit[0].length) { regex.lastIndex++; hit = regex.exec(text); continue }
+          const range = rangeAt(ranges, hit.index)
+          yield { key: row.key, occurrence: occurrence++, partId: range?.partId, partFile: range?.file, before }
+          hit = regex.exec(text)
+        }
+        if (!("parts" in row)) continue
+        for (const part of row.parts) {
+          if (part.type !== "text" || !part.metadata?.chipmateBody) continue
+          if (regular) throw new Error("超大折叠正文暂不支持正则跨页搜索，请关闭正则后搜索完整内容；当前结果不完整。")
+          const target = { sessionID: part.sessionID ?? row.message.sessionID, messageID: part.messageID ?? row.message.id, partID: part.id }
+          for await (const item of historyBodyParts(vscode, target, isHistoryMessage(part), signal)) {
+            for await (const match of searchBody((offset) => readSearchBody(vscode, item, offset, signal), p, query, signal))
+              yield { key: row.key, occurrence: occurrence++, partId: item.partID, before, bodyOffset: match.offset }
+          }
+        }
+      }
+    })()
+    void consumeSearchPage()
   })
+  createEffect(on(() => [session.currentSessionID(), search.active(), search.query(), search.matchCase(), search.wholeWord(), search.regex()], () => {
+    stopHistorySearch()
+    setHistoryMatches([])
+    setHistoryMore(false)
+    setHistoryError("")
+    if (search.active() && pattern()) requestSearchPage()
+  }))
+  onCleanup(() => { stopHistorySearch(); stopSearchListener() })
+  const nextHistoryBatch = () => {
+    setHistoryMatches([])
+    setHistoryMore(false)
+    search.setIndex(0)
+    search.setSearchingHistory(true)
+    void consumeSearchPage()
+  }
+  const matches = createMemo(() => historyMatches())
 
   let searchFirstRowKey: string | undefined
   createEffect(
@@ -823,6 +904,10 @@ export const MessageList: Component<MessageListProps> = (props) => {
   })
 
   const activeMatch = createMemo(() => matches()[search.index()])
+  createEffect(on(() => rows(), () => {
+    const match = activeMatch()
+    if (match && rows().some((row) => row.key === match.key)) search.requestJump()
+  }))
 
   // Maps a row's key to the part ids the data model could attribute matches
   // to there. A row with NO entry here has zero data-level matches, so the
@@ -941,6 +1026,10 @@ export const MessageList: Component<MessageListProps> = (props) => {
         // which only scrolls when the exact match actually needs it.
         if (!mounted) {
           const index = keys().indexOf(match.key)
+          if (index < 0) {
+            const sessionID = session.currentSessionID()
+            if (sessionID) vscode.postMessage({ type: "loadMessages", sessionID, mode: "replace", before: match.before, limit: 80 })
+          }
           if (index >= 0) {
             virtualizer()?.scrollToIndex(index, { align: "center" })
           }
@@ -1061,17 +1150,85 @@ export const MessageList: Component<MessageListProps> = (props) => {
   window.addEventListener("scrollToMessage", onScrollToMessage)
   onCleanup(() => window.removeEventListener("scrollToMessage", onScrollToMessage))
 
+  const [selectionJump, setSelectionJump] = createSignal<TextSelection>()
+  const navigateSelection = (selection: TextSelection) => {
+    if (selection.sessionID !== session.currentSessionID()) return
+    setSelectionJump({ ...selection })
+    const present = rows().some((row) => row.message.id === selection.messageID)
+    if (!present && selection.created !== undefined) {
+      const cursor = btoa(JSON.stringify({ id: selection.messageID, time: selection.created + 1 }))
+        .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+      vscode.postMessage({ type: "loadMessages", sessionID: selection.sessionID, mode: "prepend", before: cursor, limit: 80 })
+    }
+  }
+  createEffect(on(() => props.selectionTarget, (selection) => {
+    if (selection) navigateSelection(selection)
+  }))
+  createEffect(() => {
+    const selection = selectionJump()
+    const current = session.currentSessionID()
+    const root = scrollEl()
+    if (!selection || !root) return
+    if (selection.sessionID !== current) {
+      setSelectionJump(undefined)
+      return
+    }
+    const row = rows().find((row) =>
+      row.message.id === selection.messageID &&
+      row.type === "assistant" &&
+      row.parts.some((part) => part.id === selection.partID),
+    )
+    if (!row) return
+    autoScroll.pause()
+    const index = keys().indexOf(row.key)
+    if (index >= 0) virtualizer()?.scrollToIndex(index, { align: "center" })
+    else root.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(row.key)}"]`)?.scrollIntoView({ block: "center" })
+    const reveal = () => {
+      if (!revealSelection(root, selection)) return false
+      setSelectionJump(undefined)
+      return true
+    }
+    if (reveal()) return
+    const observer = new MutationObserver(reveal)
+    observer.observe(root, { childList: true, subtree: true, characterData: true })
+    onCleanup(() => observer.disconnect())
+  })
+
+  createEffect(on(selectionJump, (selection) => {
+    if (!selection) return
+    const timeout = window.setTimeout(() => {
+      setSelectionJump(undefined)
+      showToast({ title: language.t("chat.selection.unavailable") })
+    }, 5000)
+    onCleanup(() => window.clearTimeout(timeout))
+  }))
+
   // Highlights the part behind the currently hovered/focused timeline bar
   // (dispatched by TaskTimeline) so the two stay visually correlated.
   const [highlight, setHighlight] = createSignal<TimelineHighlight>()
   onCleanup(onTimelineHighlight(setHighlight))
 
-  const measurement = createMemo(() => {
+  // 虚拟列表只在创建时消费高度缓存。保存和恢复时读取当前布局，避免拖宽期间逐帧强制测量。
+  const layout = (el: HTMLElement) => {
+    const width = el.clientWidth
+    if (!width) return undefined
+    const style = getComputedStyle(el)
+    return layoutFingerprint({
+      width,
+      ratio: window.devicePixelRatio,
+      font: style.fontFamily,
+      size: style.fontSize,
+      line: style.lineHeight,
+    })
+  }
+
+  const measurement = () => {
     const id = session.currentSessionID()
-    const token = layout()
-    if (!id || !token || session.loading() || keys().length === 0) return undefined
-    return getMeasurement(id, fingerprint(), token)
-  })
+    const el = scrollEl()
+    if (!id || !el || session.loading() || keys().length === 0) return undefined
+    const token = layout(el)
+    return token ? getMeasurement(id, fingerprint(), token) : undefined
+  }
 
   let active = { id: session.currentSessionID(), keys: keys(), fingerprint: fingerprint() }
   createEffect(() => {
@@ -1086,9 +1243,9 @@ export const MessageList: Component<MessageListProps> = (props) => {
     const el = scrollEl()
     if (!id || !el || saved.id !== id) return
     const handle = virtualizer()
-    const token = layout()
-    if (handle && token && saved.keys.length > 0) {
-      setMeasurement(id, saved.fingerprint, token, handle.cache)
+    if (handle && saved.keys.length > 0) {
+      const token = layout(el)
+      if (token) setMeasurement(id, saved.fingerprint, token, handle.cache)
     }
     if (!autoScroll.userScrolled()) {
       setScroll(id, { type: "bottom" })
@@ -1113,37 +1270,10 @@ export const MessageList: Component<MessageListProps> = (props) => {
     if (search.active()) scheduleHighlight()
   }
 
-  let resize: ResizeObserver | undefined
-  const refreshLayout = () => {
-    const el = scrollEl()
-    if (!el) return
-    const style = getComputedStyle(el)
-    setLayout(
-      layoutFingerprint({
-        width: Math.round(el.clientWidth),
-        ratio: window.devicePixelRatio,
-        font: style.fontFamily,
-        size: style.fontSize,
-        line: style.lineHeight,
-      }),
-    )
-  }
   const setScrollRef = (el: HTMLElement | undefined) => {
-    resize?.disconnect()
     setScrollEl(el)
     autoScroll.scrollRef(el)
-    if (!el) return
-    refreshLayout()
-    resize = new ResizeObserver(refreshLayout)
-    resize.observe(el)
   }
-  window.addEventListener("resize", refreshLayout)
-  document.fonts?.addEventListener("loadingdone", refreshLayout)
-  onCleanup(() => {
-    resize?.disconnect()
-    window.removeEventListener("resize", refreshLayout)
-    document.fonts?.removeEventListener("loadingdone", refreshLayout)
-  })
 
   const [pendingRestore, setPendingRestore] = createSignal<string>()
   let restoreFrame: number | undefined
@@ -1201,7 +1331,11 @@ export const MessageList: Component<MessageListProps> = (props) => {
   })
 
   return (
-    <div class="message-list-container">
+    <AnswerSelectionMenu
+      sessionID={session.currentSessionID()}
+      onSelect={props.onSelectText}
+      created={(id) => session.messages().find((message) => message.id === id)?.time?.created}
+    >
       <Show when={props.announce === false}>
         <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
           {announcement()}
@@ -1228,6 +1362,14 @@ export const MessageList: Component<MessageListProps> = (props) => {
               <span>{language.t("session.messages.loading")}</span>
             </div>
           </Show>
+          <Show when={session.messageLoadFailed?.()}>
+            <div class="message-list-loading" role="status">
+              <span>{language.t("session.messages.loadFailed")}</span>
+              <Button size="small" disabled={!session.canReadSessions?.()} onClick={() => session.retryMessages?.()}>
+                {language.t("session.messages.retry")}
+              </Button>
+            </div>
+          </Show>
           <Show when={isEmpty() && props.readonly}>
             <div class="message-list-empty">
               <p class="chipmate-about-text">{language.t("session.messages.initializing")}</p>
@@ -1241,6 +1383,13 @@ export const MessageList: Component<MessageListProps> = (props) => {
             )}
           </Show>
           <Show when={!session.loading() && !isEmpty()}>
+            <Show when={search.active() && historyError()}><div role="alert">搜索未完成：{historyError()}</div></Show>
+            <Show when={search.active() && historyMore()}>
+              <button class="message-list-load-older" onClick={nextHistoryBatch}>已显示本批 2,000 个匹配，继续搜索历史</button>
+            </Show>
+            <Show when={session.historyWindowed()}>
+              <button class="message-list-load-older" onClick={() => session.loadRecentMessages()}>返回最近消息</button>
+            </Show>
             <Show when={session.loadingOlderMessages()}>
               <div class="message-list-page-loader" role="status">
                 <Spinner />
@@ -1273,6 +1422,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
                     {(row, index) => (
                       <TranscriptRowView
                         row={row}
+                        onNavigateSelection={props.onSelectText ? navigateSelection : undefined}
                         index={index()}
                         onForkMessage={props.onForkMessage}
                         forkState={props.forkState}
@@ -1281,6 +1431,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
                         activeSearch={activeKey() === row.key}
                         activeNavigation={navigationTarget() === row.key}
                         activeSearchPartID={activeKey() === row.key ? activeMatch()?.partId : undefined}
+                        activeSearchBodyOffset={activeKey() === row.key ? activeMatch()?.bodyOffset : undefined}
                         activeSearchPartFile={activeKey() === row.key ? activeMatch()?.partFile : undefined}
                       />
                     )}
@@ -1290,6 +1441,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
                   {(key) => (
                     <TranscriptRowView
                       row={lookup().get(key)!}
+                      onNavigateSelection={props.onSelectText ? navigateSelection : undefined}
                       onForkMessage={props.onForkMessage}
                       forkState={props.forkState}
                       readonly={props.readonly}
@@ -1297,6 +1449,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
                       activeSearch={activeKey() === key}
                       activeNavigation={navigationTarget() === key}
                       activeSearchPartID={activeKey() === key ? activeMatch()?.partId : undefined}
+                        activeSearchBodyOffset={activeKey() === key ? activeMatch()?.bodyOffset : undefined}
                       activeSearchPartFile={activeKey() === key ? activeMatch()?.partFile : undefined}
                     />
                   )}
@@ -1310,9 +1463,11 @@ export const MessageList: Component<MessageListProps> = (props) => {
               {(row) => (
                 <TranscriptRowView
                   row={row}
+                  onNavigateSelection={props.onSelectText ? navigateSelection : undefined}
                   activeSearch={activeKey() === row.key}
                   activeNavigation={navigationTarget() === row.key}
                   activeSearchPartID={activeKey() === row.key ? activeMatch()?.partId : undefined}
+                        activeSearchBodyOffset={activeKey() === row.key ? activeMatch()?.bodyOffset : undefined}
                   activeSearchPartFile={activeKey() === row.key ? activeMatch()?.partFile : undefined}
                 />
               )}
@@ -1334,6 +1489,6 @@ export const MessageList: Component<MessageListProps> = (props) => {
           <Icon name="arrow-down-to-line" />
         </button>
       </Show>
-    </div>
+    </AnswerSelectionMenu>
   )
 }

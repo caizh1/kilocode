@@ -18,6 +18,7 @@ export interface Options {
   abort?: AbortSignal
   kill?: NodeJS.Signals | number
   timeout?: number
+  detached?: boolean // chipmate_change - allow managed subprocess trees
 }
 
 export interface RunOptions extends Omit<Options, "stdout" | "stderr"> {
@@ -63,6 +64,7 @@ export function spawn(cmd: string[], opts: Options = {}): Child {
 
   const proc = launch(cmd[0], cmd.slice(1), {
     cwd: opts.cwd,
+    detached: opts.detached, // chipmate_change
     shell: opts.shell,
     env: opts.env === null ? {} : opts.env ? (opts.extendEnv === false ? opts.env : { ...process.env, ...opts.env }) : undefined, // chipmate_change
     stdio: [opts.stdin ?? "ignore", opts.stdout ?? "ignore", opts.stderr ?? "ignore"],

@@ -74,8 +74,10 @@ export const make = <A, E = never>(
       (st) =>
         [
           Effect.gen(function* () {
-            if (st._tag === "Running" && st.run.id === id) yield* idle
-            yield* complete(done, exit)
+            // chipmate_change start - 状态广播异常不能让所有后续排队请求永久等候。
+            const notify = st._tag === "Running" && st.run.id === id ? idle : Effect.void
+            yield* notify.pipe(Effect.ensuring(complete(done, exit)))
+            // chipmate_change end
           }),
           st._tag === "Running" && st.run.id === id ? ({ _tag: "Idle" } as const) : st,
         ] as const,

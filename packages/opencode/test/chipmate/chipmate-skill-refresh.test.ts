@@ -41,6 +41,7 @@ describe("ChipMate Skill refresh", () => {
       "  console.log(`CHIPMATE_RESULT=${JSON.stringify({ before: before.some((item) => imported(item.name)), installed: installed.length, removed: removed.length })}`)",
       "}), { git: true })",
       "await Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.scoped))",
+      "process.exit(0)",
     ].join(";")
 
     try {
@@ -103,6 +104,7 @@ describe("ChipMate Skill refresh", () => {
       "  console.log(`CHIPMATE_IDENTITY=${JSON.stringify(user)}`)",
       "}), { git: true })",
       "await Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.scoped))",
+      "process.exit(0)",
     ].join(";")
 
     try {

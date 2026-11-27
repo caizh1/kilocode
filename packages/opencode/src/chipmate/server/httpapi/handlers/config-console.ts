@@ -3,6 +3,8 @@ import { Auth } from "@/auth"
 import { GlobalBus } from "@/bus/global"
 import { Config } from "@/config/config"
 import * as InstanceState from "@/effect/instance-state"
+import { ChipMateConfig } from "@/chipmate/config/config"
+import { recoverProviderConfig } from "@/chipmate/provider/config-transaction"
 import { ChipMateConfigOverlay } from "@/chipmate/config/overlay"
 import { ChipMateConfigWriter } from "@/chipmate/config/writer"
 import { ChipMateConfigSources } from "@/chipmate/config/sources"
@@ -93,15 +95,16 @@ export const configConsoleHandlers = HttpApiBuilder.group(InstanceHttpApi, "conf
       const instance = yield* InstanceState.context
       const result = yield* flock
         .withLock(
-          Effect.promise(() =>
-            ChipMateConfigWriter.write({
+          Effect.promise(async () => {
+            if (body.scope === "global") await recoverProviderConfig()
+            return ChipMateConfigWriter.write({
               ...body,
               directory: instance.directory,
               worktree: instance.worktree,
               expected,
-            }),
-          ),
-          `config:${body.scope}:${expected?.path ?? "target"}`,
+            })
+          }),
+          body.scope === "global" ? ChipMateConfig.globalWriteLock() : `config:project:${expected?.path ?? "target"}`,
         )
         .pipe(Effect.orDie)
       if (!result.ok) {

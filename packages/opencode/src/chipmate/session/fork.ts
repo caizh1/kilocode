@@ -173,6 +173,7 @@ export function remapChildren(input: {
   ops: Ops
   remapped?: Map<string, SessionID>
   frozen?: FrozenForkGraph
+  carryDiff?: (source: SessionID, target: SessionID) => Effect.Effect<void>
 }): Effect.Effect<void, Session.NotFound> {
   return Effect.gen(function* () {
     const map = input.remapped ?? new Map<string, SessionID>()
@@ -193,8 +194,9 @@ export function remapChildren(input: {
         (yield* input.ops.get(SessionID.make(ref.child)).pipe(Effect.orElseSucceed(() => undefined)))
       if (!source) continue
       const target = yield* copy({ source, parentID: input.sessionID, ops: input.ops, messages: snapshot?.messages })
+      if (input.carryDiff) yield* input.carryDiff(source.id, target.id)
       map.set(ref.child, target.id)
-      yield* remapChildren({ sessionID: target.id, ops: input.ops, remapped: map, frozen: input.frozen })
+      yield* remapChildren({ ...input, sessionID: target.id, remapped: map })
     }
 
     for (const msg of msgs) {

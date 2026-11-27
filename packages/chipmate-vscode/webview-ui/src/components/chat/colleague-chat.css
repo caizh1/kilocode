@@ -1,0 +1,432 @@
+.colleague-chat,
+.colleague-dialog {
+  --colleague-canvas: var(--titanium-canvas, var(--vscode-sideBar-background));
+  --colleague-fill: var(--titanium-glass, var(--vscode-editorWidget-background, var(--colleague-canvas)));
+  --colleague-border: var(--titanium-line-strong, var(--vscode-widget-border, var(--vscode-panel-border)));
+  --colleague-divider: var(--titanium-line, var(--colleague-border));
+  --colleague-muted: var(--titanium-muted, var(--vscode-descriptionForeground));
+  --colleague-accent: var(--titanium-accent, var(--vscode-button-background));
+  --colleague-focus: var(--titanium-focus, var(--vscode-focusBorder));
+  --colleague-hover: var(--vscode-list-hoverBackground);
+  --colleague-sent: color-mix(in srgb, var(--colleague-accent) 30%, var(--colleague-canvas));
+  color: var(--titanium-text, var(--vscode-foreground));
+  min-width: 0;
+}
+
+:root[data-chipmate-skin="night-city"] :is(.colleague-chat, .colleague-dialog),
+:is(.vscode-high-contrast, .vscode-high-contrast-light) :is(.colleague-chat, .colleague-dialog) {
+  --colleague-canvas: var(--vscode-sideBar-background);
+  --colleague-fill: var(--vscode-editorWidget-background, var(--colleague-canvas));
+  --colleague-border: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--vscode-panel-border)));
+  --colleague-divider: var(--colleague-border);
+  --colleague-muted: var(--vscode-descriptionForeground);
+  --colleague-accent: var(--vscode-button-background);
+  --colleague-focus: var(--vscode-focusBorder);
+  --colleague-sent: var(--colleague-fill);
+  color: var(--vscode-foreground);
+}
+
+.colleague-chat,
+.colleague-thread-pane:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.colleague-chat {
+  height: 100%;
+  background: var(--colleague-canvas);
+}
+
+.colleague-heading,
+.colleague-actions,
+.colleague-thread-identity,
+.colleague-contact-options {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.colleague-heading {
+  flex: none;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--colleague-divider);
+}
+.colleague-heading [data-component="icon-button"] {
+  flex: none;
+}
+.colleague-heading [data-slot="colleague-return-ai"] {
+  flex: none;
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+.colleague-heading-text,
+.colleague-thread-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.colleague-heading h1,
+.colleague-reader-info h2,
+.colleague-preview h2 {
+  margin: 0;
+  font-size: 1.2em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.colleague-heading h1 {
+  font-size: 1.1em;
+}
+.colleague-heading-text :is(h1, small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.colleague-actions,
+.colleague-contact-options {
+  flex-wrap: wrap;
+}
+.colleague-actions {
+  justify-content: flex-end;
+}
+:is(.colleague-chat, .colleague-dialog) [data-component="button"] {
+  white-space: normal;
+  max-width: 100%;
+  height: auto;
+  min-height: 26px;
+  border-radius: 6px;
+}
+:is(.colleague-chat, .colleague-dialog) [data-component="button"][data-variant="primary"] {
+  background: var(--colleague-accent);
+  color: var(--vscode-button-foreground, white);
+  border: 1px solid var(--vscode-contrastBorder, transparent);
+}
+:is(.colleague-chat, .colleague-dialog) [data-component="button"][data-variant="primary"]:hover:not(:disabled) {
+  background: var(--vscode-button-hoverBackground, var(--colleague-accent));
+}
+:is(.colleague-chat, .colleague-dialog) [data-component="button"][data-variant="primary"]:active:not(:disabled) {
+  filter: brightness(0.9);
+}
+:is(.colleague-chat, .colleague-dialog) [data-component="button"][data-variant="secondary"] {
+  background: var(--colleague-fill);
+  border: 1px solid var(--colleague-border);
+  color: inherit;
+}
+:is(.colleague-chat, .colleague-dialog) [data-component="button"][data-variant="secondary"]:hover:not(:disabled) {
+  background: var(--colleague-hover);
+}
+:is(.colleague-chat, .colleague-dialog) [data-component="button"]:disabled {
+  opacity: 0.55;
+}
+
+.colleague-inbox,
+.colleague-messages {
+  padding: 8px 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.colleague-thread {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 0;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-bottom: 1px solid var(--colleague-divider);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.colleague-thread:hover {
+  background: var(--colleague-hover);
+}
+.colleague-thread-identity {
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.colleague-thread[data-unread="true"] .colleague-thread-name {
+  font-weight: 700;
+}
+:is(.colleague-chat, .colleague-dialog) :is(button, summary, input, textarea, select):focus-visible {
+  outline: 1px solid var(--colleague-focus);
+  outline-offset: 1px;
+}
+.colleague-thread-meta {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+}
+.colleague-thread-meta time,
+.colleague-chat small,
+.colleague-empty,
+.colleague-notice,
+.colleague-share-kind,
+.colleague-record header {
+  color: var(--colleague-muted);
+  font-size: 0.9em;
+}
+.colleague-thread-copy > small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.colleague-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.4em;
+  height: 1.4em;
+  padding-inline: 0.3em;
+  border-radius: 6px;
+  background: var(--colleague-accent);
+  color: var(--vscode-button-foreground, white);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.colleague-message-state [data-read="true"] {
+  color: var(--vscode-textLink-foreground, var(--colleague-accent));
+}
+.colleague-message {
+  display: grid;
+  justify-items: start;
+  gap: 3px;
+  padding-block: 5px;
+}
+.colleague-message[data-mine="true"] {
+  justify-items: end;
+}
+.colleague-bubble {
+  box-sizing: border-box;
+  border: 1px solid var(--colleague-border);
+  background: var(--colleague-fill);
+  border-radius: 8px;
+  padding: 7px 9px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  max-width: min(90%, 460px);
+}
+.colleague-message[data-mine="true"] .colleague-bubble {
+  background: var(--colleague-sent);
+}
+:root:not([data-chipmate-skin="night-city"])
+  .vscode-light
+  .colleague-message[data-mine="true"]
+  .colleague-bubble:not(.colleague-share-card) {
+  background: var(--titanium-accent-strong);
+  color: white;
+  border-color: transparent;
+}
+.colleague-message-text,
+.colleague-record-text,
+.colleague-record pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.colleague-share-kind,
+.colleague-share-title {
+  display: block;
+}
+.colleague-share-card {
+  min-width: min(58%, 300px);
+}
+.colleague-share-title {
+  font-size: 1.1em;
+  margin-block: 3px 6px;
+}
+.colleague-card-actions {
+  justify-content: flex-start;
+}
+.colleague-composer,
+.colleague-reader-actions {
+  flex: none;
+  display: grid;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--colleague-divider);
+}
+.colleague-reader-actions {
+  display: flex;
+}
+.colleague-chat:has(.colleague-inbox) .colleague-field {
+  margin-bottom: 4px;
+}
+.colleague-field {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+}
+.colleague-field :is(input, textarea, select) {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--colleague-border);
+  border-radius: 6px;
+  background: var(--colleague-fill);
+  color: inherit;
+  font: inherit;
+}
+.colleague-field :is(input, textarea)::placeholder {
+  color: var(--colleague-muted);
+}
+.colleague-field textarea {
+  resize: none;
+  max-height: 25vh;
+}
+.colleague-mention {
+  min-width: 0;
+  max-height: min(12rem, 34vh);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--colleague-border);
+  border-radius: 6px;
+  background: var(--colleague-fill);
+}
+.colleague-mention p {
+  margin: 4px;
+  color: var(--colleague-muted);
+}
+.colleague-mention [role="option"] {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.colleague-mention [role="option"]:hover {
+  background: var(--colleague-hover);
+}
+.colleague-mention [aria-selected="true"] {
+  background: var(--vscode-list-activeSelectionBackground);
+  color: var(--vscode-list-activeSelectionForeground);
+  outline: 1px solid var(--colleague-focus);
+  outline-offset: -1px;
+}
+.colleague-mention-title {
+  display: grid;
+  min-width: 0;
+}
+.colleague-mention-title > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.colleague-mention small {
+  opacity: 0.85;
+}
+.colleague-mention [aria-selected="true"] small {
+  color: inherit;
+}
+.colleague-notice {
+  padding: 4px 12px;
+  margin: 0;
+}
+.colleague-error {
+  color: var(--vscode-errorForeground);
+}
+.colleague-dialog {
+  width: min(36rem, 100%);
+  box-sizing: border-box;
+  display: grid;
+  gap: 8px;
+  padding: 0 12px 12px;
+}
+[data-component="dialog"] [data-slot="dialog-content"].colleague-share-dialog {
+  background: var(--titanium-panel, var(--vscode-editorWidget-background));
+  border: 1px solid var(--titanium-line-strong, var(--vscode-widget-border));
+  max-height: calc(100vh - 16px);
+  box-sizing: border-box;
+  border-radius: 10px;
+}
+.colleague-dialog .colleague-recipient {
+  margin-block: 0;
+}
+.colleague-preview {
+  border-block: 1px solid var(--colleague-divider);
+  padding-block: 8px;
+  min-width: 0;
+}
+.colleague-dialog .colleague-transcript {
+  max-height: 38vh;
+  overflow: auto;
+  margin-top: 6px;
+}
+.colleague-reader-info,
+.colleague-record {
+  border-bottom: 1px solid var(--colleague-divider);
+  padding-block: 8px 10px;
+  min-width: 0;
+}
+.colleague-reader-info small {
+  display: block;
+  margin-top: 3px;
+}
+.colleague-transcript {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+}
+.colleague-record-text {
+  margin: 3px 0 0;
+  line-height: 1.55;
+}
+.colleague-disclosure {
+  margin-top: 6px;
+  background: var(--colleague-fill);
+  border: 1px solid var(--colleague-border);
+  border-radius: 7px;
+  padding: 0;
+}
+.colleague-disclosure summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  padding: 6px 8px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.colleague-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+.colleague-disclosure summary > .codicon {
+  flex: none;
+}
+.colleague-disclosure[open] > summary {
+  border-bottom: 1px solid var(--colleague-border);
+}
+.colleague-disclosure[open] > summary .codicon {
+  transform: rotate(90deg);
+}
+.colleague-tool-content {
+  padding: 7px 9px;
+}
+.colleague-tool-content span {
+  display: inline-flex;
+  border: 1px solid var(--colleague-border);
+  border-radius: 4px;
+  color: var(--colleague-muted);
+  font-size: 0.85em;
+  padding-inline: 4px;
+}
+.colleague-record pre {
+  margin: 3px 0 7px;
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 0.95em;
+}
+.colleague-record > pre:last-child {
+  padding-inline: 8px;
+}

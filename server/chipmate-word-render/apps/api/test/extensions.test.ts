@@ -84,6 +84,24 @@ async function vsix(opts: { publisher?: string; name?: string; version?: string;
   return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" })
 }
 
+test("旧运行时文件不会通过通用安装包接口分发", async () => {
+  const data = await fixture({ packages: [{ name: "ordinary.vsix", data: Buffer.from("普通安装包") }] })
+  try {
+    const dir = join(data.dir, "packages", "runtimes", "deepseek-harness")
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, "manifest.json"), "旧清单")
+    assert.equal((await data.app.inject({ method: "GET", url: "/packages/runtimes/deepseek-harness/manifest.json" })).statusCode, 404)
+    const ordinary = await data.app.inject({ method: "GET", url: "/packages/ordinary.vsix" })
+    assert.equal(ordinary.statusCode, 200)
+    assert.equal(ordinary.body, "普通安装包")
+    assert.equal(await readFile(join(dir, "manifest.json"), "utf8"), "旧清单")
+  } finally {
+    await data.app.close()
+    await data.db.close()
+    await rm(data.dir, { recursive: true, force: true })
+  }
+})
+
 test("official ChipMate upload immediately drives the dynamic update manifest and owner-only fallback", async () => {
   const data = await fixture()
   try {

@@ -15,7 +15,7 @@ const deps = {
 }
 
 describe("chipmate tool registry indexing import failure", () => {
-  test("omits indexing tools when the indexing module cannot load", async () => {
+  test("omits semantic search but retains the configurable document tool when the indexing module cannot load", async () => {
     const err = new Error("indexing import failed")
     const warn = spyOn(logger, "warn").mockImplementation(() => {})
 
@@ -28,9 +28,8 @@ describe("chipmate tool registry indexing import failure", () => {
         }),
       )
 
-      expect(result.analysis).toBeUndefined()
       expect(result.semantic).toBeUndefined()
-      expect(result.document).toBeUndefined()
+      expect(result.document?.id).toBe("document_search")
       expect(result.recall.id).toBe("recall")
       expect(warn.mock.calls[0]?.[0]).toBe("indexing tools unavailable")
       expect(warn.mock.calls[0]?.[1]?.err).toBeDefined()

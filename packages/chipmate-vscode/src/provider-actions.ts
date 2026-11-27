@@ -4,7 +4,6 @@
  */
 import type { Config, ChipMateClient } from "@chipmate/sdk/v2"
 import {
-  customProviderAuthMetadata,
   customProviderCredentialGuard,
   providerCredentialGuardMatches,
 } from "@opencode-ai/core/chipmate/provider-auth"
@@ -55,24 +54,6 @@ function resolveActivation<T extends { models: Record<string, unknown> }>(
     return { error: "The model selected for activation is not part of this provider" }
   }
   return { value, model }
-}
-
-async function activateModel(
-  ctx: ActionContext,
-  operation: string,
-  providerID: string,
-  modelID: string | undefined,
-  fallback: unknown,
-) {
-  if (!modelID) return fallback
-  return (
-    (
-      await ctx.client.global.config.update(
-        { config: { model: `${providerID}/${modelID}` } },
-        { throwOnError: true, headers: MemoryDebug.deferredHeader(operation) },
-      )
-    ).data ?? fallback
-  )
 }
 
 function same(a: unknown, b: unknown): boolean {
@@ -293,6 +274,7 @@ async function refreshConfig(ctx: ActionContext, setCachedConfig: SetCachedConfi
   const features = configFeatures(config)
   setCachedConfig({ type: "configLoaded", config, globalConfig: global, features })
   ctx.postMessage({ type: "configUpdated", config, globalConfig: global, features })
+  return config
 }
 
 async function saveGlobal(ctx: ActionContext, config: Config) {
@@ -498,7 +480,7 @@ async function changedOriginCredentialError(input: {
   id: string
   merged: Config
   provider: SanitizedProviderConfig
-  apiKey: string | undefined
+  apiKey?: string
   apiKeyChanged: boolean
 }) {
   const effective = (input.merged.provider as Record<string, unknown> | undefined)?.[input.id]
@@ -521,23 +503,19 @@ function customProviderPatch(
   merged: Config | undefined,
   id: string,
   next: SanitizedProviderConfig,
-  changed: boolean,
+  reset: boolean,
+  modelChanges?: Record<string, unknown>,
 ) {
   const previous = merged?.provider?.[id]
-  const reset = changed || providerOriginsDiffer(previous?.options?.baseURL, next.options.baseURL)
   const patch = withCustomProviderDeletions(global.provider?.[id], next, reset)
   const inline = !reset ? previous?.options?.apiKey : undefined
   const expected = {
     env: next.env ?? (!reset ? previous?.env : undefined),
-    models: Object.fromEntries(
-      Object.keys(next.models).map((model) => [
-        model,
-        { headers: !reset ? previous?.models?.[model]?.headers : undefined },
-      ]),
-    ),
+    models: credentialGuardModels(previous, next, reset, modelChanges),
   }
   return {
     ...patch,
+    models: modelChanges ? providerModelPatch(modelChanges, reset ? global.provider?.[id]?.models : undefined) : patch.models,
     // 首次写入的全局项也可能覆盖项目配置，必须显式声明不再使用环境凭据。
     ...(reset ? { env: next.env ?? [] } : {}),
     options: {
@@ -547,9 +525,127 @@ function customProviderPatch(
   }
 }
 
+type ProviderSettings = NonNullable<NonNullable<Config["provider"]>[string]>
+
+function credentialGuardModels(previous: ProviderSettings | null | undefined, next: SanitizedProviderConfig, reset: boolean, edits?: Record<string, unknown>) {
+  const models = previous?.models ?? {}
+  const ids = Object.keys(edits ? models : next.models).filter((id) => edits?.[id] !== null)
+  return Object.fromEntries(ids.map((id) => [id, { headers: reset ? undefined : models[id]?.headers }]))
+}
+
+function providerModelPatch(edits: Record<string, unknown>, resets?: ProviderSettings["models"]) {
+  const models = { ...edits }
+  for (const [id, previous] of Object.entries(resets ?? {})) {
+    if (previous?.headers === undefined || models[id] === null) continue
+    models[id] = { ...(record(models[id]) ? models[id] : {}), headers: null }
+  }
+  return models as SanitizedProviderConfig["models"]
+}
+
 function customProviderConfigurationMatches(config: Config | undefined, id: string) {
   const provider = config?.provider?.[id]
   return providerCredentialGuardMatches(provider?.options, provider ?? undefined)
+}
+
+type LabelEdit = "only" | "unchanged"
+
+function changedFields(before: Record<string, unknown>, after: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries([...new Set([...Object.keys(before), ...Object.keys(after)])].flatMap((key) => {
+    const oldValue = Object.hasOwn(before, key) ? before[key] : undefined
+    const newValue = Object.hasOwn(after, key) ? after[key] : undefined
+    if (same(oldValue, newValue)) return []
+    return [[key, record(oldValue) && record(newValue) ? changedFields(oldValue, newValue) : newValue ?? null]]
+  }))
+}
+
+function providerDraftEdits(global: Config, id: string, baseline: unknown, next: SanitizedProviderConfig, apiKeyChanged: boolean) {
+  const parsed = sanitizeCustomProviderConfig(baseline)
+  if (!global.provider?.[id] || !("value" in parsed)) return {}
+  const before = parsed.value
+  const models = changedFields(before.models, next.models)
+  const fields = changedFields(before, next)
+  if (apiKeyChanged || !same(before.options, next.options) || !same(before.env, next.env) ||
+      Object.values(models).includes(null) || global.disabled_providers?.includes(id)) return { models, fields }
+  return { models, fields, presentation: fields as ProviderSettings }
+}
+
+function renameOnly(label: LabelEdit | undefined, keyChanged: boolean, model?: string) {
+  return label === "only" && !keyChanged && !model
+}
+
+function enabledGlobalProvider(global: Config, id: string) {
+  return !!global.provider?.[id] && !global.disabled_providers?.includes(id)
+}
+
+function providerEditFields(patch: ReturnType<typeof customProviderPatch>, global: Config, id: string, label?: LabelEdit) {
+  if (label !== "unchanged" || !global.provider?.[id]) return patch
+  const { name: _staleLabel, ...fields } = patch
+  return fields
+}
+
+async function refreshEditedProviders(ctx: ActionContext) {
+  try {
+    await ctx.fetchAndSendProviders()
+  } catch (error) {
+    console.warn("[ChipMate] 供应商配置已提交，刷新模型列表失败", ctx.getErrorMessage(error))
+  }
+}
+
+async function savePresentation(ctx: ActionContext, operation: string, id: string, fields: ProviderSettings) {
+  if (!Object.keys(fields).length) return
+  await ctx.client.global.provider.save(
+    { operation, providerID: id, config: { provider: { [id]: fields } }, enable: false, credential: { mode: "preserve" } },
+    { throwOnError: true },
+  )
+}
+
+function editedProviderFields(patch: ReturnType<typeof providerEditFields>, fields: Record<string, unknown> | undefined, reset: boolean) {
+  if (!fields) return patch
+  const options = record(fields.options) ? fields.options : {}
+  return {
+    ...("name" in fields && "name" in patch ? { name: patch.name } : {}),
+    ...("npm" in fields ? { npm: patch.npm } : {}),
+    ...("env" in fields || reset ? { env: patch.env } : {}),
+    ...(patch.models && Object.keys(patch.models).length ? { models: patch.models } : {}),
+    options: {
+      ...options,
+      ...(reset ? { apiKey: null } : {}),
+      chipmateCredentialGuard: patch.options.chipmateCredentialGuard,
+    },
+  } as ProviderSettings
+}
+
+async function commitProviderEdit(input: {
+  ctx: ActionContext
+  id: string
+  operation: string
+  global: Config
+  merged: Config
+  provider: SanitizedProviderConfig
+  apiKey?: string
+  apiKeyChanged: boolean
+  model?: string
+  label?: LabelEdit
+  edits: ReturnType<typeof providerDraftEdits>
+}) {
+  const { ctx, id, operation, global, merged, provider, apiKey, apiKeyChanged, model, label, edits } = input
+  const changedAddress = !edits.fields || (record(edits.fields.options) && "baseURL" in edits.fields.options)
+  if (changedAddress) {
+    const error = await changedOriginCredentialError(input)
+    if (error) return error
+  }
+  const reset = apiKeyChanged || (changedAddress &&
+    providerOriginsDiffer(merged.provider?.[id]?.options?.baseURL, provider.options.baseURL))
+  const patch = customProviderPatch(global, merged, id, provider, reset, edits.models)
+  const changes = editedProviderFields(providerEditFields(patch, global, id, label), edits.fields, reset)
+  const auth = resolveCustomProviderAuth(apiKey, apiKeyChanged)
+  await ctx.client.global.provider.save({
+    operation,
+    providerID: id,
+    enable: true,
+    config: { provider: { [id]: changes }, ...(model ? { model: `${id}/${model}` } : {}) },
+    credential: auth.mode === "set" ? { ...auth, origin: new URL(provider.options.baseURL).origin } : auth,
+  }, { throwOnError: true })
 }
 
 export async function saveCustomProvider(
@@ -562,6 +658,8 @@ export async function saveCustomProvider(
   cachedConfigMessage: unknown,
   setCachedConfig: (msg: unknown) => void,
   activateModelID?: string,
+  label?: LabelEdit,
+  baseline?: unknown,
 ) {
   const id = validateID(ctx, requestId, providerID, "connect")
   if (!id) return
@@ -580,6 +678,11 @@ export async function saveCustomProvider(
   const normalized = activation.value
 
   const operation = ctx.operationId ?? MemoryDebug.operation("custom-provider", requestId)
+  const started = performance.now()
+  const record = (phase: "preflight" | "commit" | "readback") => {
+    void MemoryDebug.append({ event: "provider.custom.save." + phase, operationId: operation,
+      data: { elapsed: Math.round(performance.now() - started) } })
+  }
   void MemoryDebug.append({
     event: "provider.custom.save.begin",
     operationId: operation,
@@ -587,95 +690,37 @@ export async function saveCustomProvider(
   })
 
   try {
-    const [{ data: global }, { data: merged }] = await Promise.all([
+    const readProject = () => ctx.client.config.get({ directory: ctx.workspaceDir }, { throwOnError: true })
+    const rename = renameOnly(label, apiKeyChanged, activateModelID)
+    const [{ data: global }, project] = await Promise.all([
       ctx.client.global.config.get({ throwOnError: true }),
-      ctx.client.config.get({ directory: ctx.workspaceDir }, { throwOnError: true }),
+      rename ? null : readProject(),
     ])
     const globalConfig = global ?? {}
-    const credentialError = await changedOriginCredentialError({
-      ctx,
-      id,
-      merged: merged ?? {},
-      provider: normalized,
-      apiKey,
-      apiKeyChanged,
-    })
-    if (credentialError) {
-      postError(ctx, requestId, providerID, "connect", credentialError)
-      return
-    }
-    const disabled = globalConfig.disabled_providers ?? []
-    const nextDisabled = disabled.filter((item: string) => item !== id)
-    const patch = customProviderPatch(globalConfig, merged, id, normalized, apiKeyChanged)
-
-    const refresh = async (global: unknown) => {
-      void MemoryDebug.append({
-        event: "provider.custom.finalize.begin",
-        operationId: operation,
-        data: { provider: MemoryDebug.hash(id) },
+    const edits = providerDraftEdits(globalConfig, id, baseline, normalized, apiKeyChanged)
+    const labelOnly = rename && enabledGlobalProvider(globalConfig, id)
+    const presentation = labelOnly ? { name: normalized.name } : edits.presentation
+    // 普通模型字段与名称可独立保存，避免覆盖别窗刚保存的路由、模型或凭据。
+    const displayOnly = presentation && !activateModelID
+    if (displayOnly) {
+      record("preflight")
+      await savePresentation(ctx, operation, id, presentation)
+    } else {
+      const { data: merged } = project ?? await readProject()
+      record("preflight")
+      const credentialError = await commitProviderEdit({
+        ctx, id, operation, global: globalConfig, merged: merged ?? {}, provider: normalized,
+        apiKey, apiKeyChanged, model: activation.model, label, edits,
       })
-      await ctx.disposeGlobal(`custom provider save (${id})`)
-      const merged = await ctx.client.config.get({ directory: ctx.workspaceDir }, { throwOnError: true })
-      const config = merged.data ?? global
-      const msg = { type: "configLoaded", config, globalConfig: global, features: configFeatures(config) }
-      setCachedConfig(msg)
-      ctx.postMessage({ type: "configUpdated", config, globalConfig: global, features: configFeatures(config) })
-      await ctx.fetchAndSendProviders()
-      void MemoryDebug.append({
-        event: "provider.custom.finalize.end",
-        operationId: operation,
-        data: { provider: MemoryDebug.hash(id) },
-      })
-      return merged.data
-    }
-
-    const auth = resolveCustomProviderAuth(apiKey, apiKeyChanged)
-
-    try {
-      if (auth.mode === "set") {
-        await ctx.client.auth.set(
-          {
-            providerID: id,
-            auth: { type: "api", key: auth.key, metadata: customProviderAuthMetadata(normalized.options.baseURL) },
-          },
-          { throwOnError: true, headers: MemoryDebug.deferredHeader(operation) },
-        )
+      if (credentialError) {
+        postError(ctx, requestId, providerID, "connect", credentialError)
+        return
       }
-      if (auth.mode === "clear") {
-        await ctx.client.auth.remove(
-          { providerID: id },
-          { throwOnError: true, headers: MemoryDebug.deferredHeader(operation) },
-        )
-      }
-    } catch (error) {
-      await refresh(globalConfig)
-      void MemoryDebug.append({
-        event: "provider.custom.auth.failed",
-        operationId: operation,
-        data: { provider: MemoryDebug.hash(id), error: ctx.getErrorMessage(error) },
-      })
-      postError(ctx, requestId, providerID, "connect", ctx.getErrorMessage(error) || "Failed to save custom provider")
-      return
     }
-
-    // 先保存绑定目标源的密钥，再发布地址。中途失败或并发读取时，后端拒绝源不匹配的凭据。
-    const { data: updated } = await ctx.client.global.config
-      .update(
-        { config: { provider: { [id]: patch }, disabled_providers: nextDisabled } },
-        { throwOnError: true, headers: MemoryDebug.deferredHeader(operation) },
-      )
-      .catch(async (error) => {
-        await refresh(globalConfig)
-        throw error
-      })
-
-    const active = await activateModel(ctx, operation, id, activation.model, updated).catch(async (error) => {
-      await refresh(updated)
-      throw error
-    })
-
-    const current = await refresh(active)
-    if (!customProviderConfigurationMatches(current, id)) {
+    record("commit")
+    const current = await refreshConfig(ctx, setCachedConfig)
+    record("readback")
+    if (!displayOnly && !customProviderConfigurationMatches(current, id)) {
       postError(
         ctx,
         requestId,
@@ -683,6 +728,7 @@ export async function saveCustomProvider(
         "connect",
         "其他配置覆盖了已保存的地址或鉴权信息，已停止此提供商的请求。请检查项目配置后重新保存。",
       )
+      await refreshEditedProviders(ctx)
       return
     }
     void MemoryDebug.append({
@@ -691,6 +737,7 @@ export async function saveCustomProvider(
       data: { provider: MemoryDebug.hash(id) },
     })
     ctx.postMessage({ type: "providerConnected", requestId, providerID: id })
+    await refreshEditedProviders(ctx)
   } catch (error) {
     void MemoryDebug.append({
       event: "provider.custom.save.failed",

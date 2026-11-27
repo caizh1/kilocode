@@ -1,3 +1,4 @@
+import { inheritEditorSession } from "@/chipmate/editor-ownership" // chipmate_change
 import * as Tool from "./tool"
 import DESCRIPTION from "./task.txt"
 import { ToolJsonSchema } from "./json-schema"
@@ -20,6 +21,8 @@ import { resumeHint } from "../chipmate/task-resume" // chipmate_change
 import { errorMessage } from "@/util/error" // chipmate_change
 import { Effect, Exit, Schema, Scope } from "effect"
 import { EffectBridge } from "@/effect/bridge"
+import { invocation } from "@/chipmate/session/turn-tasks" // chipmate_change
+import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue" // chipmate_change
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import * as SandboxPolicy from "@/chipmate/sandbox/policy" // chipmate_change
 import { Database } from "@opencode-ai/core/database/database"
@@ -213,6 +216,7 @@ export const TaskTool = Tool.define(
         }))
       // chipmate_change end
       // chipmate_change start - rebuild in-memory ancestry and inherit confinement after creation/resume
+      inheritEditorSession(nextSession.id, ctx.sessionID) // chipmate_change
       ChipMateSession.register({ id: nextSession.id, parentID: ctx.sessionID, platform })
       yield* SandboxPolicy.inherit(ctx.sessionID, nextSession.id, fallback).pipe(
         Effect.provideService(Config.Service, config),
@@ -325,11 +329,11 @@ export const TaskTool = Tool.define(
       // chipmate_change end
 
       // chipmate_change start - background tasks propagate only cost accrued by this invocation
-      const notify = Effect.fn("TaskTool.notifyBackgroundResult")(function* (jobID: string) {
-        yield* background.wait({ id: jobID }).pipe(
+      const notify = Effect.fn("TaskTool.notifyBackgroundResult")(function* (completion: Effect.Effect<BackgroundJob.Info>) {
+        yield* completion.pipe(
           Effect.flatMap((result) => {
-            if (result.info?.status === "completed") return inject("completed", result.info.output ?? "")
-            if (result.info?.status === "error") return inject("error", result.info.error ?? "")
+            if (result.status === "completed") return inject("completed", result.output ?? "")
+            if (result.status === "error") return inject("error", result.error ?? "")
             return Effect.void
           }),
           Effect.forkIn(scope, { startImmediately: true }),
@@ -349,16 +353,15 @@ export const TaskTool = Tool.define(
             }),
         )
 
-      const backgroundRun = withCostPropagation(runTask().pipe(Effect.onInterrupt(() => ops.cancel(nextSession.id))))
-      // chipmate_change end
+      const task = invocation(ctx.sessionID, ChipMateSessionPromptQueue.active(ctx.sessionID) ?? msg.info.parentID)
+      const backgroundRun = task.run(withCostPropagation(runTask()))
 
-      if (
-        yield* background.extend({
-          id: nextSession.id,
-          // chipmate_change - extended background work also propagates its cost
-          run: withCostPropagation(runTask().pipe(Effect.onInterrupt(() => ops.cancel(nextSession.id)))),
-        })
-      ) {
+      const watch = (completion: Effect.Effect<BackgroundJob.Info>) =>
+        completion.pipe(Effect.ensuring(Effect.sync(() => task.release())), Effect.forkIn(scope))
+      const extend = Effect.fnUntraced(function* () {
+        const extension = yield* background.extendRun({ id: nextSession.id, run: backgroundRun })
+        if (!extension) return undefined
+        yield* watch(extension.completion)
         return {
           title: params.description,
           metadata: {
@@ -373,27 +376,40 @@ export const TaskTool = Tool.define(
             text: BACKGROUND_UPDATED,
           }),
         }
-      }
+      })
+      const extension = yield* extend()
+      if (extension) return extension
 
       const foregroundCost = runInBackground
         ? undefined
         : yield* ChipMateCostPropagation.childCost(sessions, nextSession.id) // chipmate_change - snapshot before the foreground job starts
-      const info = yield* background.start({
+      const start = () => background.startRun({ // chipmate_change
         id: nextSession.id,
         type: id,
         title: params.description,
         metadata,
-        onPromote: Effect.all([
+        // chipmate_change start
+        onPromote: (completion) => Effect.all([
           ctx.metadata({
             title: params.description,
             metadata: { ...metadata, background: true, jobId: nextSession.id },
           }),
-          notify(nextSession.id),
+          notify(completion),
         ]),
+        // chipmate_change end
         // chipmate_change - only the initial-background start needs its own cost bracket; the
         // foreground/promoted path below is already wrapped by the acquireUseRelease at the bottom of run()
-        run: runInBackground ? backgroundRun : runTask().pipe(Effect.onInterrupt(() => ops.cancel(nextSession.id))),
+        run: runInBackground ? backgroundRun : task.run(runTask()),
       })
+      let run = yield* start() // chipmate_change
+      // chipmate_change start - the previous run can settle between start deduplication and extension
+      while (!run.started) {
+        const extended = yield* extend()
+        if (extended) return extended
+        run = yield* start()
+      }
+      // chipmate_change end
+      const { info } = run // chipmate_change
 
       function backgroundResult() {
         return {
@@ -412,31 +428,32 @@ export const TaskTool = Tool.define(
         }
       }
 
+      // chipmate_change start - keep the completion of this invocation across cache eviction and ID reuse
+      yield* watch(run.completion)
       if (runInBackground) {
-        yield* notify(info.id)
+        yield* notify(run.completion)
         return backgroundResult()
       }
+      // chipmate_change end
 
+      // chipmate_change start - runtime-controlled turns cancel this invocation on their own queue
       const runCancel = yield* EffectBridge.make()
-      const cancel = ops.cancel(nextSession.id)
-
-      function onAbort() {
-        runCancel.fork(cancel)
+      const onAbort = () => {
+        if (task.owned) task.abort()
+        else runCancel.fork(ops.cancel(nextSession.id))
       }
-
+      // chipmate_change end
       return yield* Effect.acquireUseRelease(
         // chipmate_change start - snapshot child cost so we propagate only the delta on resume (#6321)
         Effect.gen(function* () {
           ctx.abort.addEventListener("abort", onAbort)
+          if (ctx.abort.aborted) onAbort()
           return foregroundCost ?? (yield* ChipMateCostPropagation.childCost(sessions, nextSession.id))
         }),
         // chipmate_change end
         () =>
           Effect.gen(function* () {
-            const result = yield* Effect.raceFirst(
-              background.wait({ id: nextSession.id }).pipe(Effect.map((waited) => waited.info)),
-              background.waitForPromotion(nextSession.id),
-            )
+            const result = yield* Effect.raceFirst(run.completion, run.promotion) // chipmate_change
             if (result?.metadata?.background === true) return backgroundResult()
             if (result?.status === "error") return yield* Effect.fail(new Error(result.error ?? "Task failed"))
             if (result?.status === "cancelled") return yield* Effect.fail(new Error("Task cancelled"))
@@ -458,8 +475,9 @@ export const TaskTool = Tool.define(
         // chipmate_change start - propagate subagent cost delta to parent on every exit path (#6321)
         (costBefore, exit) =>
           Effect.gen(function* () {
-            if (Exit.hasInterrupts(exit))
-              yield* Effect.all([cancel, background.cancel(nextSession.id)], { discard: true })
+            if (!Exit.hasInterrupts(exit)) return
+            if (task.owned) task.abort()
+            else yield* Effect.all([ops.cancel(nextSession.id), run.cancel], { discard: true })
           }).pipe(
             Effect.ensuring(
               Effect.gen(function* () {

@@ -117,6 +117,12 @@
   [data-slot="permission-hint"] {
     font-size: var(--chipmate-font-size-12);
 
+    &[data-side-chat-preview] {
+      max-height: 8em;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+
     &[data-wrap] {
       overflow-wrap: anywhere;
       word-break: normal;

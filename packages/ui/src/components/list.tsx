@@ -37,6 +37,7 @@ export interface ListProps<T> extends FilteredListProps<T> {
   children: (item: T) => JSX.Element
   emptyMessage?: string
   loadingMessage?: string
+  onSelect?: (item: T | undefined, index: number, event?: MouseEvent | KeyboardEvent) => void // chipmate_change
   onKeyEvent?: (event: KeyboardEvent, item: T | undefined) => void
   onMove?: (item: T | undefined) => void
   onFilter?: (value: string) => void
@@ -165,8 +166,8 @@ export function List<T>(props: ListProps<T> & { ref?: (ref: ListRef) => void }) 
     props.onMove?.(item)
   })
 
-  const handleSelect = (item: T | undefined, index: number) => {
-    props.onSelect?.(item, index)
+  const handleSelect = (item: T | undefined, index: number, event: MouseEvent | KeyboardEvent) => { // chipmate_change
+    props.onSelect?.(item, index, event) // chipmate_change
   }
 
   const handleKey = (e: KeyboardEvent) => {
@@ -183,7 +184,7 @@ export function List<T>(props: ListProps<T> & { ref?: (ref: ListRef) => void }) 
       e.preventDefault()
       // chipmate_change start - fall back to first result when no item is active (noInitialSelection)
       const target = selected ?? (props.noInitialSelection ? all[0] : undefined)
-      if (target) handleSelect(target, all.indexOf(target))
+      if (target) handleSelect(target, all.indexOf(target), e)
       // chipmate_change end
     } else if (props.search) {
       if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === "n" || e.key === "p")) {
@@ -343,7 +344,7 @@ export function List<T>(props: ListProps<T> & { ref?: (ref: ListRef) => void }) 
                             data-key={props.key(item)}
                             data-active={props.key(item) === active()}
                             data-selected={props.current !== undefined && props.key(item) === props.key(props.current)}
-                            onClick={() => handleSelect(item, i())}
+                            onClick={(event) => handleSelect(item, i(), event)} // chipmate_change
                             onKeyDown={handleKey}
                             type="button"
                             onMouseMove={(event) => {

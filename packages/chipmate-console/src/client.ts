@@ -64,7 +64,8 @@ export type ProjectConsoleSnapshot = {
 
 export type ProjectWorktreeItem = Worktree
 export type ProjectDiffItem = WorktreeDiffItem
-export type ProjectPtyInfo = PtyInfo
+// 兼容仍会在终端数据中返回会话关联的后端。
+export type ProjectPtyInfo = PtyInfo & { sessionID?: string }
 export type ProjectTerminalItem = ProjectPtyInfo & {
   directory: string
   session?: ChipMateSession
@@ -535,7 +536,7 @@ export async function loadProjectTerminals(input: ProjectQuery, dir: string): Pr
     maybe("Pending permissions", sdk.permission.list({ directory: dir })),
     maybe("Pending questions", sdk.question.list({ directory: dir })),
   ])
-  const rows = demand("Terminals", result)
+  const rows: ProjectPtyInfo[] = demand("Terminals", result)
   const status = statusResult ?? {}
   const permissions = pending(permissionResult ?? [])
   const questions = pending(questionResult ?? [])

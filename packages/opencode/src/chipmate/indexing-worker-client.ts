@@ -1,3 +1,4 @@
+import { pooledIndexingWorker } from "./indexing-pooled-worker"
 import { once } from "node:events"
 import path from "node:path"
 import { createInterface } from "node:readline"
@@ -15,7 +16,7 @@ import type { IndexingStatus } from "@chipmate/chipmate-indexing/status"
 import { withTimeout } from "@/util/timeout"
 import { Process } from "@/util/process"
 import { MemoryDebug } from "./memory-debug"
-import { indexingBudget } from "./indexing-memory"
+import { indexingBudget, type IndexingResource } from "./indexing-memory"
 import {
   INDEXING_PROCESS_PREFIX,
   isIndexingMessage,
@@ -38,6 +39,8 @@ declare global {
 
 export namespace IndexingWorker {
   export type Hooks = {
+    activity?(busy: boolean): void
+    resource?(sample: IndexingResource): void
     status(status: IndexingStatus): void
     telemetry(event: IndexingTelemetryEvent): void
     warning(warning: IndexingWarning): void
@@ -48,11 +51,12 @@ export namespace IndexingWorker {
   export type Driver = {
     init(input: IndexingConfigInput, baselineDirectory?: string): Promise<IndexingStatus>
     updateConfig(input: IndexingConfigInput): Promise<IndexingStatus>
-    search(query: string, directoryPrefix?: string): Promise<VectorStoreSearchResult[]>
-    documentSearch(query: string, options?: Omit<DocumentSearchInput, "query">): Promise<DocumentSearchResult[]>
+    search(query: string, directoryPrefix?: string, signal?: AbortSignal, qaSession?: string): Promise<VectorStoreSearchResult[]>
+    documentSearch(query: string, options?: Omit<DocumentSearchInput, "query">, signal?: AbortSignal, qaSession?: string): Promise<DocumentSearchResult[]>
+    rebuild(): Promise<IndexingStatus>
     rebuildDocuments(): Promise<IndexingStatus>
     documentDiagnostics(runId: string): Promise<DocumentDiagnosticReport | undefined>
-    queryEvidence(query: string, options?: Omit<QueryEvidenceInput, "query">): Promise<QueryEvidenceResult>
+    queryEvidence(query: string, options?: Omit<QueryEvidenceInput, "query">, signal?: AbortSignal, qaSession?: string): Promise<QueryEvidenceResult>
     codeGraphStatus(): Promise<CodeGraphSidecarStatus>
     dispose(): Promise<void>
   }
@@ -70,6 +74,17 @@ export namespace IndexingWorker {
       env: {
         ...userEnv(process.env),
         ...selfEnv(),
+        // 每个重型 worker 使用固定原生执行预算，避免按宿主 CPU 数扩张合并/索引分区。
+        LANCE_CPU_THREADS: "1",
+        LANCE_MEM_POOL_SIZE: String(128 * 1024 * 1024),
+        // 原生扫描/碎片合并的 I/O 预读不受上面的执行池约束，默认可排队 2 GiB。
+        LANCE_DEFAULT_IO_BUFFER_SIZE: String(64 * 1024 * 1024),
+        LANCE_DEFAULT_BATCH_SIZE: "256",
+        LANCE_DEFAULT_FRAGMENT_READAHEAD: "1",
+        CHIPMATE_PLATFORM: process.env.CHIPMATE_PLATFORM,
+        CHIPMATE_INDEXING_SCAN_ROOT: path.join(root, `worker-scans-${process.pid}`),
+        CHIPMATE_AI_RELAY_URL: process.env.CHIPMATE_AI_RELAY_URL,
+        CHIPMATE_AI_RELAY_KEY: process.env.CHIPMATE_AI_RELAY_KEY,
         CHIPMATE_INDEXING_SOFT_RSS_BYTES: String(budget.soft),
         CHIPMATE_INDEXING_CRITICAL_RSS_BYTES: String(budget.critical),
         CHIPMATE_INDEXING_HARD_RSS_BYTES: String(budget.hard),
@@ -89,6 +104,7 @@ export namespace IndexingWorker {
     let id = 0
     let stopped = false
     let stopping = false
+    let disposal: Promise<void> | undefined
     let warned = false
     let rss = 0
     let writes = Promise.resolve()
@@ -127,11 +143,13 @@ export namespace IndexingWorker {
         if (!isIndexingMessage(value)) throw new Error("Invalid indexing process response.")
         if (value.type === "event") {
           if (stopping || stopped) return
+          if (value.event === "activity") hooks.activity?.(value.data)
           if (value.event === "status") hooks.status(value.data)
           if (value.event === "telemetry") hooks.telemetry(value.data)
           if (value.event === "warning") hooks.warning(value.data)
           if (value.event === "log") hooks.log(value.data)
           if (value.event !== "resource") return
+          hooks.resource?.(value.data)
           rss = value.data.rss
           if (rss >= budget.soft && !warned) {
             warned = true
@@ -217,23 +235,31 @@ export namespace IndexingWorker {
           throw new Error("Unexpected indexing process updateConfig response.")
         })
       },
-      search(query, directoryPrefix) {
-        const request: Request = { type: "request", id: id++, method: "search", input: { query, directoryPrefix } }
+      search(query, directoryPrefix, _signal, qaSession) {
+        const request: Request = { type: "request", id: id++, method: "search", qaSession, input: { query, directoryPrefix } }
         return call(request, (result) => {
           if (result.ok && result.method === "search") return result.value
           throw new Error("Unexpected indexing process search response.")
         })
       },
-      documentSearch(query, options = {}) {
+      documentSearch(query, options = {}, _signal, qaSession) {
         const request: Request = {
           type: "request",
           id: id++,
           method: "documentSearch",
+          qaSession,
           input: { query, ...options },
         }
         return call(request, (result) => {
           if (result.ok && result.method === "documentSearch") return result.value
           throw new Error("Unexpected indexing process documentSearch response.")
+        })
+      },
+      rebuild() {
+        const request: Request = { type: "request", id: id++, method: "rebuild", input: undefined }
+        return call(request, (result) => {
+          if (result.ok && result.method === "rebuild") return result.value
+          throw new Error("索引重建返回了不匹配的响应")
         })
       },
       rebuildDocuments() {
@@ -250,11 +276,12 @@ export namespace IndexingWorker {
           throw new Error("Unexpected indexing process documentDiagnostics response.")
         })
       },
-      queryEvidence(query, options = {}) {
+      queryEvidence(query, options = {}, _signal, qaSession) {
         const request: Request = {
           type: "request",
           id: id++,
           method: "queryEvidence",
+          qaSession,
           input: { query, ...options },
         }
         return call(request, (result) => {
@@ -269,8 +296,15 @@ export namespace IndexingWorker {
           throw new Error("Unexpected indexing process codeGraphStatus response.")
         })
       },
-      async dispose() {
-        if (stopped || stopping) return
+      dispose() {
+        return disposal ??= (async () => {
+        if (stopped) {
+          await withTimeout(task.exited, PROCESS_EXIT_MS, "失败索引进程未退出").catch(async () => {
+            task.kill("SIGKILL")
+            await withTimeout(task.exited, PROCESS_KILL_EXIT_MS, "索引进程强制退出超时")
+          })
+          return
+        }
         stopping = true
         const request: Request = { type: "request", id: id++, method: "dispose", input: undefined }
         await withTimeout(
@@ -287,8 +321,8 @@ export namespace IndexingWorker {
         ).catch(() => undefined)
         stdin.end()
         await withTimeout(task.exited, PROCESS_EXIT_MS, "Indexing process exit timed out").catch(async () => {
-          task.kill()
-          await withTimeout(task.exited, PROCESS_KILL_EXIT_MS, "Indexing process kill timed out").catch(() => undefined)
+          task.kill("SIGKILL")
+          await withTimeout(task.exited, PROCESS_KILL_EXIT_MS, "Indexing process kill timed out")
         })
         stopped = true
         lines.close()
@@ -297,6 +331,7 @@ export namespace IndexingWorker {
           name: "indexing.worker.terminated",
           data: { workspace, transport: "process", pid: task.pid, rss },
         })
+        })()
       },
     }
   }
@@ -312,7 +347,7 @@ export namespace IndexingWorker {
 
   export function create(directory: string, root: string, hooks: Hooks, options?: Options) {
     if (factory) return factory(directory, root, hooks, options)
-    return worker(directory, root, hooks, options)
+    return pooledIndexingWorker((events) => worker(directory, root, events, options), hooks)
   }
 
   export function override(next?: Override) {
@@ -323,6 +358,7 @@ export namespace IndexingWorker {
           return {
             updateConfig: unsupported,
             documentSearch: unsupported,
+            rebuild: unsupported,
             rebuildDocuments: unsupported,
             documentDiagnostics: unsupported,
             queryEvidence: unsupported,
@@ -341,7 +377,7 @@ export function indexingCommand(
   const bundled = typeof CHIPMATE_INDEXING_PROCESS_PATH === "undefined" ? undefined : CHIPMATE_INDEXING_PROCESS_PATH
   const executable = configured || bundled
   if (!executable) {
-    return [exec, fileURLToPath(new URL("./indexing-process.ts", import.meta.url))]
+    return [exec, "--smol", fileURLToPath(new URL("./indexing-process.ts", import.meta.url))]
   }
   const windows = [executable, exec].some((value) => /^[a-z]:[\\/]/i.test(value) || value.includes("\\"))
   const paths = windows ? path.win32 : path

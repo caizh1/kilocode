@@ -34,6 +34,25 @@ function context(sent: unknown[]) {
 }
 
 describe("cloud session preview handler", () => {
+  it("旧账号的云会话导入返回时不写入新窗口，也不继续发送", async () => {
+    const sent: unknown[] = []
+    const imported = Promise.withResolvers<{ data: { id: string } }>()
+    const base = context(sent)
+    let current = true
+    const ctx = {
+      ...base,
+      isCurrent: () => current,
+      client: { chipmate: { cloud: { session: { import: () => imported.promise } } } },
+    } as unknown as CloudSessionContext
+    const result = handleImportAndSend(ctx, "cloud-a", "账号甲的草稿", "message-a", "openai", "gpt-4.1")
+    current = false
+    imported.resolve({ data: { id: "session-a" } })
+    await result
+    expect(ctx.currentSession).toBeNull()
+    expect(ctx.trackedSessionIds.size).toBe(0)
+    expect(sent).toEqual([])
+  })
+
   it("rejects import before touching the CLI when no model is selected", async () => {
     const sent: unknown[] = []
     await handleImportAndSend(context(sent), "cloud-session", "Continue")

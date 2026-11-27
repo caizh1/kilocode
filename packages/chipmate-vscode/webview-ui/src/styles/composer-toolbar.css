@@ -1,0 +1,337 @@
+/* 同行工具栏及输入框内的预测接受提示。 */
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-input-hint[data-ui="qa-composer-footer"] {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 6px 0 0;
+  min-width: 0;
+}
+@container prompt-input (max-width: 160px) {
+  .chat-view[data-ui="qa-shell"]
+    .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+    .prompt-input-hint[data-ui="qa-composer-footer"] {
+    display: grid;
+  }
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  :is(
+    .prompt-input-hint-selectors[data-ui="qa-composer-selectors"],
+    .prompt-input-hint-actions[data-ui="qa-composer-actions"],
+    .prompt-input-utility-actions[data-ui="qa-utility-actions"]
+  ) {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-width: 0;
+  width: auto;
+  max-width: none;
+  margin: 0;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-input-hint-selectors[data-ui="qa-composer-selectors"] {
+  flex: 1 1 auto;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-input-hint-actions[data-ui="qa-composer-actions"] {
+  flex: 0 0 auto;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-selector-trigger {
+  min-width: 0;
+  height: 30px !important;
+  min-height: 30px;
+  padding: 4px 7px !important;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-selector-trigger--mode {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 88px;
+  max-width: 110px;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-selector-trigger--model {
+  flex: 1 1 150px;
+  width: auto;
+  min-width: 70px;
+  max-width: 220px;
+}
+.chat-view[data-ui="qa-shell"] .prompt-input-container[data-ui="qa-composer"][data-compact-tools] .night-city-thinking {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100px;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-selector-trigger--thinking {
+  width: auto;
+  min-width: 54px;
+  max-width: 100%;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  :is(.prompt-selector-trigger--model, .prompt-selector-trigger--thinking)
+  .prompt-selector-icon {
+  display: none;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  :is(.prompt-input-utility-actions, .prompt-input-indexing-actions)
+  :is(button, [data-component="icon-button"]) {
+  width: 30px;
+  min-width: 30px;
+  max-width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-input-indexing-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  margin: 0;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .night-city-send-hint {
+  display: none;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools="true"]
+  :is(
+    .prompt-selector-reset,
+    .prompt-input-indexing-actions,
+    [data-ui="qa-action-collapse-input"],
+    [data-ui="qa-action-auto-approve"],
+    [data-ui="qa-action-enhance"],
+    [data-ui="qa-utility-actions"] > :has([data-ui="qa-action-sandbox"]),
+    [data-ui="qa-utility-actions"] > :has(.prompt-speech-button)
+  ) {
+  display: none;
+}
+/* 思考档位优先与模型同排；更窄时通过「更多」选择，为模型名和发送按钮留出空间。 */
+@container prompt-input (width < 360px) {
+  .chat-view[data-ui="qa-shell"]
+    .prompt-input-container[data-ui="qa-composer"][data-compact-tools="true"]
+    .night-city-thinking {
+    display: none;
+  }
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  [data-ui="qa-action-more"] {
+  display: inline-grid;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools="false"]
+  .prompt-selector-reset {
+  display: none;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-input-wrapper[data-ui="qa-composer-input"] {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-prediction-hint {
+  display: flex;
+  flex: 0 0 24px;
+  height: 24px;
+  box-sizing: border-box;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0 8px 4px;
+  color: var(--vscode-descriptionForeground);
+  font-size: var(--chipmate-font-size-11);
+}
+.prompt-prediction-hint kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border: 1px solid var(--vscode-widget-border, var(--border-weak-base));
+  border-radius: 4px;
+  font: inherit;
+  color: var(--vscode-foreground);
+  background: var(--vscode-keybindingLabel-background, transparent);
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-input-ghost-wrapper {
+  min-height: 44px;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  :is(.prompt-input, .prompt-input-highlight-overlay) {
+  min-height: 44px;
+  padding-bottom: 8px;
+}
+/* 菜单里的长模型名完整换行，勾选列与收藏按钮保持固定空间。 */
+.model-selector-row {
+  min-width: 0;
+}
+.model-selector-item {
+  align-items: flex-start;
+}
+.model-selector-item-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 18px;
+}
+.model-selector-item-left {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+.model-selector-item-name {
+  flex: 1 1 100%;
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.5;
+}
+.model-selector-item-name-main {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+.model-selector-item-provider-tag {
+  flex-basis: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.prompt-compact-menu :is(.codicon, [data-component="icon"]) {
+  position: static;
+  flex: 0 0 16px;
+}
+.prompt-compact-menu [data-slot="dropdown-menu-item-label"] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-input-ghost-wrapper {
+  align-self: stretch;
+  width: 100%;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  [data-ui="qa-indexing-item"] {
+  min-width: 30px !important;
+  width: 30px !important;
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  [data-ui="qa-utility-actions"]
+  > :has(> :is([data-ui="qa-action-more"], [data-ui="qa-action-submit"])) {
+  display: inline-flex;
+  flex: none;
+  width: max-content;
+}
+@container (max-width: 240px) {
+  .chat-view[data-ui="qa-shell"]
+    .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+    .prompt-selector-trigger--mode {
+    min-width: 36px;
+    max-width: 60px;
+  }
+  .chat-view[data-ui="qa-shell"]
+    .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+    .prompt-selector-trigger--model {
+    min-width: 30px;
+  }
+  .chat-view[data-ui="qa-shell"]
+    .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+    .prompt-selector-trigger--mode
+    .prompt-selector-icon {
+    display: none;
+  }
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  :is([data-ui="qa-indexing-item"], [data-ui="qa-utility-actions"] button) {
+  height: 30px !important;
+  min-height: 30px !important;
+  max-height: 30px !important;
+}
+.prompt-overflow-menu[data-component="dropdown-menu-content"],
+.prompt-compact-menu[data-component="dropdown-menu-sub-content"] {
+  background: var(--titanium-glass, var(--vscode-editorWidget-background, var(--background-base)));
+}
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools="true"]
+  .document-agent-scope-button {
+  display: none;
+}
+body .prompt-overflow-menu[data-component="dropdown-menu-content"],
+body .prompt-compact-menu[data-component="dropdown-menu-sub-content"] {
+  background: var(--titanium-glass, var(--vscode-editorWidget-background, var(--background-base)));
+}
+.prompt-overflow-menu[data-component="dropdown-menu-content"] {
+  box-sizing: border-box;
+  min-width: min(200px, calc(100vw - 16px));
+  width: min(220px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+}
+body:has(.chat-view[data-ui="qa-shell"]) .prompt-overflow-menu[data-component="dropdown-menu-content"] {
+  min-width: min(200px, calc(100vw - 16px));
+  width: min(220px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+}
+[data-ui="qa-thinking-menu"] [data-slot="dropdown-menu-item"] {
+  display: flex;
+  justify-content: space-between;
+  min-height: 32px;
+}
+[data-ui="qa-thinking-menu"] [data-slot="dropdown-menu-item-label"] {
+  flex: 1;
+}
+body:has(.chat-view) .task-header-popover[data-component="popover-content"] {
+  width: min(380px, calc(100vw - 16px));
+  max-width: min(380px, calc(100vw - 16px));
+}
+body:has(.chat-view[data-ui="qa-shell"])
+  .prompt-compact-menu
+  .prompt-thinking-menu-trigger[data-slot="dropdown-menu-item"] {
+  grid-template-columns: 18px minmax(0, 1fr) auto 16px;
+}
+
+body:has(.chat-view[data-ui="qa-shell"])
+  .prompt-compact-menu
+  [data-ui="qa-thinking-menu"]
+  [data-slot="dropdown-menu-item"] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+body:has(.chat-view[data-ui="qa-shell"])
+  .prompt-compact-menu
+  [data-ui="qa-thinking-menu"]
+  [data-slot="dropdown-menu-item-label"] {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

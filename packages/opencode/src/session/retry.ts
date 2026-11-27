@@ -3,6 +3,7 @@ import { SessionV1 } from "@opencode-ai/core/v1/session"
 import { Cause, Clock, Duration, Effect, Schedule } from "effect"
 import { isChipMateError } from "@/chipmate/chipmate-errors" // chipmate_change
 import type { RecoveryBudget } from "@/chipmate/session/recovery" // chipmate_change
+import { retryAfterHints } from "@/chipmate/session/rate-limit" // chipmate_change
 import { iife } from "@/util/iife"
 import { isRecord } from "@/util/record"
 
@@ -35,29 +36,9 @@ export function delay(attempt: number, error?: SessionV1.APIError) {
   if (error) {
     const headers = error.data.responseHeaders
     if (headers) {
-      const retryAfterMs = headers["retry-after-ms"]
-      if (retryAfterMs) {
-        const parsedMs = /^\d+(?:\.\d+)?$/.test(retryAfterMs.trim()) ? Number(retryAfterMs) : NaN // chipmate_change
-        if (Number.isFinite(parsedMs) && parsedMs >= 0) {
-          // chipmate_change - reject invalid retry delays
-          return cap(parsedMs)
-        }
-      }
-
-      const retryAfter = headers["retry-after"]
-      if (retryAfter) {
-        const parsedSeconds = /^\d+(?:\.\d+)?$/.test(retryAfter.trim()) ? Number(retryAfter) : NaN // chipmate_change
-        if (Number.isFinite(parsedSeconds) && parsedSeconds >= 0) {
-          // chipmate_change
-          // convert seconds to milliseconds
-          return cap(Math.ceil(parsedSeconds * 1000))
-        }
-        // Try parsing as HTTP date format
-        const parsed = Date.parse(retryAfter) - Date.now()
-        if (!Number.isNaN(parsed) && parsed > 0) {
-          return cap(Math.ceil(parsed))
-        }
-      }
+      const hints = retryAfterHints(headers) // chipmate_change
+      const retryAfter = hints.milliseconds ?? hints.after // chipmate_change
+      if (retryAfter !== undefined) return cap(retryAfter) // chipmate_change
 
       return cap(RETRY_INITIAL_DELAY * Math.pow(RETRY_BACKOFF_FACTOR, attempt - 1))
     }
@@ -137,17 +118,19 @@ function parseJSON(value: unknown) {
 export function policy(opts: {
   provider: string
   parse: (error: unknown) => Err
-  set: (input: { attempt: number; message: string; action?: Retryable["action"]; next: number }) => Effect.Effect<void>
+  set: (input: { attempt: number; message: string; action?: Retryable["action"]; next: number; rateLimited?: boolean }) => Effect.Effect<void> // chipmate_change
   // chipmate_change start
   limit?: number
   budget?: RecoveryBudget
+  rateLimitDelay?: (error: Err) => number | undefined
   // chipmate_change end
 }) {
   return Schedule.fromStepWithMetadata(
     Effect.succeed((meta: Schedule.InputMetadata<unknown>) => {
       // chipmate_change start — enforce retry limit
       const attempt = opts.budget ? opts.budget.used + 1 : meta.attempt
-      if (attempt > (opts.budget?.limit ?? opts.limit ?? 3)) {
+      const exhausted = attempt > (opts.budget?.limit ?? opts.limit ?? 3)
+      if (exhausted && !opts.rateLimitDelay) {
         return Cause.done(meta.attempt)
       }
       // chipmate_change end
@@ -155,20 +138,34 @@ export function policy(opts: {
       const error = opts.parse(meta.input)
       const retry = retryable(error, opts.provider)
       if (!retry) return Cause.done(meta.attempt)
+      // chipmate_change start - only interactive model rate limits bypass the bounded recovery budget
+      const rateLimit = opts.rateLimitDelay?.(error)
+      if (rateLimit === undefined && exhausted) return Cause.done(meta.attempt)
+      // chipmate_change end
       return Effect.gen(function* () {
         // chipmate_change start - retry the actual provider request; public reachability does not prove recovery
-        const wait = delay(attempt, SessionV1.APIError.isInstance(error) ? error : undefined)
-        if (wait > 60_000) return yield* Cause.done(meta.attempt)
-        if (opts.budget) opts.budget.used = attempt
+        const wait = rateLimit ?? delay(attempt, SessionV1.APIError.isInstance(error) ? error : undefined)
+        if (rateLimit === undefined) {
+          if (wait > 60_000) return yield* Cause.done(meta.attempt)
+          if (opts.budget) opts.budget.used = attempt
+        }
         // chipmate_change end
         const now = yield* Clock.currentTimeMillis
         yield* opts.set({
           attempt, // chipmate_change - cumulative across empty-response and transport retries
-          message: retry.message,
+          message: rateLimit === undefined ? retry.message : "模型请求限流，等待自动重试", // chipmate_change
           action: retry.action,
           next: now + wait,
+          ...(rateLimit !== undefined ? { rateLimited: true } : {}), // chipmate_change
         })
-        return [meta.attempt, Duration.millis(wait)] as [number, Duration.Duration]
+        // chipmate_change start - Effect's live clock cannot schedule one timer beyond this limit
+        let remaining = wait
+        while (remaining > RETRY_MAX_DELAY) {
+          yield* Effect.sleep(Duration.millis(RETRY_MAX_DELAY))
+          remaining -= RETRY_MAX_DELAY
+        }
+        // chipmate_change end
+        return [meta.attempt, Duration.millis(remaining)] as [number, Duration.Duration]
       })
     }),
   )

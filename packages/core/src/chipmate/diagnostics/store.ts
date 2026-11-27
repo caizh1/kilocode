@@ -1,11 +1,12 @@
 import { constants } from "node:fs"
-import { mkdir, readdir, lstat, open, unlink, rename } from "node:fs/promises"
+import { mkdir, readdir, readFile, lstat, open, unlink, rename } from "node:fs/promises"
 import { join } from "node:path"
 import { randomUUID } from "node:crypto"
 import { anonymous, diagnosticMessage, sanitize } from "./redact"
 
 export const RETENTION = 7 * 86400_000
 export const STORE_LIMIT = 100 * 1024 * 1024
+export const CONVERSATION_LIMIT = 8 * 1024 * 1024
 const CHUNK = 2 * 1024 * 1024
 export interface DiagnosticRecord {
   time: string
@@ -17,6 +18,7 @@ export interface DiagnosticRecord {
   data?: unknown
   truncated?: boolean
   dropped?: number
+  sequence?: number
 }
 export interface DiagnosticContext {
   root: string
@@ -24,6 +26,8 @@ export interface DiagnosticContext {
   workspace: string
   salt: string
   runId?: string
+  maxBytes?: number
+  batch?: boolean
 }
 
 export class DiagnosticStore {
@@ -36,6 +40,9 @@ export class DiagnosticStore {
   private dropped = 0
   private failure?: string
   private initialized = false
+  private buffered: { line: string; size: number }[] = []
+  private timer?: ReturnType<typeof setTimeout>
+  private sequence = 0
   constructor(readonly context: DiagnosticContext) {
     this.runId =
       context.runId && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(context.runId)
@@ -60,6 +67,7 @@ export class DiagnosticStore {
     }
     record.truncated = /已截断|"truncated":/.test(JSON.stringify(record))
     record.dropped = this.dropped
+    if (this.context.batch) record.sequence = ++this.sequence
     const line = JSON.stringify(record) + "\n"
     const size = Buffer.byteLength(line)
     if (this.pending + size > 4 * 1024 * 1024 || size > CHUNK) {
@@ -67,53 +75,77 @@ export class DiagnosticStore {
       return
     }
     this.pending += size
+    this.buffered.push({ line, size })
+    if (!this.context.batch) this.write()
+    else if (!this.timer) this.timer = setTimeout(() => this.write(), 40)
+  }
+
+  private write() {
+    clearTimeout(this.timer)
+    this.timer = undefined
+    const buffered = this.buffered.splice(0)
+    if (!buffered.length) return
+    const size = buffered.reduce((total, record) => total + record.size, 0)
     this.queue = this.queue
       .then(async () => {
         await mkdir(this.context.root, { recursive: true, mode: 0o700 })
         const directory = await lstat(this.context.root)
         if (!directory.isDirectory() || directory.isSymbolicLink()) throw new Error("诊断目录不可为链接")
         await locked(this.context.root, async () => {
-          await prune(this.context.root, Date.now(), size + 4096)
-          if (!this.initialized || this.bytes + size > CHUNK) {
-            if (this.initialized) this.chunk++
-            this.bytes = 0
-            this.initialized = true
-          }
-          const file = join(this.context.root, `${this.runId}-${process.pid}-${this.chunk}.jsonl`)
-          const handle = await open(
-            file,
-            constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
-            0o600,
-          )
-          try {
-            await handle.writeFile(line)
-            this.bytes += size
-          } finally {
-            await handle.close()
+          await prune(this.context.root, Date.now(), size + 4096, this.context.maxBytes)
+          let offset = 0
+          while (offset < buffered.length) {
+            const first = buffered[offset]!
+            if (!this.initialized || this.bytes + first.size > CHUNK) {
+              if (this.initialized) this.chunk++
+              this.bytes = 0
+              this.initialized = true
+            }
+            const lines: string[] = []
+            let bytes = 0
+            for (; offset < buffered.length; offset++) {
+              const record = buffered[offset]!
+              if (this.bytes + bytes + record.size > CHUNK) break
+              lines.push(record.line)
+              bytes += record.size
+            }
+            const file = join(this.context.root, `${this.runId}-${process.pid}-${this.chunk}.jsonl`)
+            const handle = await open(
+              file,
+              constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0),
+              0o600,
+            )
+            try {
+              await handle.writeFile(lines.join(""))
+              this.bytes += bytes
+            } finally {
+              await handle.close()
+            }
           }
         })
       })
       .catch((err: unknown) => {
         this.failure = diagnosticMessage(err instanceof Error ? err.message : String(err))
-        this.dropped++
+        this.dropped += buffered.length
       })
       .finally(() => {
         this.pending -= size
       })
   }
   async flush() {
+    this.write()
     await this.queue
     return { dropped: this.dropped, error: this.failure }
   }
 }
 
-export async function prune(root: string, now = Date.now(), reserve = CHUNK) {
+export async function prune(root: string, now = Date.now(), reserve = CHUNK, limit = STORE_LIMIT) {
   const entries = await files(root)
   let removed = 0
   let removedBytes = 0
   let bytes = entries.reduce((sum, item) => sum + item.size, 0)
   for (const item of entries.sort((a, b) => a.time - b.time)) {
-    if (item.time >= now - RETENTION && bytes <= STORE_LIMIT - reserve) break
+    if (item.time >= now - RETENTION && bytes <= limit - reserve) break
     await unlink(join(root, item.name)).catch((err: NodeJS.ErrnoException) => {
       if (err.code !== "ENOENT") throw err
     })
@@ -157,7 +189,7 @@ async function files(root: string) {
   return result
 }
 
-export async function snapshot(root: string, workspaceId: string, from: number, to: number, signal: AbortSignal) {
+export async function snapshot(root: string, workspaceId: string | ReadonlySet<string>, from: number, to: number, signal: AbortSignal) {
   const records: DiagnosticRecord[] = []
   let malformed = 0
   let bytes = 0
@@ -187,7 +219,7 @@ export async function snapshot(root: string, workspaceId: string, from: number, 
             continue
           }
           const time = Date.parse(record.time)
-          if (record.workspaceId !== workspaceId || !Number.isFinite(time) || time < from || time > to) continue
+          if ((typeof workspaceId === "string" ? record.workspaceId !== workspaceId : !workspaceId.has(record.workspaceId)) || !Number.isFinite(time) || time < from || time > to) continue
           if (
             !["INFO", "WARN", "ERROR"].includes(record.level) ||
             typeof record.source !== "string" ||
@@ -251,6 +283,12 @@ async function locked<T>(root: string, action: () => Promise<T>): Promise<T> {
         if (Number.isSafeInteger(pid) && pid > 0)
           try {
             process.kill(pid, 0)
+            // Linux 可把已退出进程的编号分配给其他进程的线程，信号探测仍会成功。
+            if (process.platform === "linux" && Date.now() - stat.mtimeMs > 30000) {
+              const status = await readFile(`/proc/${pid}/status`, "utf8")
+              const group = /^Tgid:\s+(\d+)$/m.exec(status)
+              stale = !!group && Number(group[1]) !== pid
+            }
           } catch (error) {
             stale = Boolean(error && typeof error === "object" && "code" in error && error.code === "ESRCH")
           }

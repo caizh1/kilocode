@@ -6,8 +6,9 @@ import { QDRANT_CODE_BLOCK_NAMESPACE } from "./constants"
 import { generateNormalizedAbsolutePath, generateRelativeFilePath } from "./shared/get-relative-path"
 
 export const RAG_CHECKPOINT_SCHEMA_VERSION = 1
-export const RAG_PARSER_VERSION = 1
-export const RAG_CHUNKER_VERSION = 1
+export const RAG_PARSER_VERSION = 2
+export const RAG_CHUNKER_VERSION = 2
+export const RAG_CONTENT_VERSION = [RAG_PARSER_VERSION, RAG_CHUNKER_VERSION].join(":")
 
 export type RagCheckpointMeta = {
   root: string
@@ -93,6 +94,15 @@ export function fallbackCheckpointMeta(root: string): RagCheckpointMeta {
   }
 }
 
+export function codeEmbeddingInput(block: CodeBlock): string {
+  const content = block.content.trim()
+  if (!block.identifier || !/function|method|constructor/.test(block.type)) return content
+  const name = block.identifier
+  const words = name.replaceAll("_", " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").trim()
+  const title = words !== name ? "Function: " + words : content.includes(name) ? "" : "Function: " + name
+  return [title, block.embeddingContext, content].filter(Boolean).join("\n")
+}
+
 export function pointForBlock(input: {
   block: CodeBlock
   vector: number[]
@@ -124,6 +134,7 @@ export function pointForBlock(input: {
       checkpointMetaHash: input.ctx.checkpointMetaHash,
       active: false,
       codeChunk: input.block.content,
+      identifier: input.block.identifier ?? undefined,
       startLine: input.block.start_line,
       endLine: input.block.end_line,
       segmentHash: input.block.segmentHash,

@@ -618,7 +618,7 @@ export class QdrantVectorStore implements IVectorStore {
           exact: false,
         },
         with_payload: {
-          include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+          include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
         },
       }
 

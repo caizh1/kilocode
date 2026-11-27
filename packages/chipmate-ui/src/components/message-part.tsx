@@ -2851,7 +2851,7 @@ ToolRegistry.register({
     return (
       <BasicTool
         {...props}
-        defaultOpen
+        defaultOpen={props.defaultOpen ?? true}
         icon="checklist"
         trigger={
           <ToolTriggerRow

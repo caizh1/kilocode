@@ -87,11 +87,15 @@ export const Chat: StoryObj = {
     const [active, setActive] = createSignal<string | undefined>(sessionID)
     const session = {
       ...mockSessionValue({ id: sessionID, status: "idle", closeReason: "completed" }),
-      variantList: () => (args.reasoning ? ["low", "high"] : []),
+      sessionInventory: () => undefined,
+    variantList: () => (args.reasoning ? ["low", "high"] : []),
       currentVariant: variant,
       selectVariant: setVariant,
       currentSessionID: active,
-      selectSession: setActive,
+      historyWindowed: () => false,
+    loadRecentMessages: () => {},
+    releaseSessionCache: () => {},
+    selectSession: setActive,
       clearCurrentSession: () => setActive(undefined),
       agents: () => [
         { name: "code", description: "编写代码", mode: "primary" as const },

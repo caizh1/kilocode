@@ -7,6 +7,8 @@ import { LLM } from "@/session/llm"
 import { MessageV2 } from "@/session/message-v2"
 import { MessageID, SessionID } from "@/session/schema"
 import { Effect } from "effect"
+import { Database } from "@opencode-ai/core/database/database"
+import { sql } from "drizzle-orm"
 
 const LIMIT = 4
 const CHARS = 1_000
@@ -38,10 +40,44 @@ export function messages(history: MessageV2.WithParts[], latest: string) {
     .filter((message) => message.info.role === "user")
     .map(text)
     .filter(Boolean)
+  return select(prior, latest)
+}
+
+function select(prior: string[], latest: string) {
   const prompt = latest.trim()
   const all = normalize(prior.at(-1) ?? "") === normalize(prompt) || !prompt ? prior : [...prior, prompt]
   return all.slice(-LIMIT).map((message) => message.slice(0, CHARS))
 }
+
+/** 分支命名只依赖最后四条有效用户输入，按页读取到足够信息后立即结束。 */
+export const recentMessages = Effect.fn("BranchName.recentMessages")(function* (sessionID: SessionID, latest: string) {
+  const { db } = yield* Database.Service
+  const prior: string[] = []
+  let before: { id: MessageID; time: number } | undefined
+  while (prior.length < LIMIT) {
+    const cursor = before ? sql`AND (time_created < ${before.time} OR (time_created = ${before.time} AND id < ${before.id}))` : sql``
+    const page = yield* db.all<{ id: MessageID; time: number }>(sql`
+      SELECT id, time_created AS time FROM message WHERE session_id = ${sessionID}
+        AND json_extract(data, '$.role') = 'user' ${cursor}
+      ORDER BY time_created DESC, id DESC LIMIT 50
+    `).pipe(Effect.orDie)
+    for (const message of page) {
+      const parts = yield* db.all<{ text: string }>(sql`
+        SELECT json_extract(data, '$.text') AS text FROM part WHERE message_id = ${message.id}
+          AND json_extract(data, '$.type') = 'text'
+          AND coalesce(json_extract(data, '$.synthetic'), 0) = 0 AND coalesce(json_extract(data, '$.ignored'), 0) = 0
+        ORDER BY id
+      `).pipe(Effect.orDie)
+      const value = parts.map((part) => part.text).join("\n").trim()
+      if (!value) continue
+      prior.push(value)
+      if (prior.length === LIMIT) break
+    }
+    if (page.length < 50) break
+    before = page.at(-1)!
+  }
+  return select(prior.reverse(), latest)
+})
 
 function normalize(value: string) {
   return value.trim().replace(/\s+/g, " ")

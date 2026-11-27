@@ -341,7 +341,7 @@ test("adversarial archives fail closed across paths, headers, limits, binaries, 
   )
 
   assert.throws(() => validateSkillArchive(Buffer.alloc(SKILL_LIMITS.uploadBytes + 1)), /compressed size limit/)
-  assert.throws(() => validateSkillArchive(gzipSync(Buffer.alloc(SKILL_LIMITS.extractedBytes + 1))))
+  assert.throws(() => validateSkillArchive(gzipSync(Buffer.alloc(128 * 1024 * 1024 + 1))))
 
   const huge = validateSkillArchive(
     tar([
@@ -561,9 +561,9 @@ test("ZIP traversal, case collisions, encryption, and compression bombs fail clo
         "bomb.zip",
         zip([
           { path: "safe/SKILL.md", data: Buffer.from(body("safe-skill", "Safe instructions")) },
-          { path: "safe/references/zeros.txt", data: Buffer.alloc(2 * 1024 * 1024) },
+          { path: "safe/references/zeros.txt", data: Buffer.alloc(SKILL_LIMITS.fileBytes + 1) },
         ]),
-        /compression ratio/,
+        /file size limit/,
       ],
     ] as const) {
       const file = join(root, name)

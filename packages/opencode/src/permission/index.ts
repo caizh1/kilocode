@@ -276,8 +276,11 @@ export const layer = Layer.effect(
       // chipmate_change start - was `return yield* Effect.ensuring(...)`; report the manual decision to callers
       yield* Effect.ensuring(
         Deferred.await(deferred),
-        Effect.sync(() => {
-          pending.delete(id)
+        Effect.gen(function* () {
+          const removed = pending.delete(id)
+          if (removed && info.metadata?.sideChatDelivery === true) {
+            yield* events.publish(Event.Replied, { sessionID: info.sessionID, requestID: id, reply: "reject" })
+          }
         }),
       )
       return { manual: true } // the user was prompted and replied
@@ -297,6 +300,13 @@ export const layer = Layer.effect(
         yield* Effect.logWarning("skill shell approval refused: requires an interactive human reply", {
           id: input.requestID,
         })
+        return
+      }
+      // chipmate_change end
+
+      // chipmate_change start - explicit, one-time consent for sending model output to the main chat
+      if (existing.info.metadata?.sideChatDelivery === true && input.reply !== "reject" && input.interactive !== true) {
+        yield* Effect.logWarning("侧聊回传需要用户确认", { id: input.requestID })
         return
       }
       // chipmate_change end

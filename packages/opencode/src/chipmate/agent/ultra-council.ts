@@ -214,7 +214,6 @@ export namespace UltraCouncil {
     "webfetch",
     "websearch",
     "codebase_search",
-    "codebase_analysis",
     "semantic_search",
     "document_search",
     "StructuredOutput",

@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test"
-import { SessionOwnership } from "../../src/chipmate/editor-ownership"
+import { Effect } from "effect"
+import { HttpEffect, HttpServerResponse } from "effect/unstable/http"
+import { acquireEditorExecution, registerEditorClientService, SessionOwnership } from "../../src/chipmate/editor-ownership"
+import { disposeMiddleware } from "../../src/server/routes/instance/httpapi/lifecycle"
 
 test("排队请求和子会话保留同一窗口归属，结束后释放全部元数据", () => {
   const ownership = new SessionOwnership()
@@ -31,4 +34,37 @@ test("客户端退出只取消自己的执行，不取消其他窗口", async ()
   first.release()
   expect(ownership.owner("two")).toBe("window-b")
   second.release()
+})
+
+test("续期期间只有存活的发起窗口能经过门禁取消任务", async () => {
+  const keys = ["CHIPMATE_PLATFORM", "CHIPMATE_AI_RELAY_URL"] as const
+  const previous = keys.map((key) => process.env[key])
+  const connected = new Set(["window-a", "window-b"])
+  process.env.CHIPMATE_PLATFORM = "vscode"
+  delete process.env.CHIPMATE_AI_RELAY_URL
+  registerEditorClientService({
+    hasClient: (client) => client === "window-a",
+    connected: (client) => client !== undefined && connected.has(client),
+    onClientLeft: () => undefined,
+  })
+  const release = acquireEditorExecution("session", "window-a", () => {})
+  const handle = HttpEffect.toWebHandler(Effect.succeed(HttpServerResponse.empty({ status: 204 })), disposeMiddleware)
+  const abort = (client: string, session = "session") => handle(new Request(`http://localhost/session/${session}/abort`, {
+    method: "POST",
+    headers: { "x-chipmate-client-id": client },
+  }))
+  try {
+    expect((await abort("window-a")).status).toBe(204)
+    expect((await abort("window-b")).status).toBe(401)
+    expect((await abort("window-a", "other")).status).toBe(401)
+    connected.delete("window-a")
+    expect((await abort("window-a")).status).toBe(401)
+  } finally {
+    release()
+    registerEditorClientService(undefined)
+    keys.forEach((key, index) => {
+      if (previous[index] === undefined) delete process.env[key]
+      else process.env[key] = previous[index]
+    })
+  }
 })

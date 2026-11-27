@@ -1,8 +1,18 @@
+import { readInheritedBody } from "@/chipmate/session/side-chat-body" // chipmate_change
+import { getSnapshot } from "@/chipmate/session/side-chat-history" // chipmate_change
+import { readHistoryBody } from "@/chipmate/session/history-body" // chipmate_change
+import { lastUserAgent } from "@/chipmate/session/history-metadata" // chipmate_change
+import { runInEditor, canAnswerInEditor, requireEditorClient, canCancelInEditor, editorOwner } from "@/chipmate/editor-ownership" // chipmate_change
 import { Image } from "@/image/image" // chipmate_change - classify user image validation defects
 import { busyMessage, isBusy } from "@/chipmate/database/sqlite-error" // chipmate_change
 import { ChipMateSessionHttpApi } from "@/chipmate/server/httpapi/session-fork" // chipmate_change
 import { BlockedError as AgentRequirementError } from "@/chipmate/agent-requirements" // chipmate_change
 import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue" // chipmate_change
+import { promptSubmissionStatus, stopPromptSubmission, submitPrompt } from "@/chipmate/session/prompt-submission" // chipmate_change
+import { acceptCommand } from "@/chipmate/session/command-receipt" // chipmate_change
+import { conversationDiagnostic, traceConversationCancel, tracePromptHttp } from "@/chipmate/session/conversation-diagnostics" // chipmate_change
+import { CommandConflictError } from "@/chipmate/server/httpapi/command-error" // chipmate_change
+import { Database } from "@opencode-ai/core/database/database" // chipmate_change
 import { HistoryMigrationMaintenance } from "@/chipmate/history/maintenance" // chipmate_change
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { ChipMateViewers } from "@/chipmate/presence/service" // chipmate_change
@@ -13,6 +23,7 @@ import { Command } from "@/command"
 import { Permission } from "@/permission"
 import { SessionShare } from "@/share/session"
 import { Session } from "@/session/session"
+import { sideChatCutoff, sideChatKey, sideChatSource } from "@/chipmate/session/side-chat" // chipmate_change
 import { SessionCompaction } from "@/session/compaction"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionPrompt } from "@/session/prompt"
@@ -44,6 +55,8 @@ import {
   ViewedPayload, // chipmate_change
 } from "../groups/session"
 import { PermissionNotFoundError } from "../errors"
+import { ConflictError } from "../errors" // chipmate_change
+import { InvalidRequestError } from "../errors" // chipmate_change
 import * as SessionError from "./session-errors"
 
 const tryParseJson = (text: string) =>
@@ -68,6 +81,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const events = yield* EventV2Bridge.Service
     const viewers = yield* ChipMateViewers.Service // chipmate_change
     const scope = yield* Scope.Scope
+    const { db } = yield* Database.Service // chipmate_change
 
     const list = Effect.fn("SessionHttpApi.list")(function* (ctx: { query: typeof ListQuery.Type }) {
       return yield* session.list({
@@ -131,7 +145,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       }
       yield* requireSession(ctx.params.sessionID)
       if (ctx.query.limit === undefined || ctx.query.limit === 0) {
-        return yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
+        return yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID, ownOnly: ctx.query.ownOnly === "true" }))
       }
 
       const page = yield* SessionError.mapStorageNotFound(
@@ -139,6 +153,8 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
           sessionID: ctx.params.sessionID,
           limit: ctx.query.limit,
           before: ctx.query.before,
+          bodyLimit: ctx.query.bodyLimit, // chipmate_change
+          ownOnly: ctx.query.ownOnly === "true", // chipmate_change
         }),
       )
       if (!page.cursor) return page.items
@@ -168,6 +184,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
 
     const create = Effect.fn("SessionHttpApi.create")(function* (ctx: { payload?: Session.CreateInput }) {
       HistoryMigrationMaintenance.assertAvailable() // chipmate_change - reject new work while local history maintenance owns the database
+      if (ctx.payload?.metadata && sideChatKey in ctx.payload.metadata) return yield* new HttpApiError.BadRequest({}) // chipmate_change
       return yield* shareSvc.create(ctx.payload)
     })
 
@@ -232,18 +249,47 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       const completed = yield* SessionError.mapFork(Session.findCompletedFork(input))
       if (completed) return completed
       yield* SessionError.mapBusy(runState.assertNotBusy(ctx.params.sessionID))
-      return yield* SessionError.mapFork(
-        session.fork(input),
-      ).pipe(
+      return yield* SessionError.mapFork(session.fork(input)).pipe(
         Effect.catchTag("NotFoundError", (error) => SessionError.mapStorageNotFound(Effect.fail(error))),
       )
       // chipmate_change end
     })
 
+    // chipmate_change start - permit a snapshot while the source turn is active
+    const sideChat = Effect.fn("SessionHttpApi.sideChat")(function* (ctx: {
+      params: { sessionID: SessionID }
+      payload: { operationID?: string }
+    }) {
+      const started = performance.now()
+      HistoryMigrationMaintenance.assertAvailable()
+      const original = yield* requireSession(ctx.params.sessionID)
+      if (original.time.archived) return yield* new InvalidRequestError({ message: "主会话已归档" })
+      const input = { sessionID: ctx.params.sessionID, operationID: ctx.payload.operationID ?? crypto.randomUUID(), sideConversation: true } as const
+      const completed = yield* SessionError.mapFork(Session.findCompletedFork(input))
+      if (completed) return completed
+      const side = yield* SessionError.mapFork(session.fork(input)).pipe(
+        Effect.catchTag("NotFoundError", (error) => SessionError.mapStorageNotFound(Effect.fail(error))),
+      )
+      conversationDiagnostic("side-created", {
+        operationId: input.operationID, sessionID: side.id, parentSessionID: original.id,
+        elapsed: performance.now() - started,
+      })
+      return side
+    })
+    // chipmate_change end
+
     const forkRaw = ChipMateSessionHttpApi.forkRaw(fork) // chipmate_change - carry upstream bodyless full-session fork support
 
     const abort = Effect.fn("SessionHttpApi.abort")(function* (ctx: { params: { sessionID: SessionID } }) {
-      yield* promptSvc.cancel(ctx.params.sessionID)
+      // chipmate_change start - preserve the optional correlation across the host/CLI boundary
+      const request = yield* HttpServerRequest.HttpServerRequest
+      const { sessionID } = ctx.params
+      yield* traceConversationCancel({
+        sessionID,
+        operationId: request.headers["x-chipmate-cancel-operation"],
+        messageID: request.headers["x-chipmate-cancel-message"],
+      }, promptSvc.cancel(sessionID))
+      // chipmate_change end
       return true
     })
 
@@ -288,22 +334,34 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof SummarizePayload.Type
     }) {
       HistoryMigrationMaintenance.assertAvailable() // chipmate_change
-      yield* revertSvc.cleanup(yield* requireSession(ctx.params.sessionID))
-      const messages = yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
       const defaultAgent = yield* agentSvc.defaultAgent()
-      const currentAgent = messages.findLast((message) => message.info.role === "user")?.info.agent ?? defaultAgent
-
-      yield* compactSvc.create({
-        sessionID: ctx.params.sessionID,
-        agent: currentAgent,
-        model: {
-          providerID: ctx.payload.providerID,
-          modelID: ctx.payload.modelID,
+      const currentAgent = (yield* lastUserAgent(ctx.params.sessionID)) ?? defaultAgent // chipmate_change
+      // chipmate_change start - 精简也占用同一队列，收尾期间的新输入不能加入旧执行器后被遗漏
+      const messageID = MessageID.ascending()
+      return yield* ChipMateSessionPromptQueue.enqueue(
+        ctx.params.sessionID,
+        messageID,
+        Effect.gen(function* () {
+          yield* revertSvc.cleanup(yield* requireSession(ctx.params.sessionID))
+          yield* compactSvc.create({
+            sessionID: ctx.params.sessionID,
+            messageID,
+            agent: currentAgent,
+            model: { providerID: ctx.payload.providerID, modelID: ctx.payload.modelID },
+            auto: ctx.payload.auto ?? false,
+          })
+          yield* promptSvc.loop({ sessionID: ctx.params.sessionID })
+          return true
+        }),
+        Effect.succeed(false),
+        Effect.void,
+        {
+          stopRequested: Effect.succeed(false),
+          stopped: Effect.void,
+          stop: runState.cancel(ctx.params.sessionID, false),
         },
-        auto: ctx.payload.auto ?? false,
-      })
-      yield* promptSvc.loop({ sessionID: ctx.params.sessionID })
-      return true
+      )
+      // chipmate_change end
     })
 
     const prompt = Effect.fn("SessionHttpApi.prompt")(function* (ctx: {
@@ -314,10 +372,14 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       yield* requireSession(ctx.params.sessionID)
       const message = yield* promptSvc
         .prompt({ ...ctx.payload, sessionID: ctx.params.sessionID } as unknown as SessionPrompt.PromptInput) // chipmate_change
+        .pipe(runInEditor(ctx.params.sessionID, promptSvc.cancel(ctx.params.sessionID))) // chipmate_change
         .pipe(
           // chipmate_change start - reject only typed user image validation defects as request errors
-          Effect.catchCause((cause) => {
+          Effect.catchCause((cause): Effect.Effect<never, HttpApiError.BadRequest | ConflictError> => {
             const error = Cause.squash(cause)
+            if (AgentRequirementError.isInstance(error)) {
+              return Effect.fail(new ConflictError({ message: error.data.message, resource: "agent-requirements" }))
+            }
             if (
               error instanceof Image.InvalidDataUrlError ||
               error instanceof Image.DecodeError ||
@@ -338,35 +400,83 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PromptPayload.Type
     }) {
       HistoryMigrationMaintenance.assertAvailable() // chipmate_change
-      yield* requireSession(ctx.params.sessionID)
-      yield* promptSvc
-        .prompt({ ...ctx.payload, sessionID: ctx.params.sessionID } as unknown as SessionPrompt.PromptInput)
-        .pipe(
-          Effect.catchCause((cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.void // chipmate_change - Stop is not an error
-            return Effect.gen(function* () {
-              const error = Cause.squash(cause)
-              // chipmate_change start - keep SQLite lock failures out of local CLI logs
-              const busy = isBusy(error)
-              if (busy) {
-                yield* Effect.logWarning("prompt_async database busy", { sessionID: ctx.params.sessionID })
-              }
-              if (!busy) yield* Effect.logError("prompt_async failed", { sessionID: ctx.params.sessionID, cause })
-              // chipmate_change end
-              yield* events.publish(Session.Event.Error, {
-                sessionID: ctx.params.sessionID,
-                error: AgentRequirementError.isInstance(error)
-                  ? error.toObject()
-                  : busy // chipmate_change
-                    ? new NamedError.Unknown({ message: busyMessage }).toObject() // chipmate_change
-                    : new NamedError.Unknown({ message: Cause.pretty(cause) }).toObject(), // chipmate_change
-              })
-            })
-          }),
-          Effect.forkIn(scope, { startImmediately: true }),
-        )
+      // chipmate_change start - a side snapshot must finish before accepting input
+      const sessionInfo = yield* requireSession(ctx.params.sessionID)
+      if (sideChatSource(sessionInfo.metadata) && !sideChatCutoff(sessionInfo.metadata)) {
+        return yield* new HttpApiError.BadRequest({})
+      }
+      // chipmate_change end
+      // chipmate_change start - retain legacy 204 and opt in to a proof of complete persistence
+      const sessionID = ctx.params.sessionID
+      const messageID = ctx.payload.messageID ?? MessageID.ascending()
+      const input = { ...ctx.payload, messageID, sessionID } as unknown as SessionPrompt.PromptInput
+      const owned = runInEditor(sessionID, promptSvc.cancel(sessionID))
+      const reject = (cause: Cause.Cause<unknown>) => Effect.gen(function* () {
+        if (Cause.hasInterruptsOnly(cause)) return
+        const error = Cause.squash(cause)
+        const busy = isBusy(error)
+        if (busy) yield* Effect.logWarning("prompt_async database busy", { sessionID })
+        if (!busy) yield* Effect.logError("prompt_async failed", { sessionID, cause })
+        yield* events.publish(Session.Event.Error, {
+          sessionID,
+          messageID,
+          error: AgentRequirementError.isInstance(error)
+            ? error.toObject()
+            : busy
+              ? new NamedError.Unknown({ message: busyMessage }).toObject()
+              : new NamedError.Unknown({ message: Cause.pretty(cause) }).toObject(),
+        })
+      }).pipe(Effect.asVoid)
+      const request = yield* HttpServerRequest.HttpServerRequest
+      if (ctx.payload.messageID) {
+        const submit = submitPrompt(db, events, scope, { sessionID, messageID }, ctx.payload,
+          (submission) => owned(promptSvc.prompt(input, submission)), reject)
+        if (request.headers["x-chipmate-prompt-receipt"] === "1") {
+          yield* requireEditorClient()
+          const result = yield* submit
+          return HttpServerResponse.empty({
+            status: 204,
+            headers: {
+              "x-chipmate-prompt-state": result.state,
+              "x-chipmate-prompt-saved": result.saved ? "1" : "0",
+            },
+          })
+        }
+        yield* submit.pipe(Effect.catchCause(reject), Effect.forkIn(scope, { startImmediately: true }))
+      } else {
+        yield* owned(promptSvc.prompt(input)).pipe(Effect.catchCause(reject), Effect.forkIn(scope, { startImmediately: true }))
+      }
+      // chipmate_change end
       return HttpApiSchema.NoContent.make()
+    }, tracePromptHttp) // chipmate_change
+
+    // chipmate_change start
+    const promptReceipt = Effect.fn("SessionHttpApi.promptReceipt")(function* (ctx: {
+      params: { sessionID: SessionID; messageID: MessageID }
+    }) {
+      yield* requireSession(ctx.params.sessionID)
+      yield* requireEditorClient()
+      return yield* promptSubmissionStatus(db, ctx.params)
     })
+    const stopPrompt = Effect.fn("SessionHttpApi.stopPromptSubmission")(function* (ctx: {
+      params: { sessionID: SessionID; messageID: MessageID }
+    }) {
+      const request = yield* HttpServerRequest.HttpServerRequest
+      yield* requireSession(ctx.params.sessionID)
+      if (editorOwner(ctx.params.sessionID)) {
+        if (!canCancelInEditor(ctx.params.sessionID, request.headers["x-chipmate-client-id"]))
+          return yield* new HttpApiError.BadRequest({})
+      } else yield* requireEditorClient()
+      return yield* traceConversationCancel({
+        ...ctx.params, operationId: request.headers["x-chipmate-cancel-operation"],
+      }, stopPromptSubmission(db, ctx.params), (result) => {
+        if (result.state === "stopped") return "目标执行已停止"
+        if (result.state === "stopping") return "已保存停止意图"
+        if (result.state === "finished") return "目标已结束"
+        return "未确认目标停止"
+      })
+    })
+    // chipmate_change end
 
     const command = Effect.fn("SessionHttpApi.command")(function* (ctx: {
       params: { sessionID: SessionID }
@@ -374,9 +484,21 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       HistoryMigrationMaintenance.assertAvailable() // chipmate_change
       yield* requireSession(ctx.params.sessionID)
-      return yield* promptSvc
-        .command({ ...ctx.payload, sessionID: ctx.params.sessionID })
-        .pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+      // chipmate_change start - keep one durable receipt for the entire synchronous command
+      const input = { ...ctx.payload, sessionID: ctx.params.sessionID }
+      const run = promptSvc.command(input).pipe(runInEditor(input.sessionID, promptSvc.cancel(input.sessionID)))
+      if (!input.messageID) return yield* run.pipe(Effect.mapError(() => new HttpApiError.BadRequest({})))
+      yield* requireEditorClient()
+      return yield* acceptCommand(db, scope, { ...input, messageID: input.messageID }, run).pipe(
+        Effect.mapError(({ code }) => {
+          if (code === "command_failed") return new HttpApiError.BadRequest({})
+          return new CommandConflictError({
+            code,
+            message: code === "command_id_conflict" ? "同一消息编号已关联其他命令" : "命令结果未确认，请查看原会话",
+          })
+        }),
+      )
+      // chipmate_change end
     })
 
     const shell = Effect.fn("SessionHttpApi.shell")(function* (ctx: {
@@ -385,7 +507,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       HistoryMigrationMaintenance.assertAvailable() // chipmate_change
       yield* requireSession(ctx.params.sessionID)
-      return yield* SessionError.mapBusy(promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID }))
+      return yield* SessionError.mapBusy(promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID })).pipe(runInEditor(ctx.params.sessionID, promptSvc.cancel(ctx.params.sessionID))) // chipmate_change
     })
 
     const revert = Effect.fn("SessionHttpApi.revert")(function* (ctx: {
@@ -406,6 +528,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof PermissionResponsePayload.Type
     }) {
       yield* requireSession(ctx.params.sessionID)
+      // chipmate_change start
+      const requested = (yield* permissionSvc.list()).find((item) => item.id === ctx.params.permissionID)
+      if (requested && (requested.sessionID !== ctx.params.sessionID || !(yield* canAnswerInEditor(requested.sessionID))))
+        return yield* Effect.fail(new PermissionNotFoundError({ requestID: ctx.params.permissionID, message: "审批请求不属于当前窗口" }))
+      // chipmate_change end
       yield* permissionSvc.reply({ requestID: ctx.params.permissionID, reply: ctx.payload.response }).pipe(
         Effect.catchTag("Permission.NotFoundError", (error) =>
           Effect.fail(
@@ -459,6 +586,11 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       ) {
         return yield* new HttpApiError.BadRequest({})
       }
+      // chipmate_change start - inherited history is read-only and shares source IDs
+      if ((yield* getSnapshot(ctx.params.sessionID)) && !(yield* session.getPart(ctx.params))) {
+        return yield* new HttpApiError.BadRequest({})
+      }
+      // chipmate_change end
       return yield* session.updatePart(payload)
     })
 
@@ -477,18 +609,26 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("todo", todo)
       .handle("diff", diff)
       .handle("messages", messages)
+      .handle("bodyChunk", (ctx) => SessionError.mapStorageNotFound(
+        readHistoryBody({ ...ctx.params, ...ctx.query }).pipe(
+          Effect.catchTag("NotFoundError", (error) => readInheritedBody({ ...ctx.params, ...ctx.query }, error)),
+        ),
+      )) // chipmate_change
       .handle("message", message)
       .handleRaw("create", createRaw)
       .handle("remove", remove)
       .handle("update", update)
       .handleRaw("fork", forkRaw) // chipmate_change - carry upstream bodyless full-session fork support
+      .handle("sideChat", sideChat) // chipmate_change
       .handle("abort", abort)
-      .handle("init", init)
+      .handle("init", (ctx) => init(ctx).pipe(runInEditor(ctx.params.sessionID, promptSvc.cancel(ctx.params.sessionID)))) // chipmate_change
       .handle("share", share)
       .handle("unshare", unshare)
-      .handle("summarize", summarize)
+      .handle("summarize", (ctx) => summarize(ctx).pipe(runInEditor(ctx.params.sessionID, promptSvc.cancel(ctx.params.sessionID)))) // chipmate_change
       .handle("prompt", prompt)
       .handle("promptAsync", promptAsync)
+      .handle("promptSubmission", promptReceipt) // chipmate_change
+      .handle("stopPromptSubmission", stopPrompt) // chipmate_change
       .handle("command", command)
       .handle("shell", shell)
       .handle("revert", revert)

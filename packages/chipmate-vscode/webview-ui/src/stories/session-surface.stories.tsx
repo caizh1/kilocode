@@ -4,6 +4,7 @@ import type { Meta, StoryObj } from "storybook-solidjs-vite"
 import { createSignal, onMount, type Component } from "solid-js"
 import { ChatView } from "../components/chat"
 import { SessionSurfaceProvider, useSessionSurface } from "../context/session-surface"
+import { SessionProvider, useSession } from "../context/session"
 import type { ChatSurfaceKind, SessionSurfacePhase } from "../../../src/shared/session-surface"
 import { StoryProviders } from "./StoryProviders"
 
@@ -57,6 +58,12 @@ const SurfaceFixture: Component<{
     })
   })
   return <ChatView />
+}
+
+const BoundSurfaceFixture: Component = () => {
+  const session = useSession()
+  onMount(() => session.setCurrentSessionID(key.id))
+  return <SurfaceFixture kind="sidebar" phase="sidebar" owner />
 }
 
 const DraftSwitchBarrierFixture: Component = () => {
@@ -179,4 +186,9 @@ export const DeletedMain: Story = { args: { kind: "main-editor", phase: "deleted
 export const DraftSwitchBarrier: Story = {
   args: { kind: "sidebar", phase: "sidebar", owner: true },
   render: () => <DraftSwitchBarrierFixture />,
+}
+
+
+export const SideChatHost: Story = {
+  render: () => <SessionProvider><BoundSurfaceFixture /></SessionProvider>,
 }

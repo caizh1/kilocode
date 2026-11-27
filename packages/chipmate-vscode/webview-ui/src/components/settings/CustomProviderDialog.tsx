@@ -10,10 +10,7 @@ import { TextField } from "@chipmate/chipmate-ui/text-field"
 import { showToast } from "@chipmate/chipmate-ui/toast"
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, type Component } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
-import {
-  activateQuickAutocomplete,
-  shouldActivateQuickAutocomplete,
-} from "../../context/autocomplete-settings"
+import { activateQuickAutocomplete, shouldActivateQuickAutocomplete } from "../../context/autocomplete-settings"
 import { useConfig } from "../../context/config"
 import { useLanguage } from "../../context/language"
 import { useProvider } from "../../context/provider"
@@ -31,6 +28,7 @@ import {
 import {
   CUSTOM_PROVIDER_PACKAGE,
   isCustomProviderPackage,
+  isDeepSeekV41Model,
   type CustomProviderPackage,
 } from "../../../../src/shared/provider-model"
 import { ModelCard } from "./CustomProviderModelCard"
@@ -171,7 +169,8 @@ function initModels(cfg: ProviderConfig | undefined, placeholder = true): ModelE
     return {
       id,
       name: raw.name ?? id,
-      reasoning: raw.reasoning ?? false,
+      reasoning:
+        raw.reasoning ?? ((cfg.npm ?? CUSTOM_PROVIDER_PACKAGE) === CUSTOM_PROVIDER_PACKAGE && isDeepSeekV41Model(id)),
       supportsImages: input.includes("image"),
       modalities,
       variants: Object.entries(raw.variants ?? {}).map(parseVariant),
@@ -218,16 +217,11 @@ function resolveAuth(existing: ExistingProvider | undefined, states: Record<stri
   return states[existing.providerID]
 }
 
-function formModels(
-  existing: ExistingProvider | undefined,
-  defaults: InternalOfflineProviderDefaults | undefined,
-  internal: boolean,
-) {
+function formModels(existing: ExistingProvider | undefined, internal: boolean) {
   if (existing) {
     const visible = partitionExistingModels(existing, internal).visible
     return initModels({ ...existing.config, models: visible }, false)
   }
-  if (defaults) return [createReasoningModel(defaults.modelID)]
   return initModels(undefined)
 }
 
@@ -244,7 +238,7 @@ function initForm(
     npm: isCustomProviderPackage(npm) ? npm : CUSTOM_PROVIDER_PACKAGE,
     baseURL: (existing?.config?.options as { baseURL?: string } | undefined)?.baseURL ?? defaults?.baseURL ?? "",
     apiKey: resolveCustomProviderKey(auth),
-    models: formModels(existing, defaults, internal),
+    models: formModels(existing, internal),
     headers: initHeaders(existing?.config),
     saving: false,
   }
@@ -281,7 +275,9 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
 
   const auth = resolveAuth(props.existing, provider.authStates())
   const hiddenModels = partitionExistingModels(props.existing, internal).hidden
-  const [form, setForm] = createStore<FormState>(initForm(props.existing, auth, defaults, internal))
+  const initial = initForm(props.existing, auth, defaults, internal)
+  const original = structuredClone(initial)
+  const [form, setForm] = createStore<FormState>(initial)
 
   const [errors, setErrors] = createStore<FormErrors>({
     providerID: undefined,
@@ -352,6 +348,11 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
   const [fetchURL, setFetchURL] = createSignal(form.baseURL)
   const [fetchKey, setFetchKey] = createSignal("")
   let fetchVersion = 0
+  let unsubscribe: (() => void) | undefined
+  onCleanup(() => {
+    fetchVersion++
+    unsubscribe?.()
+  })
 
   createEffect(() => {
     const npm = fetchPackage()
@@ -359,18 +360,25 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
     const key = fetchKey()
     void key // subscribe to key changes without using the value here
 
-    // Clear previous results whenever URL or key changes
+    // 输入变化立即废弃旧响应，包括清空密钥和改为无效地址的情况。
+    fetchVersion++
+    unsubscribe?.()
+    unsubscribe = undefined
+    setFetching(false)
     setFetchedModels(undefined)
     setFetchError(undefined)
     setFetchStatus(undefined)
     setQuickModel(undefined)
     setQuickAutocomplete(undefined)
     setSearch("")
+    if (quick()) {
+      setForm("models", [])
+      setErrors("models", [])
+    }
 
     if (npm === "@ai-sdk/anthropic" || !/^https?:\/\//.test(url.trim())) return
-    if (quick() && !key.trim() && !props.existing) return
+    if (quick() && !key.trim() && (!props.existing || apiTouched())) return
 
-    fetchVersion++
     const version = fetchVersion
     const timer = setTimeout(() => {
       if (version === fetchVersion) doFetch()
@@ -393,7 +401,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
     // reaches it. Send the providerID so the extension can authenticate the
     // fetch with the stored key (#10139). Anything typed into the field
     // (a key or {env:VAR} syntax) takes precedence.
-    const providerID = !raw && props.existing ? props.existing.providerID : undefined
+    const providerID = !raw && !apiTouched() && props.existing ? props.existing.providerID : undefined
     const policyProviderID = form.providerID.trim()
     const policyProviderName = form.name.trim()
     const existing = new Set(form.models.map((m) => m.id.trim().toLowerCase()).filter(Boolean))
@@ -406,12 +414,15 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
     // Bump version so any in-flight response from a previous fetch is ignored
     fetchVersion++
     const version = fetchVersion
+    unsubscribe?.()
 
     setFetching(true)
     setFetchError(undefined)
     setFetchedModels(undefined)
     setFetchStatus(undefined)
     setSearch("")
+    setQuickModel(undefined)
+    setQuickAutocomplete(undefined)
 
     const rid = crypto.randomUUID()
 
@@ -419,6 +430,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
       if (msg.type !== "customProviderModelsFetched") return
       if (!("requestId" in msg) || msg.requestId !== rid) return
       unsub()
+      if (unsubscribe === unsub) unsubscribe = undefined
 
       // Stale response — a newer fetch was triggered while this one was in-flight
       if (version !== fetchVersion) return
@@ -449,12 +461,12 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
 
       if (quick() && defaults) {
         const resolved = resolveQuickModels(models, defaults.modelID, defaults.autocompleteModelID)
-        const exact = resolved.exact
+        const model = resolved.exact ?? resolved.candidates[0]
         setQuickAutocomplete(resolved.autocomplete)
-        if (exact) {
+        if (model) {
           const qwen = resolved.autocomplete
           const configured = [
-            createReasoningModel(exact.id, exact.name || exact.id),
+            createReasoningModel(model.id, model.name || model.id),
             ...(qwen ? [createAutocompleteModel(qwen.id, qwen.name || qwen.id)] : []),
           ]
           setForm("models", configured)
@@ -462,19 +474,16 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
             "models",
             configured.map(() => ({ variants: [] })),
           )
-          setQuickModel(exact)
-          setFetchStatus(language.t("provider.custom.quick.models.verified"))
+          setQuickModel(model)
+          setFetchStatus(language.t("provider.custom.quick.models.selected", { model: model.id }))
+          if (resolved.candidates.length > 1) {
+            setSelected(new Set([model.id]))
+            setFetchedModels(resolved.candidates)
+          }
           return
         }
 
-        const candidates = resolved.candidates
-        if (candidates.length === 0) {
-          setFetchError(language.t("provider.custom.quick.models.missing"))
-          return
-        }
-        setSelected(new Set<string>())
-        setFetchedModels(candidates)
-        setFetchStatus(language.t("provider.custom.quick.models.choose"))
+        setFetchError(language.t("provider.custom.quick.models.missing"))
         return
       }
 
@@ -490,6 +499,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
       setSelected(new Set(fresh.map((m) => m.id)))
       setFetchedModels(fresh)
     })
+    unsubscribe = unsub
 
     vscode.postMessage({
       type: "fetchCustomProviderModels",
@@ -506,6 +516,7 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
   function toggleModel(id: string) {
     if (quick()) {
       setSelected((value) => (value.has(id) ? new Set<string>() : new Set([id])))
+      setQuickModel(undefined)
       return
     }
     const next = new Set(selected())
@@ -557,16 +568,13 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
       return
     }
 
-    const result = mergeDiscoveredModels(form.models, picked)
+    const result = mergeDiscoveredModels(form.models, picked, form.npm)
     const merged = result.models
     const toAdd = result.added
 
     if (toAdd.length > 0) {
       setForm("models", reconcile(merged))
-      setErrors(
-        "models",
-        reconcile(merged.map((m) => ({ variants: m.variants.map(() => ({})) }))),
-      )
+      setErrors("models", reconcile(merged.map((m) => ({ variants: m.variants.map(() => ({})) }))))
       queueMicrotask(() => modelList?.scrollIntoView({ behavior: "smooth", block: "start" }))
     }
 
@@ -661,9 +669,9 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
     setErrors("models", mi, "variants", (v) => (v ?? []).filter((_, i) => i !== vi))
   }
 
-  function validate() {
-    const output = validateCustomProvider({
-      form,
+  function validate(value = form, keyChanged = apiTouched()) {
+    return validateCustomProvider({
+      form: value,
       t: language.t,
       editing: editing(),
       disabledProviders: config().disabled_providers ?? [],
@@ -671,10 +679,8 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
       existingEnv: props.existing?.config?.env,
       existingBaseURL: (props.existing?.config?.options as { baseURL?: string } | undefined)?.baseURL,
       existingHasCredential: auth === "api" || !!props.existing?.config?.env?.length,
-      apiKeyChanged: apiTouched(),
+      apiKeyChanged: keyChanged,
     })
-    setErrors(reconcile(output.errors))
-    return output.result
   }
 
   function save(e: SubmitEvent) {
@@ -682,7 +688,9 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
     if (form.saving) return
     if (quick() && !quickModel()) return
 
-    const result = validate()
+    const checked = validate()
+    setErrors(reconcile(checked.errors))
+    const result = checked.result
     if (!result) return
     const active = quick() ? quickModel() : undefined
     const autocomplete = quick() ? quickAutocomplete() : undefined
@@ -690,6 +698,10 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
       ...result.config,
       models: restoreInternalHiddenModels(result.config.models, hiddenModels),
     }
+    const before = editing() ? validate(original, false).result?.config : undefined
+    const label = before && before.name === result.name ? "unchanged" :
+      before && !active && !apiTouched() &&
+      JSON.stringify({ ...before, name: result.name }) === JSON.stringify(result.config) ? "only" : undefined
 
     setForm("saving", true)
 
@@ -700,6 +712,8 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
         config: savedConfig,
         apiKey: apiTouched() ? result.key : undefined,
         apiKeyChanged: apiTouched(),
+        label,
+        ...(before ? { baseline: { ...before, models: restoreInternalHiddenModels(before.models, hiddenModels) } } : {}),
         ...(active ? { activateModelID: active.id } : {}),
       },
       {
@@ -784,7 +798,11 @@ const CustomProviderDialog = (props: CustomProviderDialogProps) => {
         <div style={{ padding: "0 10px", display: "flex", gap: "16px", "align-items": "center" }}>
           <ProviderIcon id="synthetic" width={20} height={20} />
           <div
-            style={{ "font-size": "var(--chipmate-font-size-16)", "font-weight": "500", color: "var(--vscode-foreground)" }}
+            style={{
+              "font-size": "var(--chipmate-font-size-16)",
+              "font-weight": "500",
+              color: "var(--vscode-foreground)",
+            }}
           >
             {editing() ? language.t("provider.custom.edit.title") : language.t("provider.custom.title")}
           </div>

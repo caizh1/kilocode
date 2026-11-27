@@ -9,12 +9,13 @@ export type ImageModel = {
 }
 
 type ImageModelsContextValue = {
+  load?: () => void
   models: Accessor<ImageModel[]>
 }
 
 export const ImageModelsContext = createContext<ImageModelsContextValue>()
 
-export const ImageModelsProvider: ParentComponent = (props) => {
+export const ImageModelsProvider: ParentComponent<{ onDemand?: boolean }> = (props) => {
   const vscode = useVSCode()
   const [models, setModels] = createSignal<ImageModel[]>([])
 
@@ -25,15 +26,18 @@ export const ImageModelsProvider: ParentComponent = (props) => {
     setModels(message.models)
   })
 
-  request()
-
-  // Retry once after a delay in case the backend wasn't ready for the initial request.
-  const retry = setTimeout(request, 3000)
+  let retry: ReturnType<typeof setTimeout> | undefined
+  const load = () => {
+    if (retry !== undefined) return
+    request()
+    retry = setTimeout(request, 3000)
+  }
+  if (!props.onDemand) load()
   onCleanup(() => clearTimeout(retry))
 
   onCleanup(unsubscribe)
 
-  return <ImageModelsContext.Provider value={{ models }}>{props.children}</ImageModelsContext.Provider>
+  return <ImageModelsContext.Provider value={{ models, load }}>{props.children}</ImageModelsContext.Provider>
 }
 
 export function useImageModels(): ImageModelsContextValue {
@@ -41,5 +45,6 @@ export function useImageModels(): ImageModelsContextValue {
   if (!context) {
     throw new Error("useImageModels must be used within an ImageModelsProvider")
   }
+  context.load?.()
   return context
 }

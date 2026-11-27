@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { OpenAI } from "openai"
 import type { IEmbedder, EmbeddingResponse, EmbedderInfo } from "../interfaces/embedder"
 import {
@@ -119,6 +120,7 @@ export class OpenAICompatibleEmbedder implements IEmbedder {
    * @returns Promise resolving to embedding response
    */
   async createEmbeddings(texts: string[], model?: string): Promise<EmbeddingResponse> {
+    const operation = randomUUID()
     const modelToUse = model || this.defaultModelId
 
     // Apply model-specific query prefix if required
@@ -174,7 +176,7 @@ export class OpenAICompatibleEmbedder implements IEmbedder {
       }
 
       if (currentBatch.length > 0) {
-        const batchResult = await this._embedBatchWithRetries(currentBatch, modelToUse)
+        const batchResult = await this._embedBatchWithRetries(currentBatch, modelToUse, operation)
         allEmbeddings.push(...batchResult.embeddings)
         usage.promptTokens += batchResult.usage.promptTokens
         usage.totalTokens += batchResult.usage.totalTokens
@@ -219,12 +221,15 @@ export class OpenAICompatibleEmbedder implements IEmbedder {
     batchTexts: string[],
     model: string,
     signal?: AbortSignal,
+    audit: Record<string, string> = {},
   ): Promise<OpenAIEmbeddingResponse> {
     const response = await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         ...this.headers,
+        ...(process.env.CHIPMATE_PLATFORM === "vscode" ? { "x-chipmate-feature": "indexing/validation" } : {}),
+        ...audit,
         ...(this.apiKey
           ? {
               "api-key": this.apiKey,
@@ -277,6 +282,7 @@ export class OpenAICompatibleEmbedder implements IEmbedder {
   private async _embedBatchWithRetries(
     batchTexts: string[],
     model: string,
+    operation: string,
   ): Promise<{ embeddings: number[][]; usage: { promptTokens: number; totalTokens: number } }> {
     // Use cached value for performance
     const isFullUrl = this.isFullUrl
@@ -287,13 +293,18 @@ export class OpenAICompatibleEmbedder implements IEmbedder {
 
       try {
         let response: OpenAIEmbeddingResponse
+        const audit = process.env.CHIPMATE_PLATFORM === "vscode" ? {
+          "x-chipmate-operation": operation,
+          "x-chipmate-attempt": String(attempts + 1),
+          "x-chipmate-feature": "indexing/embeddings",
+        } : undefined
 
         if (isFullUrl) {
           // Use direct HTTP request for full endpoint URLs
           const ctl = new AbortController()
           const timer = setTimeout(() => ctl.abort(), REMOTE_EMBEDDER_REQUEST_TIMEOUT_MS)
           try {
-            response = await this.makeDirectEmbeddingRequest(this.baseUrl, batchTexts, model, ctl.signal)
+            response = await this.makeDirectEmbeddingRequest(this.baseUrl, batchTexts, model, ctl.signal, audit)
           } finally {
             clearTimeout(timer)
           }
@@ -311,6 +322,7 @@ export class OpenAICompatibleEmbedder implements IEmbedder {
             },
             {
               timeout: REMOTE_EMBEDDER_REQUEST_TIMEOUT_MS,
+              ...(audit ? { headers: audit } : {}),
               maxRetries: 0,
             },
           )) as OpenAIEmbeddingResponse

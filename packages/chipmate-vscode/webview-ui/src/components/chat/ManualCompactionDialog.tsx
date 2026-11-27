@@ -63,25 +63,11 @@ export const ManualCompactionDialog: Component<ManualCompactionDialogProps> = (p
                   <section class="manual-compaction-flow-side">
                     <span class="manual-compaction-flow-label">{language.t("session.compaction.confirm.before")}</span>
                     <strong>{language.t("session.compaction.confirm.beforeDescription")}</strong>
-                    <div class="manual-compaction-flow-icons" aria-hidden="true">
-                      <Icon name="prompt" size="large" />
-                      <Icon name="dot-grid" size="small" />
-                      <Icon name="prompt" size="large" />
-                    </div>
                   </section>
-
-                  <span class="manual-compaction-flow-arrow" aria-hidden="true">
-                    <Icon name="arrow-right" size="large" />
-                  </span>
 
                   <section class="manual-compaction-flow-side">
                     <span class="manual-compaction-flow-label">{language.t("session.compaction.confirm.after")}</span>
                     <strong>{language.t("session.compaction.confirm.afterDescription")}</strong>
-                    <div class="manual-compaction-flow-icons" aria-hidden="true">
-                      <Icon name="file-tree" size="large" />
-                      <Icon name="plus" size="small" />
-                      <Icon name="prompt" size="large" />
-                    </div>
                   </section>
                 </div>
 

@@ -1,4 +1,5 @@
 import { Gzip } from "fflate"
+import { pathError, paxPath, tarPath } from "@chipmate/skill-spec/paths"
 
 const LIMITS = {
   files: 500,
@@ -16,6 +17,7 @@ export interface SkillFolderFile {
   file: File
   name: string
   prefix: string
+  extended: boolean
 }
 
 export interface SkillFolderScan {
@@ -37,6 +39,7 @@ export interface SkillFolderProgress {
 export function scanSkillFolder(input: Iterable<File>): SkillFolderScan {
   const source = [...input]
   if (!source.length) throw new Error("所选文件夹为空。")
+  if (source.length > 10_000) throw new Error("原始文件数量超过 10000 个，请移除本地依赖和无关文件。")
   const roots = new Set(source.map((file) => parts(file)[0]).filter(Boolean))
   if (roots.size !== 1) throw new Error("一次只能选择一个 Skill 文件夹。")
   const root = [...roots][0]!
@@ -47,22 +50,26 @@ export function scanSkillFolder(input: Iterable<File>): SkillFolderScan {
   for (const file of source) {
     const raw = parts(file)
     if (raw[0] !== root || raw.length < 2) throw new Error("文件夹内容缺少稳定的根目录。")
-    const path = raw.slice(1).join("/").normalize("NFC")
+    const path = raw.slice(1).join("/")
     if (raw.some((part) => IGNORES.has(part) || part.startsWith("._"))) {
       ignored.push(path)
       continue
     }
     validate(path)
-    const key = path.toLocaleLowerCase()
+    const key = path.normalize("NFC").toLocaleLowerCase()
     if (seen.has(key)) throw new Error(`存在重复或大小写冲突路径：${path}`)
     seen.add(key)
     if (file.size > LIMITS.fileBytes) throw new Error(`文件超过 10 MiB：${path}`)
     bytes += file.size
     if (bytes > LIMITS.extractedBytes) throw new Error("文件夹展开大小超过 100 MiB。")
-    const target = split(path)
+    const target = tarPath(path)
     files.push({ path, file, ...target })
   }
   if (files.length > LIMITS.files) throw new Error("文件夹内文件数量超过 500 个。")
+  for (const item of files) {
+    const parts = item.path.normalize("NFC").toLocaleLowerCase().split("/").slice(0, -1)
+    if (parts.some((_, index) => seen.has(parts.slice(0, index + 1).join("/")))) throw new Error(`文件与目录路径冲突：${item.path}`)
+  }
   if (!files.some((item) => item.path.toLocaleLowerCase() === "skill.md"))
     throw new Error("所选文件夹根目录必须包含 SKILL.md。")
   files.sort((a, b) => a.path.localeCompare(b.path))
@@ -85,7 +92,13 @@ export async function packSkillFolder(scan: SkillFolderScan, progress?: (value: 
       loaded,
       bytes: scan.bytes,
     })
-    gzip.push(header(item), false)
+    if (item.extended) {
+      const data = paxPath(item.path)
+      gzip.push(header({ name: "PaxHeaders/resource", prefix: "", path: "", size: data.byteLength }, "x"), false)
+      gzip.push(data, false)
+      gzip.push(new Uint8Array((512 - data.byteLength % 512) % 512), false)
+    }
+    gzip.push(header({ ...item, size: item.file.size }), false)
     const reader = item.file.stream().getReader()
     while (true) {
       const part = await reader.read()
@@ -143,6 +156,7 @@ interface DropEntry {
 async function walk(entry: DropEntry, parent: string, files: File[]): Promise<void> {
   const path = parent ? `${parent}/${entry.name}` : entry.name
   if (entry.isFile && entry.file) {
+    if (files.length >= 10_000) throw new Error("原始文件数量超过 10000 个，请减少输入。")
     const file = await new Promise<File>((resolve, reject) => entry.file!(resolve, reject))
     Object.defineProperty(file, "webkitRelativePath", { configurable: true, value: path })
     files.push(file)
@@ -163,43 +177,20 @@ function parts(file: File) {
 }
 
 function validate(path: string) {
-  if (!path || encoder.encode(path).byteLength > LIMITS.pathBytes || path.startsWith("/") || /^[A-Za-z]:/.test(path))
-    throw new Error(`路径无效或过长：${path || "（空路径）"}`)
-  if (
-    path
-      .split("/")
-      .some(
-        (part) =>
-          !part ||
-          part === "." ||
-          part === ".." ||
-          [...part].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127),
-      )
-  )
-    throw new Error(`路径包含不安全字符：${path}`)
+  const error = pathError(path, LIMITS.pathBytes)
+  if (error) throw new Error(`${error}：${path || "（空路径）"}`)
 }
 
-function split(path: string) {
-  if (encoder.encode(path).byteLength <= 100) return { name: path, prefix: "" }
-  const points = [...path.matchAll(/\//g)].map((match) => match.index)
-  for (const point of points.toReversed()) {
-    const prefix = path.slice(0, point)
-    const name = path.slice(point + 1)
-    if (encoder.encode(prefix).byteLength <= 155 && encoder.encode(name).byteLength <= 100) return { name, prefix }
-  }
-  throw new Error(`路径无法写入 USTAR 归档：${path}`)
-}
-
-function header(item: SkillFolderFile) {
+function header(item: { name: string; prefix: string; path: string; size: number }, type = "0") {
   const data = new Uint8Array(512)
   write(data, 0, 100, item.name)
   write(data, 100, 8, oct(item.path.startsWith("scripts/") ? 0o755 : 0o644, 7))
   write(data, 108, 8, oct(0, 7))
   write(data, 116, 8, oct(0, 7))
-  write(data, 124, 12, oct(item.file.size, 11))
+  write(data, 124, 12, oct(item.size, 11))
   write(data, 136, 12, oct(0, 11))
   data.fill(0x20, 148, 156)
-  data[156] = 0x30
+  data[156] = type.charCodeAt(0)
   write(data, 257, 6, "ustar")
   write(data, 263, 2, "00")
   if (item.prefix) write(data, 345, 155, item.prefix)

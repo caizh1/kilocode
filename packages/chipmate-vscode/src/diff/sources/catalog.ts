@@ -36,9 +36,9 @@ export interface WorkspaceBranchesResult {
  * Enumerates and constructs diff sources for a PanelContext.
  */
 export class DiffSourceCatalog implements vscode.Disposable {
-  private readonly sessionFetch: SessionDiffFetch = async ({ sessionID, directory }) => {
+  private readonly sessionFetch: SessionDiffFetch = async ({ sessionID, directory, file, full }) => {
     const client = this.connection.getClient()
-    const { data } = await client.session.diff({ sessionID, directory }, { throwOnError: true })
+    const { data } = await client.session.diff({ sessionID, directory, file, full: full ? "true" : undefined }, { throwOnError: true })
     return data ?? []
   }
 

@@ -31,6 +31,7 @@ function createCtx(
     remove: [] as Array<{ providerID: string }>,
     posts: [] as unknown[],
     config: [] as Array<{ config: Record<string, unknown> }>,
+    transaction: [] as Array<{ operation: string; enable: boolean; providerID: string; credential: unknown; config: Record<string, unknown> }>,
     project: [] as Array<{ config: Record<string, unknown> }>,
     configOptions: [] as Options[],
     setOptions: [] as Options[],
@@ -80,6 +81,16 @@ function createCtx(
         authStatus: async () => ({ data: { authenticated: false } }),
       },
       global: {
+        provider: {
+          save: async (input: (typeof calls.transaction)[number]) => {
+            calls.order.push("provider.save")
+            calls.transaction.push(input)
+            if (error) throw error
+            if (updateError) throw updateError
+            calls.config.push({ config: input.config })
+            return { data: input.config }
+          },
+        },
         config: {
           get: async () => {
             calls.order.push("global.get")
@@ -134,6 +145,70 @@ function createProvider() {
     },
   }
 }
+
+it("只改显示名时提交单字段，保留同时更新的路由与模型", async () => {
+  const current = { ...createProvider(), options: { baseURL: "https://example.com/new-v1" } }
+  const { calls, ctx, setCachedConfig } = createCtx({ provider: { myprovider: current } })
+  await saveCustomProvider(ctx, "req", "myprovider", { ...createProvider(), name: "新名称" },
+    undefined, false, null, setCachedConfig, undefined, "only")
+  expect(calls.order.slice(0, calls.order.indexOf("provider.save"))).toEqual(["global.get"])
+  expect(calls.config).toEqual([{ config: { provider: { myprovider: { name: "新名称" } } } }])
+  expect(calls.transaction[0]?.credential).toEqual({ mode: "preserve" })
+  expect(calls.dispose).toBe(0)
+  expect(calls.set).toEqual([])
+  expect(calls.posts).toContainEqual({ type: "providerConnected", requestId: "req", providerID: "myprovider" })
+})
+
+it("供应商保存正确回读后先通知原表单，模型发现失败仍保留成功结果", async () => {
+  const current = createProvider()
+  for (const label of ["only", "unchanged"] as const) {
+    const { ctx, calls, setCachedConfig } = createCtx({ provider: { myprovider: current } })
+    const receipt = { type: "providerConnected", requestId: "req", providerID: "myprovider" }
+    let acknowledged = false
+    ctx.fetchAndSendProviders = async () => {
+      acknowledged = calls.posts.some((post) => JSON.stringify(post) === JSON.stringify(receipt))
+      throw new Error("隔离模型列表暂不可用")
+    }
+    await saveCustomProvider(ctx, "req", "myprovider", current, undefined, false, null, setCachedConfig, undefined, label)
+    expect(acknowledged).toBe(true)
+    expect(calls.posts).toContainEqual(receipt)
+    expect(calls.posts).not.toContainEqual(expect.objectContaining({ type: "providerActionError" }))
+  }
+})
+
+it("编辑地址时不提交未修改的旧显示名", async () => {
+  const current = { ...createProvider(), name: "新名称" }
+  const { calls, ctx, setCachedConfig } = createCtx({ provider: { myprovider: current } })
+  const next = { ...createProvider(), options: { baseURL: "https://example.com/new-v1" } }
+  await saveCustomProvider(ctx, "req", "myprovider", next, undefined, false, null, setCachedConfig, undefined, "unchanged")
+  expect(calls.config).toHaveLength(1)
+  const providers = calls.config[0]?.config.provider as Record<string, { name?: string; options: { baseURL: string } }>
+  expect(providers.myprovider?.name).toBeUndefined()
+  expect(providers.myprovider?.options.baseURL).toBe(next.options.baseURL)
+})
+
+it("旧表单改模型名只写该字段，不把另一窗口已变更的地址写回", async () => {
+  const baseline = createProvider()
+  const current = { ...baseline, options: { baseURL: "https://other.example.com/new-v1" } }
+  const { calls, ctx, setCachedConfig } = createCtx({ provider: { myprovider: current } })
+  const next = { ...baseline, models: { "model-1": { name: "新模型名称" } } }
+  await saveCustomProvider(ctx, "req", "myprovider", next, undefined, false, null, setCachedConfig,
+    undefined, "unchanged", baseline)
+  expect(calls.config).toEqual([{ config: { provider: { myprovider: { models: { "model-1": { name: "新模型名称" } } } } } }])
+  expect(calls.set).toEqual([])
+})
+
+it("旧表单更新地址时保留另一窗口已修改的模型字段", async () => {
+  const baseline = createProvider()
+  const current = { ...baseline, models: { "model-1": { name: "新模型名称" } } }
+  const { calls, ctx, setCachedConfig } = createCtx({ provider: { myprovider: current } })
+  const next = { ...baseline, options: { baseURL: "https://example.com/new-v1" } }
+  await saveCustomProvider(ctx, "req", "myprovider", next, undefined, false, null, setCachedConfig,
+    undefined, "unchanged", baseline)
+  const providers = calls.config[0]?.config.provider as Record<string, { options: { baseURL: string }; models: object }>
+  expect(providers.myprovider?.models).toBeUndefined()
+  expect(providers.myprovider?.options.baseURL).toBe(next.options.baseURL)
+})
 
 function createSavedProvider() {
   return {
@@ -327,15 +402,15 @@ describe("saveCustomProvider", () => {
     expect(calls).toEqual([{ headers: { "x-chipmate-memory-operation": "custom-provider:abc" } }])
   })
 
-  it("defers config disposal until the single final refresh", async () => {
+  it("一次提交后刷新，并保留运行中的实例", async () => {
     const { ctx, calls, setCachedConfig } = createCtx()
 
     await saveCustomProvider(ctx, "req", "myprovider", createProvider(), undefined, false, null, setCachedConfig)
 
-    expect(calls.configOptions[0]?.headers?.["x-chipmate-defer-instance-dispose"]).toBe("1")
-    expect(calls.configOptions[0]?.headers?.["x-chipmate-memory-operation"]).toMatch(/^custom-provider:/)
-    expect(calls.dispose).toBe(1)
-    expect(calls.order).toEqual(["global.get", "config.get", "global.update", "dispose", "config.get", "providers"])
+    expect(calls.transaction[0]?.operation).toMatch(/^custom-provider:/)
+    expect(calls.transaction).toHaveLength(1)
+    expect(calls.dispose).toBe(0)
+    expect(calls.order).toEqual(["global.get", "config.get", "provider.save", "config.get", "global.get", "providers"])
   })
 
   it("preserves auth when the api key field is unchanged", async () => {
@@ -353,8 +428,8 @@ describe("saveCustomProvider", () => {
 
     await saveCustomProvider(ctx, "req", "myprovider", createProvider(), undefined, true, null, setCachedConfig)
 
-    expect(calls.set).toHaveLength(0)
-    expect(calls.remove).toEqual([{ providerID: "myprovider" }])
+    expect(calls.transaction[0]?.credential).toEqual({ mode: "clear" })
+    expect(calls.remove).toHaveLength(0)
   })
 
   it("凭据保存失败时禁止发布新地址", async () => {
@@ -371,23 +446,11 @@ describe("saveCustomProvider", () => {
 
     await saveCustomProvider(ctx, "req", "myprovider", createProvider(), " sk-test ", true, null, setCachedConfig)
 
+    expect(calls.set).toHaveLength(0)
     expect(calls.remove).toHaveLength(0)
-    expect(calls.set).toEqual([
-      {
-        providerID: "myprovider",
-        auth: { type: "api", key: "sk-test", metadata: { chipmateOrigin: "https://example.com" } },
-      },
-    ])
-    expect(calls.setOptions[0]?.headers?.["x-chipmate-defer-instance-dispose"]).toBe("1")
-    expect(calls.order).toEqual([
-      "global.get",
-      "config.get",
-      "auth.set",
-      "global.update",
-      "dispose",
-      "config.get",
-      "providers",
-    ])
+    expect(calls.transaction).toHaveLength(1)
+    expect(calls.transaction[0]?.credential).toEqual({ mode: "set", key: "sk-test", origin: "https://example.com" })
+    expect(calls.order).toEqual(["global.get", "config.get", "provider.save", "config.get", "global.get", "providers"])
   })
 
   it("rejects a different URL origin when an existing credential is not replaced", async () => {
@@ -440,12 +503,8 @@ describe("saveCustomProvider", () => {
     await saveCustomProvider(ctx, "req", "myprovider", next, "sk-new", true, null, setCachedConfig)
 
     expect(calls.config).toHaveLength(1)
-    expect(calls.set).toEqual([
-      {
-        providerID: "myprovider",
-        auth: { type: "api", key: "sk-new", metadata: { chipmateOrigin: "https://other.example" } },
-      },
-    ])
+    expect(calls.transaction[0]?.credential).toEqual({ mode: "set", key: "sk-new", origin: "https://other.example" })
+    expect(calls.set).toHaveLength(0)
   })
 
   it("activates a saved reasoning model without persisted variants", async () => {
@@ -475,36 +534,15 @@ describe("saveCustomProvider", () => {
       "deepseek-v4-flash",
     )
 
-    expect(calls.config).toHaveLength(2)
-    expect(calls.config[0]).toMatchObject({
-      config: {
-        provider: {
-          chipmate: {
-            models: {
-              "deepseek-v4-flash": { name: "DeepSeek V4 Flash", reasoning: true },
-              "qwen-coder-30b0": { name: "Qwen Coder 30B" },
-            },
-          },
-        },
-      },
+    expect(calls.transaction).toHaveLength(1)
+    expect(calls.transaction[0]).toMatchObject({
+      credential: { mode: "set", key: "sk-test", origin: "https://example.com" },
+      config: { model: "chipmate/deepseek-v4-flash", provider: { chipmate: {
+        models: { "deepseek-v4-flash": { name: "DeepSeek V4 Flash", reasoning: true },
+          "qwen-coder-30b0": { name: "Qwen Coder 30B" } },
+      } } },
     })
-    expect(calls.set).toEqual([
-      {
-        providerID: "chipmate",
-        auth: { type: "api", key: "sk-test", metadata: { chipmateOrigin: "https://example.com" } },
-      },
-    ])
-    expect(calls.config[1]).toEqual({ config: { model: "chipmate/deepseek-v4-flash" } })
-    expect(calls.order).toEqual([
-      "global.get",
-      "config.get",
-      "auth.set",
-      "global.update",
-      "global.update",
-      "dispose",
-      "config.get",
-      "providers",
-    ])
+    expect(calls.dispose).toBe(0)
     expect(calls.posts).toContainEqual({ type: "providerConnected", requestId: "req", providerID: "chipmate" })
   })
 
@@ -571,7 +609,7 @@ describe("saveCustomProvider", () => {
     expect(calls.config.some((call) => "model" in call.config)).toBe(false)
   })
 
-  it("performs the final refresh when activating the saved model fails", async () => {
+  it("提交失败时保留之前的模型和运行状态", async () => {
     const { ctx, calls, setCachedConfig } = createCtx(undefined, undefined, undefined, new Error("activation failed"))
     const config = {
       ...createProvider(),
@@ -595,25 +633,23 @@ describe("saveCustomProvider", () => {
       "deepseek-v4-flash",
     )
 
-    expect(calls.dispose).toBe(1)
-    expect(calls.refresh).toBe(1)
+    expect(calls.transaction).toHaveLength(1)
+    expect(calls.config).toHaveLength(0)
+    expect(calls.dispose).toBe(0)
+    expect(calls.refresh).toBe(0)
     expect(calls.posts).toContainEqual({
-      type: "providerActionError",
-      requestId: "req",
-      providerID: "chipmate",
-      action: "connect",
-      message: "activation failed",
+      type: "providerActionError", requestId: "req", providerID: "chipmate", action: "connect", message: "activation failed",
     })
   })
 
-  it("凭据持久化失败后只刷新原有配置一次", async () => {
+  it("提交失败时不会发出销毁或成功刷新", async () => {
     const { ctx, calls, setCachedConfig } = createCtx(undefined, undefined, new Error("auth failed"))
 
     await saveCustomProvider(ctx, "req", "myprovider", createProvider(), "sk-test", true, null, setCachedConfig)
 
-    expect(calls.dispose).toBe(1)
-    expect(calls.refresh).toBe(1)
-    expect(calls.order).toEqual(["global.get", "config.get", "auth.set", "dispose", "config.get", "providers"])
+    expect(calls.dispose).toBe(0)
+    expect(calls.refresh).toBe(0)
+    expect(calls.order).toEqual(["global.get", "config.get", "provider.save"])
   })
 
   // Regression tests for https://github.com/ChipMate-Org/chipmate/issues/9186
@@ -716,8 +752,9 @@ describe("saveCustomProvider", () => {
 
     await saveCustomProvider(ctx, "req", "myprovider", createProvider(), undefined, false, null, setCachedConfig)
 
-    expect(calls.config).toHaveLength(1)
-    expect(calls.config[0].config.disabled_providers).toEqual(["openai"])
+    expect(calls.transaction).toHaveLength(1)
+    expect(calls.transaction[0]?.enable).toBe(true)
+    expect(calls.config[0].config.disabled_providers).toBeUndefined()
   })
 })
 

@@ -329,8 +329,8 @@ describe("Agent Manager Worktree Actions", () => {
 
   it("forwards the quick-worktree command to immediate creation", () => {
     const source = fs.readFileSync(path.join(ROOT, "src/extension.ts"), "utf-8")
-    const start = source.indexOf('vscode.commands.registerCommand("chipmate.v2.agentManager.quickWorktree"')
-    const end = source.indexOf('vscode.commands.registerCommand("chipmate.v2.agentManager.openWorktree"', start)
+    const start = source.indexOf('registerEnterpriseCommand("chipmate.v2.agentManager.quickWorktree"')
+    const end = source.indexOf('registerEnterpriseCommand("chipmate.v2.agentManager.openWorktree"', start)
     const command = source.slice(start, end)
 
     expect(start).toBeGreaterThanOrEqual(0)
@@ -915,6 +915,10 @@ describe("Agent Manager — provider chain parity with sidebar", () => {
     // which the agent manager already includes in its provider chain.
     "LanguageProvider",
     "DataProvider",
+    // DataBridge 已封装此 Provider，ChatView 也有独立使用时的回退封装。
+    "TurnChangesProvider",
+    // 当前 Manager 不提供手动压缩；该可选上下文默认返回不可用，不会抛错。
+    "ManualCompactionProvider",
     // Agent Manager owns its local session tabs and ChatView only reads this
     // optional context in the standard sidebar/editor webview.
     "LocalTabsProvider",

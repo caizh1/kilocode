@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test"
 import * as vscode from "vscode"
+import { getTerminalContents } from "../../src/services/terminal/context"
 import { registerTerminalActions } from "../../src/services/code-actions/register-terminal-actions"
 
 type Command = (...args: unknown[]) => unknown
@@ -95,4 +96,38 @@ describe("registerTerminalActions", () => {
       { type: "action", action: "focusInput" },
     ])
   })
+})
+
+it("终端菜单与聊天并发采集时原剪贴板只在清理结束后移交", async () => {
+  const state = setup(true)
+  const original = vscode.window.activeTerminal
+  const clipboard = vscode.env.clipboard
+  const copied = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  let value = "原始剪贴板"
+  let count = 0
+  Object.assign(vscode.window, { activeTerminal: {} })
+  Object.assign(vscode.env, { clipboard: { readText: async () => value, writeText: async (text: string) => { value = text } } })
+  api.commands.executeCommand = async (command: string) => {
+    if (!command.endsWith(".copySelection")) return
+    value = ++count === 1 ? "聊天样本\n" : "菜单样本\n"
+    if (count === 1) { copied.resolve(); await resume.promise }
+  }
+  try {
+    const chat = getTerminalContents()
+    await copied.promise
+    const menu = state.commands.get("chipmate.v2.terminalAddToContext")!({})
+    await Bun.sleep(0)
+    expect(count).toBe(1)
+    resume.resolve()
+    expect((await chat).content).toBe("聊天样本")
+    await menu
+    expect(JSON.stringify(state.posts)).toContain("菜单样本")
+    expect(JSON.stringify(state.posts)).not.toContain("原始剪贴板")
+    expect(value).toBe("原始剪贴板")
+  } finally {
+    resume.resolve()
+    Object.assign(vscode.window, { activeTerminal: original })
+    Object.assign(vscode.env, { clipboard })
+  }
 })

@@ -1,0 +1,68 @@
+.text-selection-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 0;
+}
+
+.text-selection-attachment {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 220px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--vscode-widget-border, var(--border-base));
+  border-radius: 8px;
+  background: var(--vscode-editorWidget-background, var(--background-surface));
+}
+
+.text-selection-attachment-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 6px;
+  color: var(--vscode-descriptionForeground, var(--text-weak));
+  font-size: 12px;
+}
+
+.text-selection-attachment-header > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+
+.text-selection-attachment-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  text-align: start;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  margin: 0 8px 8px;
+  padding: 0;
+  cursor: pointer;
+}
+
+.text-selection-attachment-preview:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 2px;
+}
+
+.text-selection-attachment-preview:disabled {
+  cursor: default;
+}
+
+.answer-selection-menu [data-slot="context-menu-item"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

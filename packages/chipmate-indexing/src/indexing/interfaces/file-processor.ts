@@ -27,6 +27,7 @@ export type ScanProgressEvent =
     }
 
 export interface ICodeParser {
+  dispose?(): Promise<void>
   parseFile(
     filePath: string,
     options?: {
@@ -67,7 +68,10 @@ export interface IFileWatcher extends Disposable {
   updateBatchSegmentThreshold(newThreshold: number): void
   setCollecting(collecting: boolean): void
   enqueueSyntheticEvents?(events: WatcherSyntheticEvent[]): void
+  enqueueSourceChanges?(events: WatcherSyntheticEvent[]): void
   getPendingEventCount?(): number
+  getSourceCheckSequence?(): number
+  pauseCollection?(): Promise<void>
   takeReconciliationRequest?(): boolean
   setMemoryPressure?(pressure: IndexingPressure): void
   setRunContext?(runId: string, meta: import("../rag-checkpoint").RagCheckpointMeta): void
@@ -102,6 +106,7 @@ export interface FileProcessingResult {
 export interface CodeBlock {
   file_path: string
   identifier: string | null
+  embeddingContext?: string
   type: string
   start_line: number
   end_line: number

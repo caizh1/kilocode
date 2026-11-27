@@ -22,6 +22,7 @@
     "./engine": "./src/indexing/index.ts",
     "./design-doc": "./src/design-doc/index.ts",
     "./file-extensions": "./src/file-extensions.ts",
+    "./lancedb-paths": "./src/indexing/vector-store/lancedb-paths.ts",
     "./server": "./src/server/routes.ts",
     "./status": "./src/status.ts"
   },

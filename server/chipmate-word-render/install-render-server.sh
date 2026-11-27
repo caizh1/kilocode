@@ -142,12 +142,6 @@ if [[ -d "$SKILL_MARKET_SEED_ROOT" ]]; then
     node /app/scripts/merge-managed-seeds.mjs /seed /market
 fi
 
-echo "[chipmate-render] merging built-in DeepSeek Harness runtimes into $PACKAGE_ROOT_ON_HOST"
-docker run --rm \
-  -v "$PACKAGE_ROOT_ON_HOST:/packages:rw" \
-  "$IMAGE_REF" \
-  node /app/scripts/merge-runtime-packages.mjs /app/packages/runtimes /packages/runtimes
-
 if [[ ! -f "$SKILL_MARKET_ROOT_ON_HOST/skills.json" ]]; then
   echo "[chipmate-render] initializing empty skill market catalog at $SKILL_MARKET_ROOT_ON_HOST/skills.json"
   printf '{\n  "items": []\n}\n' > "$SKILL_MARKET_ROOT_ON_HOST/skills.json"

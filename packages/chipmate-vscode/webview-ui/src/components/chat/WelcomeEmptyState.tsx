@@ -17,7 +17,7 @@ export const WelcomeEmptyState: Component<WelcomeEmptyStateProps> = (props) => {
   const session = useSession()
   const language = useLanguage()
   const dialog = useDialog()
-  const recent = () => recentSessions(session.sessions())
+  const recent = () => recentSessions(session.sessions().filter((item) => !item.sideChatParent))
 
   return (
     <div class="message-list-empty">

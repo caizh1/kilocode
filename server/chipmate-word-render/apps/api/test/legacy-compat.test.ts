@@ -201,6 +201,12 @@ test("Fastify and the frozen Node server return equivalent legacy contracts", { 
   const fastify = await start(["--import", "tsx", "apps/api/src/start.ts"], value)
   const origins = [legacy.origin, fastify.origin]
   try {
+    const removed = join(value.packages, "runtimes", "deepseek-harness")
+    await mkdir(removed, { recursive: true })
+    await writeFile(join(removed, "manifest.json"), "旧清单")
+    assert.equal((await request(legacy.origin, "/packages/runtimes/deepseek-harness/manifest.json")).status, 404)
+    assert.equal((await request(fastify.origin, "/packages/runtimes/deepseek-harness/manifest.json")).status, 404)
+    assert.equal(await readFile(join(removed, "manifest.json"), "utf8"), "旧清单")
     const cases: Array<[string, RequestInit | undefined]> = [
       ["/health", undefined],
       ["/packages/manifest.json", undefined],

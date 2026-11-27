@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../enterprise-login"
 import * as vscode from "vscode"
 import { snapshotRepository } from "./snapshot"
 import type { ChipMateConnectionService } from "../cli-backend/connection-service"
@@ -35,7 +36,7 @@ export function registerCommitMessageService(
   connectionService: ChipMateConnectionService,
 ): vscode.Disposable[] {
   const running = new Set<string>()
-  const command = vscode.commands.registerCommand(
+  const command = registerEnterpriseCommand(
     "chipmate.v2.generateCommitMessage",
     async (arg?: vscode.SourceControl) => {
       const extension = vscode.extensions.getExtension<GitExtensionExports>("vscode.git")

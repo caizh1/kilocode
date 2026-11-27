@@ -11,9 +11,8 @@ import { SessionProcessor } from "./processor"
 import { Agent } from "@/agent/agent"
 import { Plugin } from "@/plugin"
 import { Config } from "@/config/config"
-import { NotFoundError } from "@/storage/storage"
 
-import { Cause, Effect, Layer, Context, Semaphore } from "effect"
+import { Cause, Effect, Layer, Context } from "effect" // chipmate_change
 import * as DateTime from "effect/DateTime" // chipmate_change
 import { InstanceState } from "@/effect/instance-state"
 import { isOverflow as overflow, usable } from "./overflow"
@@ -23,10 +22,13 @@ import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue"
 import { ChipMateCompactionPayloadRecovery } from "@/chipmate/session/compaction-payload-recovery"
 import { ChipMateCompactionChunks } from "@/chipmate/session/compaction-chunks"
 import { ChipMateCompactionDiagnostics } from "@/chipmate/session/compaction-diagnostics"
+import { colleagueAnchor, colleagueCompactionMaterial, colleagueReplayProof } from "@/chipmate/session/colleague-context"
+import { colleagueSession } from "@/chipmate/session/colleague-history"
 import { ChipMateCompactionStatus } from "@/chipmate/session/compaction-status"
 import { ChipMatePartLifecycle } from "@/chipmate/session/part-lifecycle"
 import { SessionExport } from "@/chipmate/session-export"
 import { ChipMateSession } from "@/chipmate/session"
+import { pruneHistory } from "@/chipmate/session/prune-history"
 // chipmate_change end
 import { RuntimeFlags } from "@/effect/runtime-flags"
 import { EventV2Bridge } from "@/event-v2-bridge"
@@ -160,9 +162,11 @@ export interface Interface {
     sessionID: SessionID
     auto: boolean
     overflow?: boolean
+    rateLimitTurnID?: MessageID // chipmate_change
   }) => Effect.Effect<"continue" | "stop">
   readonly create: (input: {
     sessionID: SessionID
+    messageID?: MessageID // chipmate_change - 手动精简与提示队列使用同一个持久化关联标识
     agent: string
     model: { providerID: ProviderV2.ID; modelID: ModelV2.ID }
     auto: boolean
@@ -279,45 +283,14 @@ const layer = Layer.effect(
       if (reason === "normal" && cfg.compaction?.prune !== true) return
       yield* Effect.logInfo("pruning", { reason })
 
-      const msgs = yield* session
-        .messages({ sessionID: input.sessionID })
-        .pipe(Effect.catchIf(NotFoundError.isInstance, () => Effect.succeed(undefined)))
-      if (!msgs) return
-
-      let total = 0
-      let pruned = 0
-      const toPrune: SessionV1.ToolPart[] = []
-      let turns = 0
-
-      loop: for (let msgIndex = msgs.length - 1; msgIndex >= 0; msgIndex--) {
-        const msg = msgs[msgIndex]
-        if (msg.info.role === "user") turns++
-        if (turns < 2) continue
-        if (msg.info.role === "assistant" && msg.info.summary) break loop
-        for (let partIndex = msg.parts.length - 1; partIndex >= 0; partIndex--) {
-          const part = msg.parts[partIndex]
-          if (part.type !== "tool") continue
-          if (part.state.status !== "completed") continue
-          if (PRUNE_PROTECTED_TOOLS.includes(part.tool)) continue
-          if (part.state.time.compacted) break loop
-          const estimate = Token.estimate(part.state.output)
-          total += estimate
-          if (total <= PRUNE_PROTECT) continue
-          pruned += estimate
-          toPrune.push(part)
-        }
-      }
-
-      yield* Effect.logInfo("found", { pruned, total })
-      if (pruned > PRUNE_MINIMUM) {
-        for (const part of toPrune) {
-          if (part.state.status === "completed") {
-            part.state.time.compacted = Date.now()
-            yield* session.updatePart(part)
-          }
-        }
-        yield* Effect.logInfo("pruned", { reason, count: toPrune.length })
-      }
+      const result = yield* pruneHistory({
+        sessionID: input.sessionID,
+        protect: PRUNE_PROTECT,
+        minimum: PRUNE_MINIMUM,
+        protectedTools: PRUNE_PROTECTED_TOOLS,
+        updatePart: session.updatePart,
+      }).pipe(Effect.provideService(Database.Service, database))
+      yield* Effect.logInfo("pruned", { reason, ...result })
     })
     // chipmate_change end
 
@@ -327,6 +300,7 @@ const layer = Layer.effect(
       sessionID: SessionID
       auto: boolean
       overflow?: boolean
+      rateLimitTurnID?: MessageID // chipmate_change
     }) {
       const parent = input.messages.findLast((m) => m.info.id === input.parentID)
       if (!parent || parent.info.role !== "user") {
@@ -355,7 +329,7 @@ const layer = Layer.effect(
           }
         }
         const hasContent =
-          replay && messages.some((m) => m.info.role === "user" && !m.parts.some((p) => p.type === "compaction"))
+          replay && (colleagueAnchor(messages) || messages.some((m) => m.info.role === "user" && !m.parts.some((p) => p.type === "compaction")))
         if (!hasContent) {
           replay = undefined
           messages = input.messages
@@ -381,8 +355,9 @@ const layer = Layer.effect(
       const prior = completedCompactions(history)
       const hidden = new Set(prior.flatMap((item) => [item.userIndex, item.assistantIndex]))
       const previousSummary = prior.at(-1)?.summary
+      const anchor = colleagueAnchor(history) // chipmate_change
       const selected = yield* select({
-        messages: history.filter((_, index) => !hidden.has(index)),
+        messages: history.filter((message, index) => !hidden.has(index) && message.info.id !== anchor), // chipmate_change
         cfg,
         model,
       })
@@ -393,7 +368,14 @@ const layer = Layer.effect(
         { context: [], prompt: undefined },
       )
       const nextPrompt = compacting.prompt ?? buildPrompt({ previousSummary, context: compacting.context })
-      const msgs = structuredClone(selected.head)
+      // chipmate_change start - 普通精简、超限分块和重试使用同一份有界历史。
+      const material = yield* colleagueCompactionMaterial({
+        history, user: userMessage, prompt: nextPrompt, question: replay,
+        usable: model.limit.context ? usable({ cfg, model, outputTokenMax: flags.outputTokenMax }) : 8192,
+      })
+      const head = material?.message ? [material.message, ...selected.head] : selected.head
+      // chipmate_change end
+      const msgs = structuredClone(head) // chipmate_change
       yield* plugin.trigger("experimental.chat.messages.transform", {}, { messages: msgs })
       const modelMessages = yield* MessageV2.toModelMessagesEffect(msgs, model, {
         stripMedia: true,
@@ -446,12 +428,13 @@ const layer = Layer.effect(
         baseURL: billingProvider.options.baseURL ?? model.api.url,
         apiKey: billingProvider.key ?? billingProvider.options.apiKey,
       }
-      const progressLock = Semaphore.makeUnsafe(1)
+      const progress = ChipMateCompactionStatus.tracker({
+        part: compactionStatus,
+        store: session,
+        turnID: input.rateLimitTurnID,
+      })
       const updateProgress = (value: ChipMateCompactionStatus.Progress) =>
-        progressLock
-          .withPermits(1)(
-            ChipMateCompactionStatus.progress({ part: compactionStatus, value, store: session }).pipe(Effect.asVoid),
-          )
+        progress.report(value)
           .pipe(
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause)
@@ -485,7 +468,7 @@ const layer = Layer.effect(
           })
           const passUser = structuredClone(userMessage)
           passUser.model.variant = effectiveVariant
-          const passHead = structuredClone(selected.head)
+          const passHead = structuredClone(head)
           msg.variant = effectiveVariant
           msg.error = undefined
           msg.finish = undefined
@@ -535,6 +518,7 @@ const layer = Layer.effect(
                 sessionID: input.sessionID,
                 model: passModel,
                 billing,
+                compactionRateLimit: progress.rateLimit,
               })
               const result = yield* ChipMateCompactionPayloadRecovery.process({
                 processor,
@@ -613,6 +597,7 @@ const layer = Layer.effect(
               updateMessage: session.updateMessage,
               updatePart: session.updatePart,
               onProgress: (progress) => updateProgress(progress),
+              onRateLimit: progress.rateLimit,
             }).pipe(Effect.provideService(Database.Service, database))
           }
 
@@ -637,6 +622,7 @@ const layer = Layer.effect(
               updateMessage: session.updateMessage,
               updatePart: session.updatePart,
               onProgress: (progress) => updateProgress(progress),
+              onRateLimit: progress.rateLimit,
               replay: replayResult,
             }).pipe(Effect.provideService(Database.Service, database))
             if (compacted.kind !== "success") {
@@ -781,7 +767,11 @@ const layer = Layer.effect(
         phase: "committing",
       })
       const result = pass.outcome.value
+      // 将原问题和重放编号绑定到实际提交的摘要，重复精简仍能回查同一份原文。
+      const original = replay?.info.id
       replay = result.replay
+      const replayID = replay && input.auto ? MessageID.ascending() : undefined
+      const evidence = material?.evidence ?? (original ? colleagueReplayProof(input.messages, input.sessionID, original) : undefined)
       if (!result.persisted) {
         yield* session.updatePart({
           id: PartID.ascending(),
@@ -795,16 +785,30 @@ const layer = Layer.effect(
       msg.finish = "stop"
       msg.error = undefined
       msg.time.completed = Date.now()
-      yield* session.updateMessage(msg)
+      const commit = Effect.gen(function* () {
+        if (compactionPart && selected.tail_start_id && compactionPart.tail_start_id !== selected.tail_start_id) {
+          yield* session.updatePart({ ...compactionPart, tail_start_id: selected.tail_start_id })
+        }
+      })
+      if (colleagueSession(input.sessionID)) {
+        yield* events.publishAtomically(Effect.gen(function* () {
+          yield* session.updateMessage(msg)
+          yield* commit
+          yield* ChipMateCompactionStatus.transition({
+            part: compactionStatus,
+            state: "succeeded",
+            store: session,
+            summaryID: msg.id,
+            coverage: material?.coverage,
+            replay: original && replayID && evidence?.length ? { original, id: replayID, evidence } : undefined,
+          })
+        }))
+      } else {
+        yield* session.updateMessage(msg)
+        yield* commit
+      }
       const fallback = "continue" as const
       // chipmate_change end
-
-      if (compactionPart && selected.tail_start_id && compactionPart.tail_start_id !== selected.tail_start_id) {
-        yield* session.updatePart({
-          ...compactionPart,
-          tail_start_id: selected.tail_start_id,
-        })
-      }
 
       // chipmate_change start
       if (fallback === "continue" && input.auto) {
@@ -812,13 +816,17 @@ const layer = Layer.effect(
         if (replay) {
           const original = replay.info
           const replayMsg = yield* session.updateMessage({
-            id: MessageID.ascending(),
+            id: replayID ?? MessageID.ascending(), // chipmate_change - use the replay ID committed with the summary
             role: "user",
             sessionID: input.sessionID,
             time: { created: Date.now() },
             agent: original.agent,
             model: original.model,
-            format: original.format,
+            // chipmate_change start - replay cloning removes Effect Schema class identity
+            format: original.format?.type === "json_schema"
+              ? new SessionV1.OutputFormatJsonSchema(original.format)
+              : original.format,
+            // chipmate_change end
             tools: original.tools,
             system: original.system,
           })
@@ -827,7 +835,7 @@ const layer = Layer.effect(
             if (part.type === "compaction") continue
             // chipmate_change start - preserve media for preflight replay but strip it after provider overflow
             const replayPart =
-              input.overflow && part.type === "file" && MessageV2.isMedia(part.mime)
+              input.overflow && !colleagueSession(input.sessionID) && part.type === "file" && MessageV2.isMedia(part.mime)
                 ? { type: "text" as const, text: `[Attached ${part.mime}: ${part.filename ?? "file"}]` }
                 : part
             yield* session.updatePart({
@@ -897,14 +905,8 @@ const layer = Layer.effect(
       }
 
       if (fallback === "continue") {
-        const summary = summaryText(
-          (yield* session.messages({ sessionID: input.sessionID }).pipe(Effect.orDie)).find(
-            (item) => item.info.id === msg.id,
-          ) ?? {
-            info: msg,
-            parts: [],
-          },
-        )
+        // chipmate_change - 只读取刚完成的摘要，避免每次压缩重新载入全量历史
+        const summary = summaryText({ info: msg, parts: yield* MessageV2.parts(msg.id) }) // chipmate_change
         if (flags.experimentalEventSystem) {
           if (summary)
             yield* events.publish(SessionEvent.Compaction.Ended, {
@@ -930,7 +932,7 @@ const layer = Layer.effect(
           workspaceKey: workspace.directory,
           input: {
             inputMessagesSnapshot: modelMessages,
-            selectedContext: selected.head,
+            selectedContext: head,
             previousSummary,
             prompt: nextPrompt,
             tailStartId: selected.tail_start_id,
@@ -963,13 +965,14 @@ const layer = Layer.effect(
 
     const create = Effect.fn("SessionCompaction.create")(function* (input: {
       sessionID: SessionID
+      messageID?: MessageID // chipmate_change
       agent: string
       model: { providerID: ProviderV2.ID; modelID: ModelV2.ID }
       auto: boolean
       overflow?: boolean
     }) {
       const msg = yield* session.updateMessage({
-        id: MessageID.ascending(),
+        id: input.messageID ?? MessageID.ascending(), // chipmate_change
         role: "user",
         model: input.model,
         sessionID: input.sessionID,

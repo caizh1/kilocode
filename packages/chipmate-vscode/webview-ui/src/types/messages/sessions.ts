@@ -1,5 +1,6 @@
 import type { ChipmateSessionModelUsageResponse } from "@chipmate/sdk/v2"
 import type { Part, TokenUsage } from "./parts"
+import type { ModelSelection } from "./providers"
 
 export type SessionModelUsage = ChipmateSessionModelUsageResponse
 
@@ -45,7 +46,10 @@ export interface SessionInfo {
   title?: string
   createdAt: string
   updatedAt: string
+  colleaguePreferences?: { agent?: string; model?: ModelSelection; variant?: string }
   documentAgentScope?: "documents" | "documents_and_code"
+  sideChatParent?: string
+  sideChatBoundary?: { id: string; time: number }
   revert?: {
     messageID: string
     partID?: string

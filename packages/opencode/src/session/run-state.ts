@@ -12,7 +12,7 @@ import { SessionStatus } from "./status"
 
 export interface Interface {
   readonly assertNotBusy: (sessionID: SessionID) => Effect.Effect<void, Session.BusyError>
-  readonly cancel: (sessionID: SessionID) => Effect.Effect<void>
+  readonly cancel: (sessionID: SessionID, includeBackgroundJobs?: boolean) => Effect.Effect<void> // chipmate_change
   readonly ensureRunning: (
     sessionID: SessionID,
     onInterrupt: Effect.Effect<SessionV1.WithParts>,
@@ -77,9 +77,9 @@ export const layer = Layer.effect(
       if (existing?.busy) yield* busyError(sessionID)
     })
 
-    const cancel = Effect.fn("SessionRunState.cancel")(function* (sessionID: SessionID) {
+    const cancel = Effect.fn("SessionRunState.cancel")(function* (sessionID: SessionID, includeBackgroundJobs = true) { // chipmate_change
       yield* changes.stopping(sessionID) // chipmate_change
-      yield* cancelBackgroundJobs(background, sessionID)
+      if (includeBackgroundJobs) yield* cancelBackgroundJobs(background, sessionID) // chipmate_change
       const data = yield* InstanceState.get(state)
       const existing = data.runners.get(sessionID)
       if (!existing) {

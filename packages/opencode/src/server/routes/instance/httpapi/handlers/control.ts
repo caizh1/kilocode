@@ -1,6 +1,7 @@
 import { Auth } from "@/auth"
 import { MemoryDebug } from "@/chipmate/memory-debug" // chipmate_change
 import * as ProviderSave from "@/chipmate/server/provider-save-lifecycle" // chipmate_change
+import { isLegacyProviderSave, stageLegacyProviderAuth } from "@/chipmate/provider/legacy-staged-auth" // chipmate_change
 import {
   invalidateAfterProviderAuthChange,
   invalidatePresence,
@@ -31,6 +32,13 @@ export const controlHandlers = HttpApiBuilder.group(RootHttpApi, "control", (han
       const request = yield* HttpServerRequest.HttpServerRequest
       const operation = MemoryDebug.operation(request.headers)
       const defer = ProviderSave.deferred(request.headers) // chipmate_change
+      if (isLegacyProviderSave(operation, defer) && ctx.payload.type === "api" && ctx.payload.metadata?.chipmateOrigin) {
+        const { key, metadata } = ctx.payload
+        yield* Effect.promise(() => stageLegacyProviderAuth(operation, {
+          id: ctx.params.providerID, credential: { mode: "set", key, origin: metadata.chipmateOrigin },
+        }))
+        return true
+      }
       const began = Date.now()
       yield* Effect.promise(() =>
         MemoryDebug.event({
@@ -66,6 +74,12 @@ export const controlHandlers = HttpApiBuilder.group(RootHttpApi, "control", (han
       const request = yield* HttpServerRequest.HttpServerRequest
       const operation = MemoryDebug.operation(request.headers)
       const defer = ProviderSave.deferred(request.headers) // chipmate_change
+      if (isLegacyProviderSave(operation, defer)) {
+        yield* Effect.promise(() => stageLegacyProviderAuth(operation, {
+          id: ctx.params.providerID, credential: { mode: "clear" },
+        }))
+        return true
+      }
       const began = Date.now()
       yield* Effect.promise(() =>
         MemoryDebug.event({

@@ -110,7 +110,6 @@ export function formatIndexingStatus(status: IndexingStatus): string[] {
   const pipes = status.pipelines
   if (!pipes) return lines
 
-  lines.push(...pipelineLines("Code Graph", pipes.codeGraph, status))
   lines.push(...pipelineLines("RAG", pipes.rag, status))
   if (pipes.documents) lines.push(...pipelineLines("Documents", pipes.documents, status))
   return lines
@@ -148,7 +147,7 @@ function formatDiagnostic(err: IndexingDiagnostic, pipe: IndexingPipelineStatus,
 function hasIssue(status: IndexingStatus): boolean {
   const pipes = status.pipelines
   if (status.state === "Error") return true
-  return [pipes?.codeGraph, pipes?.rag, pipes?.documents].some(
+  return [pipes?.rag, pipes?.documents].some(
     (pipe) =>
       pipe?.state === "Error" ||
       (pipe?.errorCount ?? 0) > 0 ||
@@ -161,7 +160,6 @@ function statusKey(status: IndexingStatus): string {
   return JSON.stringify({
     state: status.state,
     message: fallback(status.message),
-    codeGraph: pipelineKey(status.pipelines?.codeGraph, status),
     rag: pipelineKey(status.pipelines?.rag, status),
     documents: pipelineKey(status.pipelines?.documents, status),
   })

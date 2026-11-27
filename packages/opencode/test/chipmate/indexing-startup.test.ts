@@ -117,6 +117,10 @@ function inline(directory: string, root: string, hooks: IndexingWorker.Hooks): I
       return normalizeIndexingStatus(manager)
     },
     search: (query, directoryPrefix) => manager.searchIndex(query, directoryPrefix),
+    async rebuild() {
+      await manager.startIndexing()
+      return normalizeIndexingStatus(manager)
+    },
     documentSearch: (query, options) => manager.searchDocuments(query, options),
     async rebuildDocuments() {
       await manager.rebuildDocuments()
@@ -555,7 +559,7 @@ describe("indexing startup degradation", () => {
       expect(body).toMatchObject({
         state: "Error",
         pipelines: {
-          codeGraph: { state: "Error" },
+          codeGraph: { state: "Disabled" },
           rag: { state: "Error" },
         },
       })
@@ -830,7 +834,7 @@ describe("indexing startup degradation", () => {
         state: "In Progress",
         message: "Indexing is initializing.",
         pipelines: {
-          codeGraph: { state: "In Progress" },
+          codeGraph: { state: "Disabled" },
           rag: { state: "In Progress" },
         },
       })
@@ -906,86 +910,21 @@ describe("indexing startup degradation", () => {
     }
   })
 
-  test("routes queryEvidence through the initialized indexing driver", async () => {
-    const calls: Array<{ query: string; options: unknown }> = []
-    const statuses: string[] = []
-    const done: ChipMateIndexing.Status = {
-      state: "Complete",
-      message: "Indexing complete.",
-      processedFiles: 0,
-      totalFiles: 0,
-      percent: 100,
-    }
-    IndexingWorker.override(() => ({
-      async init() {
-        return done
-      },
-      async updateConfig() {
-        return done
-      },
-      async search() {
-        return []
-      },
-      async documentSearch() {
-        return []
-      },
-      async rebuildDocuments() {
-        return done
-      },
-      async queryEvidence(query, options = {}) {
-        calls.push({ query, options })
-        return CodeIndexAnalysisService.createStub(query, options)
-      },
-      async codeGraphStatus() {
-        statuses.push("called")
-        return {
-          state: "container_ready",
-          enabled: true,
-          evidenceAvailable: false,
-          detail: "test sidecar container",
-          workspacePath: tmp.path,
-          snippetLimit: 240,
-          transitions: [
-            {
-              state: "container_ready",
-              reason: "test",
-              timestamp: 1,
-            },
-          ],
-        }
-      },
-      async dispose() {},
-    }))
-
+  test("keeps retired graph requests from starting an indexing driver", async () => {
+    IndexingWorker.override(() => {
+      throw new Error("Retired graph requests must not create a driver")
+    })
     await using tmp = await tmpdir({ git: true, config: cfg })
     process.env["CHIPMATE_CONFIG_DIR"] = tmp.path
-
     await provideTestInstance({
       directory: tmp.path,
       fn: async () => {
-        await wait(() => ChipMateIndexing.current(), "Complete")
-
-        const result = await ChipMateIndexing.queryEvidence("find callers", {
-          retrievalMode: "graph-only",
-          maxEvidenceItems: 2,
-        })
-
-        const graph = await ChipMateIndexing.codeGraphStatus()
-
-        expect(calls).toEqual([
-          {
-            query: "find callers",
-            options: {
-              retrievalMode: "graph-only",
-              maxEvidenceItems: 2,
-            },
-          },
-        ])
-        expect(statuses).toEqual(["called"])
-        expect(result.trace.retrievalMode).toBe("graph-only")
-        expect(graph).toMatchObject({
-          state: "container_ready",
-          evidenceAvailable: false,
+        const result = await ChipMateIndexing.queryEvidence("find callers", { retrievalMode: "graph-only" })
+        expect(result.evidenceRefs).toEqual([])
+        expect(await ChipMateIndexing.codeGraphStatus()).toMatchObject({
+          state: "disabled",
+          enabled: false,
+          detail: "code-graph-retired",
         })
       },
     })
@@ -1025,7 +964,7 @@ describe("indexing startup degradation", () => {
     }
   })
 
-  test("keeps Code Graph enabled when RAG indexing enablement is unset", async () => {
+  test("keeps all indexing disabled when RAG enablement is unset", async () => {
     await using tmp = await tmpdir({ git: true, config: unset })
     process.env["CHIPMATE_CONFIG_DIR"] = tmp.path
     const init = spyOn(CodeIndexManager.prototype, "initialize")
@@ -1039,21 +978,19 @@ describe("indexing startup degradation", () => {
             (item) =>
               item.state !== "Error" &&
               item.pipelines?.rag.state === "Disabled" &&
-              item.pipelines?.codeGraph.state !== "Disabled" &&
-              item.pipelines?.codeGraph.state !== "Error",
-            "graph-only indexing",
+              item.pipelines?.codeGraph.state === "Disabled",
+            "disabled indexing",
           )
 
           expect(status.state).not.toBe("Error")
-          expect(status.pipelines?.codeGraph.state).not.toBe("Disabled")
+          expect(status.pipelines?.codeGraph.state).toBe("Disabled")
           expect(status.pipelines?.rag.state).toBe("Disabled")
           expect(await ChipMateIndexing.available()).toBe(false)
           expect(ChipMateIndexing.ready()).toBe(false)
-          expect(ChipMateIndexing.analysisReady()).toBe(true)
           expect(await ChipMateIndexing.search("disabled")).toEqual([])
           expect(await ChipMateIndexing.codeGraphStatus()).toMatchObject({
-            state: "container_ready",
-            enabled: true,
+            state: "disabled",
+            enabled: false,
             evidenceAvailable: false,
           })
           expect(init).toHaveBeenCalled()
@@ -1064,7 +1001,7 @@ describe("indexing startup degradation", () => {
     }
   })
 
-  test("allocates a graph-only engine when RAG indexing is disabled", async () => {
+  test("reports disabled indexing when RAG is disabled", async () => {
     const created: string[] = []
     IndexingWorker.override((directory, root, hooks) => {
       created.push(directory)
@@ -1082,17 +1019,15 @@ describe("indexing startup degradation", () => {
           (item) =>
             item.state !== "Error" &&
             item.pipelines?.rag.state === "Disabled" &&
-            item.pipelines?.codeGraph.state !== "Disabled" &&
-            item.pipelines?.codeGraph.state !== "Error",
-          "graph-only indexing",
+            item.pipelines?.codeGraph.state === "Disabled",
+          "disabled indexing",
         )
 
         expect(status.state).not.toBe("Error")
-        expect(status.pipelines?.codeGraph.state).not.toBe("Disabled")
+        expect(status.pipelines?.codeGraph.state).toBe("Disabled")
         expect(status.pipelines?.rag.state).toBe("Disabled")
         expect(await ChipMateIndexing.available()).toBe(false)
         expect(ChipMateIndexing.ready()).toBe(false)
-        expect(ChipMateIndexing.analysisReady()).toBe(true)
         expect(await ChipMateIndexing.search("disabled")).toEqual([])
         expect(created).toEqual([tmp.path])
       },

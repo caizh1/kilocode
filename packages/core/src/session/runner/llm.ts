@@ -38,6 +38,7 @@ import { MAX_STEPS_PROMPT } from "./max-steps"
 import { Snapshot } from "../../snapshot"
 import { makeLocationNode } from "../../effect/app-node"
 import { llmClient } from "../../effect/app-node-platform"
+import { sessionPromptCacheKey } from "../../chipmate/session-prompt-cache" // chipmate_change
 
 /**
  * Runs one durable coding-agent Session until it settles.
@@ -197,7 +198,7 @@ const layer = Layer.effect(
       const context = entries.map((entry) => entry.message)
       const isLastStep = agent.info?.steps !== undefined && currentStep >= agent.info.steps
       const toolMaterialization = isLastStep ? undefined : yield* tools.materialize(agent.info?.permissions)
-      const promptCacheKey = /^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : session.id
+      const promptCacheKey = /^ses_[0-9a-f]{64}$/.test(session.id) ? session.id.slice(4) : sessionPromptCacheKey(session.id) // chipmate_change
       const request = LLM.request({
         model,
         providerOptions: { openai: { promptCacheKey } },

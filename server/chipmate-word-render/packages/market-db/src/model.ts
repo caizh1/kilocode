@@ -442,6 +442,9 @@ export interface AccessTokenItem {
 }
 
 export interface RefreshTokenRotation extends AccessTokenLookup {
+  subject: string
+  userId: string
+  authRevision: number
   nextAccessHash: string
   nextAccessExpiresAt: string
   nextRefreshHash: string

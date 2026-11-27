@@ -69,9 +69,13 @@ describe("completedTurnElapsed", () => {
       time: { created: 12_000, completed: 61_000 },
     })
 
-    expect(completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [toolCall, completed] }, [prompt, toolCall, completed])).toBe(
-      60_000,
-    )
+    expect(
+      completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [toolCall, completed] }, [
+        prompt,
+        toolCall,
+        completed,
+      ]),
+    ).toBe(60_000)
   })
 
   it("hides incomplete, failed, partial, and invalid durations", () => {
@@ -81,7 +85,9 @@ describe("completedTurnElapsed", () => {
 
     for (const finish of incomplete) {
       const response = assistant(`response-${finish}`, prompt.id, { finish, ...valid })
-      expect(completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [response] }, [prompt, response])).toBeUndefined()
+      expect(
+        completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [response] }, [prompt, response]),
+      ).toBeUndefined()
     }
 
     const failed = assistant("failed", prompt.id, { finish: "stop", ...valid, error: { name: "ProviderError" } })
@@ -89,9 +95,15 @@ describe("completedTurnElapsed", () => {
     const reversed = assistant("reversed", prompt.id, { finish: "stop", time: { created: 2_000, completed: 999 } })
 
     expect(completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [failed] }, [prompt, failed])).toBeUndefined()
-    expect(completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [missingTime] }, [prompt, missingTime])).toBeUndefined()
-    expect(completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [reversed] }, [prompt, reversed])).toBeUndefined()
-    expect(completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [missingTime], partial: true }, [prompt])).toBeUndefined()
+    expect(
+      completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [missingTime] }, [prompt, missingTime]),
+    ).toBeUndefined()
+    expect(
+      completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [reversed] }, [prompt, reversed]),
+    ).toBeUndefined()
+    expect(
+      completedTurnElapsed({ id: prompt.id, user: prompt, assistant: [missingTime], partial: true }, [prompt]),
+    ).toBeUndefined()
   })
 
   it("uses the original user timestamp for a post-compaction resumed response", () => {
@@ -108,7 +120,10 @@ describe("completedTurnElapsed", () => {
     const compaction = { ...compact("message_1"), time: { created: 100 } }
     const response = assistant("message_2", compaction.id, { finish: "stop", time: { created: 200, completed: 2_100 } })
     const replay = { ...user("message_3"), time: { created: 100 } }
-    const replayResponse = assistant("message_4", replay.id, { finish: "stop", time: { created: 200, completed: 2_100 } })
+    const replayResponse = assistant("message_4", replay.id, {
+      finish: "stop",
+      time: { created: 200, completed: 2_100 },
+    })
     const replayPart: Part = {
       id: "replay",
       messageID: replay.id,
@@ -118,9 +133,15 @@ describe("completedTurnElapsed", () => {
       metadata: { compaction_continue: true },
     }
 
-    expect(completedTurnElapsed({ id: compaction.id, user: compaction, assistant: [response] }, [compaction, response])).toBeUndefined()
     expect(
-      completedTurnElapsed({ id: replay.id, user: replay, assistant: [replayResponse] }, [replay, replayResponse], () => [replayPart]),
+      completedTurnElapsed({ id: compaction.id, user: compaction, assistant: [response] }, [compaction, response]),
+    ).toBeUndefined()
+    expect(
+      completedTurnElapsed(
+        { id: replay.id, user: replay, assistant: [replayResponse] },
+        [replay, replayResponse],
+        () => [replayPart],
+      ),
     ).toBeUndefined()
   })
 })
@@ -564,6 +585,18 @@ describe("stableMessageTurns", () => {
 })
 
 describe("activeUserMessageID", () => {
+  it("错误终态之后不会重新激活更早的未收尾消息", () => {
+    const messages = [
+      user("message_1"),
+      assistant("message_2", "message_1"),
+      user("message_3"),
+      assistant("message_4", "message_3", { error: { name: "UnknownError" } }),
+      user("message_5"),
+    ]
+    expect(activeUserMessageID(messages, { type: "busy" })).toBe("message_5")
+    expect(queuedUserMessageIDs(messages, { type: "busy" })).toEqual([])
+    expect(activeUserMessageID(messages, { type: "idle" })).toBeUndefined()
+  })
   it("uses the first pending user before the first assistant exists", () => {
     const messages = [user("message_1"), user("message_2")]
 

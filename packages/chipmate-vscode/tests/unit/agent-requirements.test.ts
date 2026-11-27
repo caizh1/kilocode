@@ -85,7 +85,9 @@ describe("agent requirement helpers", () => {
     expect(requirementDirectory({ ...base, requested: "/repo/.chipmate/worktrees/one", sessionID: "session-1" })).toBe(
       "/repo/.chipmate/worktrees/one",
     )
-    expect(requirementDirectory({ ...base, requested: "/repo/.chipmate/worktrees/two" })).toBe("/repo/.chipmate/worktrees/two")
+    expect(requirementDirectory({ ...base, requested: "/repo/.chipmate/worktrees/two" })).toBe(
+      "/repo/.chipmate/worktrees/two",
+    )
     expect(requirementDirectory({ ...base, requested: "/other" })).toBeUndefined()
   })
 
@@ -125,6 +127,30 @@ describe("agent requirement webview state", () => {
 })
 
 describe("AgentRequirementsController", () => {
+  it("在侧聊发送与面板载入同时检查时复用同一个请求", async () => {
+    const backend = client(result())
+    const requirements = controller({ api: backend.api })
+
+    await Promise.all([
+      requirements.assertAgentRequirements("demo", root),
+      requirements.fetch({ agent: "demo", directory: root, force: true }),
+    ])
+
+    expect(backend.calls).toEqual([{ agent: "demo", directory: root }])
+  })
+
+  it("面板绑定期间检查失效时用最新要求确认侧聊能否发送", async () => {
+    let checked = 0
+    const backend = client(() => checked++ === 0 ? result() : result({ state: "blocked" }))
+    const requirements = controller({ api: backend.api })
+
+    const sending = requirements.assertAgentRequirements("demo", root)
+    requirements.clear()
+
+    await expect(sending).rejects.toThrow("Agent requirements are not met")
+    expect(backend.calls).toHaveLength(2)
+  })
+
   it("caches fetched results until invalidated", async () => {
     const posts: unknown[] = []
     const backend = client(result())
@@ -142,6 +168,25 @@ describe("AgentRequirementsController", () => {
     expect(
       posts.filter((message) => (message as { type?: string }).type === "agentRequirementsInvalidated"),
     ).toHaveLength(1)
+  })
+
+  it("手动补齐 Skill 后原会话发送时重新核对缺失项", async () => {
+    const posts: unknown[] = []
+    let installed = false
+    const backend = client(() =>
+      result({
+        state: installed ? "ready" : "blocked",
+        skills: [{ name: "openspec-propose", status: installed ? "ready" : "missing" }],
+      }),
+    )
+    const requirements = controller({ api: backend.api, posts })
+    await requirements.fetch({ agent: "demo", directory: root })
+    expect(posts.at(-1)).toMatchObject({ result: { state: "blocked" } })
+    installed = true
+    await expect(requirements.assertAgentRequirements("demo", root)).resolves.toBeUndefined()
+    await requirements.fetch({ agent: "demo", directory: root })
+    expect(posts.at(-1)).toMatchObject({ result: { state: "ready" } })
+    expect(backend.calls).toHaveLength(2)
   })
 
   it("posts scope mismatch errors for inactive directories", async () => {

@@ -101,6 +101,15 @@ const CUSTOM_PROVIDER_PACKAGES = new Set(["@ai-sdk/openai-compatible", "@ai-sdk/
 const FALLBACK_EFFORTS = ["none", "low", "medium", "high", "xhigh", "max"]
 const OPENAI_COMPATIBLE_REASONING_PROFILES = [
   {
+    pattern: /(?:^|\/)\s*deepseek[\s_-]+(?:flash|v4\.1[\s_-]+flash(?:[\s_-]+1017)?)\s*$/i,
+    variants: {
+      max: { reasoningEffort: "max", thinking: { type: "enabled" } },
+      high: { reasoningEffort: "high", thinking: { type: "enabled" } },
+      low: { reasoningEffort: "low", thinking: { type: "enabled" } },
+      none: { thinking: { type: "disabled" } },
+    },
+  },
+  {
     pattern: /(?:^|\/)qwen3\.8-27b(?:-fp8)?$/i,
     variants: {
       xhigh: { reasoningEffort: "xhigh", chat_template_kwargs: { enable_thinking: true } },

@@ -2,6 +2,7 @@ import path from "path"
 import os from "os"
 import { randomBytes, randomUUID } from "crypto"
 import { mkdir, readFile, rm, stat, utimes, writeFile } from "fs/promises"
+import { rename } from "fs/promises" // chipmate_change
 import { Hash } from "./hash"
 import { Effect } from "effect"
 
@@ -46,6 +47,8 @@ export namespace Flock {
     baseDelayMs?: number
     maxDelayMs?: number
     onWait?: Wait
+    checkLocalOwner?: boolean // chipmate_change
+    retireOnRelease?: boolean // chipmate_change
   }
 
   type Opts = {
@@ -53,7 +56,11 @@ export namespace Flock {
     timeoutMs: number
     baseDelayMs: number
     maxDelayMs: number
+    checkLocalOwner?: boolean // chipmate_change
+    retireOnRelease?: boolean // chipmate_change
   }
+
+  export class TimeoutError extends Error {} // chipmate_change
 
   type Owned = {
     acquired: true
@@ -124,8 +131,27 @@ export namespace Flock {
     }
   }
 
-  async function stale(lockDir: string, heartbeatPath: string, metaPath: string, staleMs: number) {
+  async function stale(lockDir: string, heartbeatPath: string, metaPath: string, opts: Opts) { // chipmate_change
     // Stale detection allows automatic recovery after crashed owners.
+    // chipmate_change start - a stalled extension host may still own the draft transaction
+    if (opts.checkLocalOwner) {
+      const owner = await readFile(metaPath, "utf8").then(
+        (text) => JSON.parse(text) as { hostname?: string; pid?: number },
+        (error) => { if (code(error) !== "ENOENT") throw error },
+      ).catch((error) => {
+        if (!(error instanceof SyntaxError)) throw error
+      })
+      if (owner?.hostname === os.hostname() && Number.isSafeInteger(owner.pid) && owner.pid! > 0) {
+        try {
+          process.kill(owner.pid!, 0)
+          return false
+        } catch (error) {
+          return code(error) === "ESRCH"
+        }
+      }
+    }
+    const { staleMs } = opts
+    // chipmate_change end
     const now = wall()
     const heartbeat = await stats(heartbeatPath)
     if (heartbeat) {
@@ -157,7 +183,7 @@ export namespace Flock {
         throw err
       }
 
-      if (!(await stale(lockDir, heartbeatPath, metaPath, opts.staleMs))) {
+      if (!(await stale(lockDir, heartbeatPath, metaPath, opts))) { // chipmate_change
         return { acquired: false }
       }
 
@@ -183,7 +209,7 @@ export namespace Flock {
 
       try {
         // Breaker ownership ensures only one contender performs stale cleanup.
-        if (!(await stale(lockDir, heartbeatPath, metaPath, opts.staleMs))) {
+        if (!(await stale(lockDir, heartbeatPath, metaPath, opts))) { // chipmate_change
           return { acquired: false }
         }
 
@@ -261,6 +287,14 @@ export namespace Flock {
         throw new Error("Refusing to release: lock token mismatch (not the owner).")
       }
 
+      // chipmate_change start - detach a released Skill lock before best-effort cleanup
+      if (opts.retireOnRelease) {
+        const retired = lockDir + ".released-" + token
+        await rename(lockDir, retired)
+        await removeRetired(retired)
+        return
+      }
+      // chipmate_change end
       await rm(lockDir, { recursive: true, force: true })
     }
 
@@ -270,6 +304,17 @@ export namespace Flock {
       release,
     }
   }
+
+  // chipmate_change start - retries only the detached path owned by this lease
+  async function removeRetired(dir: string, attempt = 0): Promise<void> {
+    await rm(dir, { recursive: true, force: true }).catch((error: unknown) => {
+      if (attempt === 0) console.warn("无法清理已释放的写锁", error)
+      if (attempt >= 6 || !["EACCES", "EPERM", "EBUSY"].includes(code(error) ?? "")) return
+      const timer = setTimeout(() => void removeRetired(dir, attempt + 1), 250 * 2 ** attempt)
+      timer.unref()
+    })
+  }
+  // chipmate_change end
 
   async function acquireLockDir(
     lockDir: string,
@@ -290,7 +335,7 @@ export namespace Flock {
       }
 
       if (mono() > stop) {
-        throw new Error(`Timed out waiting for lock: ${input.key}`)
+        throw new TimeoutError(`Timed out waiting for lock: ${input.key}`) // chipmate_change
       }
 
       attempt += 1
@@ -314,6 +359,8 @@ export namespace Flock {
       timeoutMs: input.timeoutMs ?? defaultOpts.timeoutMs,
       baseDelayMs: input.baseDelayMs ?? defaultOpts.baseDelayMs,
       maxDelayMs: input.maxDelayMs ?? defaultOpts.maxDelayMs,
+      checkLocalOwner: input.checkLocalOwner, // chipmate_change
+      retireOnRelease: input.retireOnRelease, // chipmate_change
     }
     const dir = input.dir ?? root()
 

@@ -5,6 +5,7 @@ import { Flag } from "@opencode-ai/core/flag/flag"
 import { InstanceRuntime } from "../../project/instance-runtime" // chipmate_change
 import { MemoryDebug } from "@/chipmate/memory-debug" // chipmate_change
 import { startParentWatchdog } from "../../chipmate/parent-watchdog" // chipmate_change
+import { editorService } from "../../chipmate/editor-service" // chipmate_change
 
 export const ServeCommand = effectCmd({
   command: "serve",
@@ -23,6 +24,7 @@ export const ServeCommand = effectCmd({
     }
     const opts = yield* resolveNetworkOptions(args)
     const server = yield* Effect.promise(() => Server.listen(opts))
+    editorService()?.markReady() // chipmate_change - start the shared idle countdown after the HTTP server listens
     // chipmate_change - the listening boundary anchors each diagnostic run
     void MemoryDebug.event({ name: "cli.listening", data: { port: server.port, hostname: server.hostname } })
 

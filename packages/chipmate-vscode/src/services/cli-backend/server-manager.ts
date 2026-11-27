@@ -1,3 +1,5 @@
+import { SharedEditor } from "./shared-editor"
+import { enterpriseLogin } from "../enterprise-login"
 import { DiagnosticStderr } from "../diagnostics/stderr"
 import { diagnosticsEnvironment } from "../diagnostics/record"
 import { type ChildProcess } from "child_process"
@@ -7,19 +9,23 @@ import * as fs from "fs"
 import * as path from "path"
 import * as vscode from "vscode"
 import { PRODUCT } from "../../chipmate/identity"
+import { originalStorage } from "../../chipmate/storage"
 import { resolveLanceDBEnv, resolveLocalBwrapEnv, resolveTreeSitterEnv } from "./cli-resources"
 import { t } from "./i18n"
-import { parseServerPort } from "./server-utils"
+import { parseServerPort, ServerStartupError } from "./server-utils"
+import { storageStartupReason } from "@opencode-ai/core/chipmate/storage-migration/startup-error"
 import { internalOfflineEnv } from "../../shared/internal-offline"
 import { appendIndexingStderr, indexingOutput } from "../indexing-output"
 import * as MemoryDebug from "../memory-debug"
 import { chipmateServerEndpoints } from "../chipmate-server"
 export { isIndexingDiagnosticLine } from "../indexing-output"
+export { ServerStartupError } from "./server-utils"
 
 export interface ServerInstance {
+  clientId?: string
   port: number
   password: string
-  process: ChildProcess
+  process?: ChildProcess
   runId: string
 }
 
@@ -113,7 +119,7 @@ function pathKey(base: NodeJS.ProcessEnv): string {
   return Object.keys(base).find((key) => key.toLowerCase() === "path") ?? "Path"
 }
 
-export function resolveManagedServerEnv(env: NodeJS.ProcessEnv, storage: string): NodeJS.ProcessEnv {
+export function resolveManagedServerEnv(env: NodeJS.ProcessEnv, storage: string, source = storage): NodeJS.ProcessEnv {
   const blocked = new Set([
     "CHIPMATE_ACP_PROFILE",
     "CHIPMATE_AUTH_CONTENT",
@@ -139,6 +145,8 @@ export function resolveManagedServerEnv(env: NodeJS.ProcessEnv, storage: string)
     CHIPMATE_PRODUCT_PROFILE: PRODUCT,
     CHIPMATE_STORAGE_ROOT: storage,
     CHIPMATE_VSCODE_GLOBAL_STORAGE: storage,
+    CHIPMATE_STORAGE_SOURCE: source,
+    CHIPMATE_STORAGE_GENERATION: "1",
   }
 }
 
@@ -148,7 +156,10 @@ export class ServerManager {
   private startupPromise: Promise<ServerInstance> | null = null
   private lastExitInfo: ServerExitInfo | null = null
   private readonly expected = new Set<ChildProcess>()
+  private shared?: SharedEditor
   private disposed = false
+  private closing?: Promise<void>
+  private readonly startupAbort = new AbortController()
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -176,10 +187,13 @@ export class ServerManager {
 
     console.log("[ChipMate New] ServerManager: 🚀 Starting new server instance...")
     const start = this.startServer()
-      .then((instance) => {
+      .then(async (instance) => {
         if (this.disposed) {
-          this.expected.add(instance.process)
-          ServerManager.killProcess(instance.process, "SIGKILL")
+          if (this.shared) await this.shared.close()
+          if (instance.process) {
+            this.expected.add(instance.process)
+            ServerManager.killProcess(instance.process, "SIGKILL")
+          }
           throw new Error("CLI server manager was disposed during startup")
         }
         this.instance = instance
@@ -192,6 +206,29 @@ export class ServerManager {
       })
     this.startupPromise = start
     return start
+  }
+
+  private async startShared(cli: string, hash: string, env: NodeJS.ProcessEnv, runId: string): Promise<ServerInstance> {
+    const connection = await SharedEditor.connect({
+      cli, hash, env, runId, storage: this.context.globalStorageUri.fsPath, signal: this.startupAbort.signal,
+      credentials: async () => {
+        const login = enterpriseLogin()
+        if (!login) throw new Error("请先登录后连接共享服务")
+        return login.require()
+      },
+      onCredentialsChanged: (listener) => enterpriseLogin()!.onCredentialsChanged(listener),
+      onCredentialsAttached: (token) => enterpriseLogin()?.confirmCliCredentials(token),
+      lost: () => {
+        if (this.shared !== connection || this.disposed) return
+        this.shared = undefined
+        this.instance = null
+        this.onExit?.({ code: null, signal: null, stderr: ["共享服务连接失效"], cliPath: cli,
+          pid: connection.state.pid, runId: connection.state.runId, expected: false,
+          phase: "running", arch: process.arch, cliHash: hash })
+      },
+    })
+    this.shared = connection
+    return { port: connection.state.port, password: connection.state.password, runId: connection.state.runId, clientId: connection.id }
   }
 
   private async startServer(): Promise<ServerInstance> {
@@ -209,6 +246,7 @@ export class ServerManager {
     }
 
     const cliHash = await hashFile(cliPath)
+    this.startupAbort.signal.throwIfAborted()
     const cliArch = path.basename(cliPath).toLowerCase() === "chipmate-arm64.exe" ? "arm64" : process.arch
     console.log("[ChipMate New] ServerManager: 🔎 CLI SHA-256:", cliHash)
     console.log("[ChipMate New] ServerManager: 🧭 Runtime architecture:", {
@@ -252,13 +290,11 @@ export class ServerManager {
       // All three are overridable by the user's environment.
       const extraCaCerts = cfg.get<string>("extraCaCerts", "").trim()
       const proxyStrictSSL = vscode.workspace.getConfiguration("http").get<boolean>("proxyStrictSSL", true)
-      const serverProcess = spawn(cliPath, ["serve", "--port", "0"], {
-        cwd: spawnCwd,
-        env: {
+      const environment: NodeJS.ProcessEnv = {
           NODE_USE_SYSTEM_CA: "1",
           ...(extraCaCerts && { NODE_EXTRA_CA_CERTS: extraCaCerts }),
           ...(!proxyStrictSSL && { NODE_TLS_REJECT_UNAUTHORIZED: "0" }),
-          ...resolveManagedServerEnv(process.env, this.context.globalStorageUri.fsPath),
+          ...resolveManagedServerEnv(process.env, this.context.globalStorageUri.fsPath, vscode.Uri.joinPath(originalStorage(this.context), "v2").fsPath),
           ...diagnosticsEnvironment(),
           CHIPMATE_DIAGNOSTICS_RUN_ID: runId,
           ...cliRuntimeEnv(cliPath),
@@ -293,6 +329,7 @@ export class ServerManager {
           CHIPMATE_APP_NAME: "chipmate",
           CHIPMATE_EDITOR_NAME: vscode.env.appName,
           CHIPMATE_PLATFORM: "vscode",
+          ...enterpriseLogin()?.relay.environment(),
           CHIPMATE_MACHINE_ID: vscode.env.machineId,
           CHIPMATE_APP_VERSION: this.context.extension.packageJSON.version,
           CHIPMATE_VSCODE_VERSION: vscode.version,
@@ -302,7 +339,14 @@ export class ServerManager {
           ...resolveLanceDBEnv(this.context.extensionPath),
           ...resolveTreeSitterEnv(this.context.extensionPath),
           ...bwrapEnv,
-        },
+        }
+      if (cfg.get<"shared" | "isolated">("backendMode", "shared") === "shared") {
+        void this.startShared(cliPath, cliHash, environment, runId).then(resolve, reject)
+        return
+      }
+      const serverProcess = spawn(cliPath, ["serve", "--port", "0"], {
+        cwd: spawnCwd,
+        env: environment,
         stdio: ["ignore", "pipe", "pipe"],
         detached: serverDetached(),
       })
@@ -432,8 +476,21 @@ export class ServerManager {
     return this.lastExitInfo
   }
 
-  async stopForMaintenance(): Promise<void> {
+  storageProcessIdentity() {
+    const pid = this.shared?.state.pid ?? this.instance?.process?.pid
+    const run = this.shared?.state.runId ?? this.instance?.runId
+    return pid && run ? `${pid}:${run}` : undefined
+  }
+
+  async stopForMaintenance(reason: "maintenance" | "logout" | "storage" = "maintenance"): Promise<void> {
     if (this.startupPromise) await this.startupPromise.catch(() => undefined)
+    if (this.shared) {
+      const action = reason === "maintenance" ? "maintenance" : "detach"
+      await this.shared.close(action)
+      this.shared = undefined
+      this.instance = null
+      return
+    }
     const proc = this.instance?.process ?? this.starting
     if (!proc) return
     if (proc.exitCode !== null) {
@@ -472,7 +529,7 @@ export class ServerManager {
       const child = spawn(cliPath, args, {
         cwd: storage,
         env: {
-          ...resolveManagedServerEnv(process.env, storage),
+          ...resolveManagedServerEnv(process.env, storage, vscode.Uri.joinPath(originalStorage(this.context), "v2").fsPath),
           ...cliRuntimeEnv(cliPath),
           ...buildBundledToolEnv(this.context.extensionPath),
           CHIPMATE_PARENT_PID: String(process.pid),
@@ -549,8 +606,23 @@ export class ServerManager {
     }
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
+    return this.closing ??= this.finishDispose()
+  }
+
+  private async finishDispose(): Promise<void> {
     this.disposed = true
+    this.startupAbort.abort(new Error("扩展正在关闭，取消后端连接"))
+    if (this.startupPromise && !this.instance && !this.starting) {
+      await this.startupPromise.catch(() => console.debug("[ChipMate New] 后端启动已取消"))
+    }
+    if (this.shared) {
+      const shared = this.shared
+      this.shared = undefined
+      this.instance = null
+      await shared.close().catch(() => console.warn("[ChipMate New] 共享连接注销未完成，将由客户端存活检查回收"))
+      return
+    }
     const proc = this.instance?.process ?? this.starting
     if (!proc) return
     this.instance = null
@@ -571,6 +643,9 @@ export class ServerManager {
     // unref so this timer doesn't prevent the extension host from exiting
     timer.unref()
     proc.on("exit", () => clearTimeout(timer))
+    if (proc.exitCode === null && proc.signalCode === null) {
+      await new Promise<void>((resolve) => proc.once("exit", () => resolve()))
+    }
   }
 }
 
@@ -645,17 +720,6 @@ function indexingControlEnv(internal: Record<string, string>): Record<string, st
     !process.env.CHIPMATE_CODEGRAPH_WORKER_CONCURRENCY
       ? { CHIPMATE_CODEGRAPH_WORKER_CONCURRENCY: "2" }
       : {}),
-  }
-}
-
-export class ServerStartupError extends Error {
-  readonly userMessage: string
-  readonly userDetails: string
-  constructor(userMessage: string, userDetails: string) {
-    super(userDetails)
-    this.name = "ServerStartupError"
-    this.userMessage = userMessage
-    this.userDetails = userDetails
   }
 }
 
@@ -782,6 +846,11 @@ export function toErrorMessage(
   error: string
 } {
   let lines = stderrLines.flatMap((line) => line.split("\n"))
+
+  const storageReason = storageStartupReason(lines.join("\n"))
+  if (storageReason) {
+    return { userMessage: storageReason, userDetails: `${storageReason}\n后端日志：输出 → Log (Extension Host)`, error }
+  }
 
   const errorLine = lines.map(stripAnsi).find((line) => /Error:\s+/.test(line))
   const userMessage = errorLine

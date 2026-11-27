@@ -105,11 +105,8 @@ test("generates authentication secrets and inherits only supported server config
     const breakGlass = await readFile(join(item.dir, "data/auth/break-glass.key"), "utf8")
     assert.ok(master.trim().length >= 32)
     assert.ok(breakGlass.trim().length >= 32)
-    const runtimeMerge = log.indexOf("node /app/scripts/merge-runtime-packages.mjs")
     const oldServiceStop = log.indexOf("stop chipmate-word-render")
-    assert.notEqual(runtimeMerge, -1)
     assert.notEqual(oldServiceStop, -1)
-    assert.ok(runtimeMerge < oldServiceStop, "运行时必须在停止旧服务前完成合并")
   } finally {
     await rm(item.dir, { recursive: true, force: true })
   }

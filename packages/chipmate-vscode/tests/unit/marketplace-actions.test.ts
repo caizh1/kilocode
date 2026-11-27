@@ -280,10 +280,7 @@ describe("Marketplace Skill cache refresh", () => {
     const skills = mock(async () => {
       state.calls += 1
       return {
-        data:
-          state.calls === 1
-            ? []
-            : [{ name: skill.id, location }],
+        data: state.calls === 1 ? [] : [{ name: skill.id, location }],
       }
     })
     const ctx = {
@@ -341,7 +338,7 @@ describe("Marketplace Skill cache refresh", () => {
     expect(await installMarketplaceItem(ctx, selected, { target: "project" }, project, project)).toMatchObject({
       success: true,
     })
-    expect(install).toHaveBeenCalledWith(selected, { target: "project" }, project)
+    expect(install).toHaveBeenCalledWith({ ...selected, localWriteToken: null }, { target: "project" }, project)
 
     expect(await installMarketplaceItem(ctx, selected, { target: "global" }, project, project)).toMatchObject({
       success: false,
@@ -442,7 +439,12 @@ describe("Marketplace Skill cache refresh", () => {
     } as unknown as MarketplaceActionContext
 
     expect(await removeMarketplaceItem(ctx, selected, "global", project, project)).toMatchObject({ success: true })
-    expect(remove).toHaveBeenCalledWith(selected, "global", project, selected.localLocation)
+    expect(remove).toHaveBeenCalledWith(
+      { ...selected, localWriteToken: null },
+      "global",
+      project,
+      selected.localLocation,
+    )
 
     const stale = { ...selected, localSha256: "b".repeat(64) }
     expect(await removeMarketplaceItem(ctx, stale, "global", project, project)).toMatchObject({

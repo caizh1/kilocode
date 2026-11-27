@@ -29,6 +29,7 @@ const ConsoleStateResponse = Schema.Struct({
 
 const CapabilitiesResponse = Schema.Struct({
   backgroundSubagents: Schema.Boolean,
+  promptSubmissionStop: Schema.optional(Schema.Literal(true)), // chipmate_change
 }).annotate({ identifier: "ExperimentalCapabilities" })
 
 const ConsoleOrgOption = Schema.Struct({
@@ -89,6 +90,7 @@ export const SessionListQuery = Schema.Struct({
   projectID: Schema.optional(Schema.String),
   worktrees: Schema.optional(QueryBoolean),
   current: Schema.optional(QueryBoolean),
+  cursorID: Schema.optional(SessionID),
   // chipmate_change end
   roots: Schema.optional(QueryBoolean),
   start: Schema.optional(Schema.NumberFromString),

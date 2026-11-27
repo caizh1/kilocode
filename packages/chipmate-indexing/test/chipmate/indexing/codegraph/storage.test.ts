@@ -1,7 +1,7 @@
-import { access, mkdir, mkdtemp, readFile, readdir, rename, symlink, writeFile } from "fs/promises"
+import { access, mkdir, mkdtemp, rm, readFile, readdir, rename, symlink, writeFile } from "fs/promises"
 import { tmpdir } from "os"
 import path from "path"
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import {
   CODE_GRAPH_PARSER_VERSION,
   CODE_GRAPH_SCHEMA_VERSION,
@@ -12,8 +12,15 @@ import { parseCodeGraphFile } from "../../../../src/indexing/codegraph/parser"
 import { CodeGraphJsonStorage } from "../../../../src/indexing/codegraph/storage"
 import { workspaceKey } from "../../../../src/indexing/workspace-key"
 
+const created = new Set<string>()
+afterAll(async () => {
+  await Promise.all([...created].map((directory) => rm(directory, { recursive: true, force: true })))
+})
+
 async function root() {
-  return mkdtemp(path.join(tmpdir(), "codegraph-storage-test-"))
+  const directory = await mkdtemp(path.join(tmpdir(), "codegraph-storage-test-"))
+  created.add(directory)
+  return directory
 }
 
 function sample(
@@ -214,6 +221,9 @@ describe("CodeGraphJsonStorage", () => {
     await storage.upsertFileGraph(filePath, graph.fileHash, graph)
     await storage.markFileGraphStatus(filePath, "parse_error", { fileHash: "bad", error: "parse failed" })
     await storage.markFileGraphStatus(path.join(workspacePath, "readme.md"), "unsupported", { fileHash: "md" })
+    const old = path.join(workspacePath, "old.c")
+    const previous = sample(workspacePath, old)
+    await storage.upsertFileGraph(old, previous.fileHash, previous)
     await storage.removeFileGraph(path.join(workspacePath, "old.c"))
     expect(storage.status()).toMatchObject({
       recordCount: 3,

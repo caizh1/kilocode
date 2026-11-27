@@ -1,7 +1,8 @@
 import { AppearanceMessageIdentity } from "./AppearanceMessageIdentity"
 import { createMemo, type Component } from "solid-js"
 import { UserMessageDisplay } from "@chipmate/chipmate-ui/message-part"
-import { partReview } from "../../../../src/shared/review-comments"
+import { selectedMessage, type TextSelection } from "../../../../src/shared/text-selections"
+import { TextSelectionAttachments } from "./TextSelectionAttachments"
 import type { Message, Part, TextPart } from "../../types/messages"
 import { ReviewComments } from "./ReviewComments"
 
@@ -10,6 +11,7 @@ interface VscodeUserMessageProps {
   parts: Part[]
   interrupted?: boolean
   queued?: boolean
+  onNavigateSelection?: (selection: TextSelection) => void
   onDelete?: () => void
   onRevert?: () => void
 }
@@ -19,7 +21,7 @@ export const VscodeUserMessage: Component<VscodeUserMessageProps> = (props) => {
   const review = createMemo(() => {
     const part = text()
     if (!part) return undefined
-    return partReview(part.metadata, part.text)
+    return selectedMessage(part.metadata, part.text)
   })
   const body = createMemo(() => review()?.body)
 
@@ -32,9 +34,10 @@ export const VscodeUserMessage: Component<VscodeUserMessageProps> = (props) => {
       text={body()}
       copyText={review() ? text()?.text : undefined}
       header={
-        review() ? (
-          <ReviewComments comments={review()!.data.comments} sessionID={props.message.sessionID} variant="message" />
-        ) : undefined
+        <>
+          <TextSelectionAttachments selections={review()?.selections ?? []} onNavigate={props.onNavigateSelection} />
+          {review()?.review && <ReviewComments comments={review()!.review!.data.comments} sessionID={props.message.sessionID} variant="message" />}
+        </>
       }
       interrupted={props.interrupted}
       queued={props.queued}

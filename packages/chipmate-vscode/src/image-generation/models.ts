@@ -1,3 +1,4 @@
+import { enterpriseFetch } from "../services/enterprise-login"
 import type { ChipMateConnectionService } from "../services/cli-backend/connection-service"
 import { getErrorMessage } from "../chipmate-provider-utils"
 
@@ -24,7 +25,7 @@ export async function fetchImageModels(
   if (dir) url.searchParams.set("directory", dir)
 
   try {
-    const res = await fetch(url, {
+    const res = await enterpriseFetch(url, {
       signal,
       headers: { Authorization: `Basic ${auth}` },
     })

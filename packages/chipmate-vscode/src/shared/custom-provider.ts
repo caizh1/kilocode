@@ -16,7 +16,7 @@ const VariantConfigSchema = z.object({
   enable_thinking: z.boolean().optional(),
   thinking: z.object({ type: z.enum(["enabled", "disabled", "adaptive"]) }).optional(),
   reasoning_split: z.boolean().optional(),
-  reasoningEffort: z.enum(["none", "minimal", "low", "medium", "high", "xhigh"]).optional(),
+  reasoningEffort: z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]).optional(),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   chat_template_args: z.object({ enable_thinking: z.boolean() }).optional(),
 })

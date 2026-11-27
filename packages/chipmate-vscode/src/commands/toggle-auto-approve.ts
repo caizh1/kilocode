@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../services/enterprise-login"
 import * as vscode from "vscode"
 import type { Event, ChipMateClient } from "@chipmate/sdk/v2/client"
 import type { ChipMateConnectionService } from "../services/cli-backend/connection-service"
@@ -115,7 +116,7 @@ export function registerToggleAutoApprove(
     }),
   )
 
-  context.subscriptions.push(vscode.commands.registerCommand("chipmate.v2.toggleAutoApprove", toggle))
+  context.subscriptions.push(registerEnterpriseCommand("chipmate.v2.toggleAutoApprove", toggle))
 
   return {
     active: () => active,

@@ -1,7 +1,6 @@
-import { createHash } from "crypto"
-import { readFile } from "fs/promises"
 import path from "path"
 import type { VectorStoreSearchResult } from "./interfaces/vector-store"
+import { readIndexableSource } from "./shared/indexable-file"
 
 const normalize = (value: string) => value.replaceAll("\\", "/")
 
@@ -75,8 +74,8 @@ export class WorktreeOverlay {
     const existing = checks.get(rel)
     const valid =
       existing ??
-      readFile(path.join(this.workspacePath, ...rel.split("/")), "utf-8")
-        .then((content) => createHash("sha256").update(content).digest("hex") === expected)
+      readIndexableSource(path.join(this.workspacePath, ...rel.split("/")))
+        .then((source) => "hash" in source && source.hash === expected)
         .catch(() => false)
     checks.set(rel, valid)
     return valid

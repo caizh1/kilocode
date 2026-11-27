@@ -1,3 +1,8 @@
+import {
+  skillWriteSnapshot,
+  withSkillWriteSnapshot,
+  type SkillWriteVersion,
+} from "@opencode-ai/core/chipmate/skill-write"
 import { randomUUID } from "crypto"
 import { realpathSync } from "fs"
 import * as path from "path"
@@ -37,6 +42,7 @@ export interface SkillRemoveResult {
 interface Target extends SkillRemoveTarget {
   location: string
   project?: string
+  expected?: Promise<SkillWriteVersion | undefined>
   expires: number
 }
 
@@ -47,7 +53,7 @@ export class LocalSkillRemoval {
 
   constructor(
     private readonly connection: ChipMateConnectionService,
-    context: vscode.ExtensionContext,
+    private readonly context: vscode.ExtensionContext,
   ) {
     this.registry = new LocalImportRegistry(context)
   }
@@ -61,11 +67,25 @@ export class LocalSkillRemoval {
       if (!id) continue
       const scope: "project" | "global" = project && contains(project, skill.location) ? "project" : "global"
       const token = randomUUID()
+      const location = path.resolve(skill.location)
+      const base = path.resolve(
+        scope === "project"
+          ? path.join(project!, ".chipmate-v2", "skills")
+          : path.join(this.context.globalStorageUri.fsPath, "config", "skills"),
+      )
+      const expected =
+        path.relative(location, path.join(base, id, "SKILL.md")) === ""
+          ? skillWriteSnapshot(base, id).catch((error: unknown) => {
+              console.warn("无法获取待卸载的 Skill 版本", error)
+              return undefined
+            })
+          : undefined
       const target = {
         skillId: id,
         scope,
         targetToken: token,
-        location: path.resolve(skill.location),
+        location,
+        expected,
         ...(scope === "project" && project ? { project } : {}),
         expires: Date.now() + TTL,
       }
@@ -94,9 +114,12 @@ export class LocalSkillRemoval {
       const current = await list(client, directory)
       if (!current.some((skill) => same(skill, target))) throw new Error("该 Skill 已变化，请刷新后重试。")
 
+      const expected = await target.expected
+      if (target.expected && !expected?.digest) throw new Error("该 Skill 已变化，请刷新后重试。")
+      const proof = expected?.digest ? { token: expected.token, digest: expected.digest } : undefined
       progress("removing")
       await client.chipmate.removeSkill(
-        { location: target.location, scope: target.scope, directory },
+        { location: target.location, scope: target.scope, directory, ...(proof ? { expected: proof } : {}) },
         { throwOnError: true },
       )
 
@@ -107,7 +130,15 @@ export class LocalSkillRemoval {
 
       progress("reconciling")
       const workspaceId = this.registry.workspaceId(target.scope === "project" ? target.project : undefined)
-      await this.registry.remove(target.skillId, target.scope, workspaceId)
+      const removeRecord = () => this.registry.remove(target.skillId, target.scope, workspaceId)
+      if (proof) {
+        const base = path.dirname(path.dirname(target.location))
+        const removed = await skillWriteSnapshot(base, target.skillId)
+        if (removed.digest !== null) throw new Error("该 Skill 已变化，请刷新后重试。")
+        await withSkillWriteSnapshot(base, target.skillId, removed, removeRecord)
+      } else {
+        await removeRecord()
+      }
       await this.registry.reconcile(target.project)
       this.targets.delete(request.targetToken)
       return { ...base, success: true }

@@ -24,6 +24,7 @@ const vectorFields = [
   "checkpointMetaHash",
   "active",
   "codeChunk",
+  "identifier",
   "startLine",
   "endLine",
   "segmentHash",
@@ -69,6 +70,7 @@ const mockTable = {
   find: mock(),
   remove: mock(),
   createIndex: mock(),
+  listIndices: mock().mockResolvedValue([]),
   dropIndex: mock(),
   indexes: [],
   columns: [],
@@ -91,6 +93,9 @@ const mockDb = {
 }
 
 const mockLanceDBModule = {
+  Session: class {
+    constructor(readonly index: bigint, readonly metadata: bigint) {}
+  },
   connect: mock().mockResolvedValue(mockDb),
 }
 
@@ -113,6 +118,21 @@ const workspacePath = path.join("mock", "workspace")
 const vectorSize = 768
 const dbDirectory = path.join("mock", "db")
 let store: LanceDBVectorStore
+
+test("同一索引进程的向量连接共享不超过128MiB的原生缓存额度", async () => {
+  const first = new LanceDBVectorStore(workspacePath, vectorSize, dbDirectory)
+  const second = new LanceDBVectorStore(workspacePath, vectorSize, dbDirectory)
+  await first.initialize()
+  await second.initialize()
+  const calls = mockLanceDBModule.connect.mock.calls as unknown as [string, { session: InstanceType<typeof mockLanceDBModule.Session> }][]
+  const session = calls.at(-1)?.[1].session
+  expect(session).toBeDefined()
+  expect(session).toBe(calls.at(-2)?.[1].session)
+  expect(session!.index + session!.metadata).toBeLessThanOrEqual(128n * 1024n * 1024n)
+  await first.close()
+  await second.close()
+  expect(mockTable.close).toHaveBeenCalled()
+})
 
 // Collect all mock functions for bulk reset
 const allMocks = [
@@ -209,6 +229,29 @@ describe("LocalVectorStore", () => {
 
   afterEach(async () => {
     await store["closeConnect"]()
+  })
+
+  test("读取元数据后立即释放原生表，包括查询异常", async () => {
+    const closed = mock()
+    const table = { query: mock().mockReturnThis(), where: mock().mockReturnThis(), toArray: mock().mockResolvedValue([{ value: "true" }]), close: closed }
+    mockDb.openTable.mockResolvedValue(table as any)
+    expect(await store["_getMetadataValue"](mockDb as any, "indexing_complete")).toBe("true")
+    expect(closed).toHaveBeenCalledTimes(1)
+    table.toArray.mockRejectedValue(new Error("元数据查询失败"))
+    await expect(store["_getMetadataValue"](mockDb as any, "indexing_complete")).rejects.toThrow("元数据查询失败")
+    expect(closed).toHaveBeenCalledTimes(2)
+  })
+
+  test("写入索引状态后释放元数据表，包括写入异常", async () => {
+    const closed = mock()
+    const table = { delete: mock().mockResolvedValue(undefined), add: mock().mockResolvedValue(undefined), close: closed }
+    mockDb.openTable.mockResolvedValue(table as any)
+    await store.markIndexingIncomplete()
+    await store.markIndexingComplete()
+    expect(closed).toHaveBeenCalledTimes(2)
+    table.add.mockRejectedValue(new Error("元数据写入失败"))
+    await expect(store.markIndexingIncomplete()).rejects.toThrow("元数据写入失败")
+    expect(closed).toHaveBeenCalledTimes(3)
   })
 
   describe("constructor", () => {
@@ -489,6 +532,7 @@ describe("LocalVectorStore", () => {
       store.table = mockTable
 
       const metadataTable = {
+        close: mock(),
         query: mock().mockReturnThis(),
         where: mock().mockReturnThis(),
         toArray: mock().mockResolvedValue([]),
@@ -534,6 +578,7 @@ describe("LocalVectorStore", () => {
       store.table = mockTable
 
       const metadataTable = {
+        close: mock(),
         query: mock().mockReturnThis(),
         where: mock().mockReturnThis(),
         toArray: mock().mockResolvedValue([]),
@@ -860,6 +905,7 @@ describe("LocalVectorStore", () => {
   describe("clearCollection", () => {
     test("clears vectors while restoring the complete embedding profile", async () => {
       const metadataTable = {
+        close: mock(),
         delete: mock().mockResolvedValue(undefined),
         add: mock().mockResolvedValue(undefined),
       }
@@ -988,44 +1034,6 @@ describe("LocalVectorStore", () => {
     })
   })
 
-  describe("escapeSqlLikePattern", () => {
-    test("should escape percent signs", () => {
-      expect(store["escapeSqlLikePattern"]("50%")).toBe("50\\%")
-    })
-
-    test("should escape underscores", () => {
-      expect(store["escapeSqlLikePattern"]("test_file")).toBe("test\\_file")
-    })
-
-    test("should escape both quotes and wildcards", () => {
-      expect(store["escapeSqlLikePattern"]("test'_%")).toBe("test''\\_\\%")
-    })
-
-    test("should handle empty strings", () => {
-      expect(store["escapeSqlLikePattern"]("")).toBe("")
-    })
-
-    test("should handle multiple wildcards", () => {
-      expect(store["escapeSqlLikePattern"]("%%__")).toBe("\\%\\%\\_\\_")
-    })
-
-    test("should escape quotes before wildcards", () => {
-      const result = store["escapeSqlLikePattern"]("path's%file_name")
-      expect(result).toBe("path''s\\%file\\_name")
-    })
-
-    test("should escape backslashes in Windows paths", () => {
-      expect(store["escapeSqlLikePattern"]("C:\\Users\\test")).toBe("C:\\\\Users\\\\test")
-    })
-
-    test("should escape backslashes before wildcards", () => {
-      expect(store["escapeSqlLikePattern"]("C:\\test_file%")).toBe("C:\\\\test\\_file\\%")
-    })
-
-    test("should handle backslash at end", () => {
-      expect(store["escapeSqlLikePattern"]("path\\")).toBe("path\\\\")
-    })
-  })
 
   describe("isValidId", () => {
     test("should accept UUID ids", () => {
@@ -1099,7 +1107,7 @@ describe("LocalVectorStore", () => {
       await store.search([1, 2, 3], maliciousPrefix)
 
       // Verify proper escaping in the where clause
-      expect(whereSpy).toHaveBeenCalledWith("`active` = true AND `filePath` LIKE 'src'' OR ''1''=''1%'")
+      expect(whereSpy.mock.calls[0][0]).toContain("`filePath` = 'src'' OR ''1''=''1'")
     })
 
     test("should prevent injection with wildcards in directory prefix", async () => {
@@ -1115,11 +1123,11 @@ describe("LocalVectorStore", () => {
 
       await store.search([1, 2, 3], maliciousPrefix)
 
-      expect(whereSpy).toHaveBeenCalledWith("`active` = true AND `filePath` LIKE '50\\%\\_test%'")
+      expect(whereSpy.mock.calls[0][0]).toContain("starts_with(`filePath`, '50%_test/')")
     })
 
     test("should handle Windows paths with backslashes in search", async () => {
-      const windowsPrefix = "C:\\Users\\test"
+      const windowsPrefix = "src\\test"
       const whereSpy = mock().mockReturnThis()
       mockTable.search.mockResolvedValue({
         where: whereSpy,
@@ -1131,8 +1139,8 @@ describe("LocalVectorStore", () => {
 
       await store.search([1, 2, 3], windowsPrefix)
 
-      // Backslashes should be escaped in LIKE patterns
-      expect(whereSpy).toHaveBeenCalledWith("`active` = true AND `filePath` LIKE 'C:\\\\Users\\\\test%'")
+      // 同一过滤器兼容 Windows 和 POSIX 路径分隔符
+      expect(whereSpy.mock.calls[0][0]).toContain("starts_with(`filePath`, 'src/test/')")
     })
 
     test("should prevent injection via file paths in deletePointsByFilePath", async () => {

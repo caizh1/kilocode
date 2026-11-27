@@ -11,6 +11,7 @@ import { addMemoryActivity, markerActivity, type MemoryActivity } from "../utils
 import { visibleParts } from "./session-queue"
 
 export interface MemoryContextValue {
+  load?: () => void
   status: Accessor<MemoryStatusResponse | undefined>
   loading: Accessor<boolean>
   pending: Accessor<boolean>
@@ -32,7 +33,8 @@ const EVENT_DEDUPE_MS = 1000
 
 type Marker = { part: string; item: MemoryActivity }
 
-export const MemoryProvider: ParentComponent = (props) => {
+export const MemoryProvider: ParentComponent<{ onDemand?: boolean }> = (props) => {
+  const [active, setActive] = createSignal(!props.onDemand)
   const vscode = useVSCode()
   const server = useServer()
   const session = useSession()
@@ -221,11 +223,16 @@ export const MemoryProvider: ParentComponent = (props) => {
     if (message.type === "extensionDataReady" && server.isConnected() && !status()) refresh()
   }
 
-  const unsubscribe = vscode.onMessage(receive)
-
-  onCleanup(unsubscribe)
+  if (props.onDemand) {
+    createEffect(() => {
+      if (active()) onCleanup(vscode.onMessage(receive))
+    })
+  } else {
+    onCleanup(vscode.onMessage(receive))
+  }
 
   createEffect(() => {
+    if (!active()) return
     const sid = id()
     const dir = server.workspaceDirectory()
     const connected = server.isConnected()
@@ -265,6 +272,7 @@ export const MemoryProvider: ParentComponent = (props) => {
   })
 
   const value: MemoryContextValue = {
+    load: () => setActive(true),
     status,
     loading,
     pending: createMemo(() => pending() === key(id())),
@@ -289,5 +297,6 @@ export function useMemory(): MemoryContextValue {
   if (!context) {
     throw new Error("useMemory must be used within a MemoryProvider")
   }
+  context.load?.()
   return context
 }

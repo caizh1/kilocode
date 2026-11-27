@@ -160,7 +160,7 @@ function TodoToolCard(props: { part: ToolPart; forceOpen?: boolean }) {
             callID={props.part.callID}
             output={state()?.output}
             status={state()?.status}
-            defaultOpen
+            defaultOpen={false}
             forceOpen={props.forceOpen}
             reveal={false}
           />

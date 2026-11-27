@@ -1,3 +1,4 @@
+import type { ColleagueContext } from "@/chipmate/session/colleague-context" // chipmate_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { llmClient } from "@opencode-ai/core/effect/app-node-platform"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
@@ -36,6 +37,7 @@ import { SessionExport } from "@/chipmate/session-export"
 import { getActiveOrg } from "@/chipmate/session-export/eligibility"
 import { normalizeUsageForExport, observeFullStreamForExport } from "@/chipmate/session-export/llm"
 import { DocumentAgentScope } from "@/chipmate/document-agent/scope"
+import { readConsistentProviderState } from "@/chipmate/provider/config-transaction"
 // chipmate_change end
 import { EffectBridge } from "@/effect/bridge"
 import { RuntimeFlags } from "@/effect/runtime-flags"
@@ -43,6 +45,7 @@ import { LLMAISDK } from "./llm/ai-sdk"
 import { LLMNativeRuntime } from "./llm/native-runtime"
 import { LLMRequestPrep } from "./llm/request"
 import { RequestTrace, type RequestIdentity } from "@/chipmate/provider/request-diagnostics" // chipmate_change
+import { streamRateLimitError } from "@/chipmate/session/rate-limit" // chipmate_change
 
 const log = Log.create({ service: "llm" }) // chipmate_change
 
@@ -50,6 +53,7 @@ export const OUTPUT_TOKEN_MAX = ProviderTransform.OUTPUT_TOKEN_MAX
 
 export type StreamInput = {
   diagnostic?: RequestIdentity // chipmate_change - immutable identity for this retry attempt
+  retryModelRateLimit?: boolean // chipmate_change
   user: SessionV1.User
   sessionID: string
   parentSessionID?: string
@@ -62,6 +66,8 @@ export type StreamInput = {
   tools: Record<string, Tool>
   retries?: number
   toolChoice?: "auto" | "required" | "none"
+  colleagueContext?: ColleagueContext // chipmate_change
+  colleagueReplay?: boolean // chipmate_change
   preflight?: boolean // chipmate_change - enable proactive threshold compaction for normal session turns
   reportedContextTokens?: number // chipmate_change - provider-reported context size from the last finished turn, source of truth for the output cap
   runtimeToolCall?: RuntimeToolCall // chipmate_change - trusted local dispatch before any provider request
@@ -163,7 +169,7 @@ const live: Layer.Layer<
       }
       // chipmate_change end
 
-      const [language, cfg, item, info] = yield* Effect.all(
+      const [language, cfg, item, info] = yield* readConsistentProviderState(Effect.all( // chipmate_change
         [
           provider.getLanguage(input.model),
           config.get(),
@@ -171,7 +177,7 @@ const live: Layer.Layer<
           auth.get(input.model.providerID),
         ],
         { concurrency: "unbounded" },
-      )
+      )) // chipmate_change
       const isWorkflow = language instanceof GitLabWorkflowLanguageModel
       const base = yield* LLMRequestPrep.prepare({
         ...input,
@@ -185,16 +191,19 @@ const live: Layer.Layer<
       // chipmate_change start - compact at the configured threshold before contacting the provider
       const tools = yield* Effect.promise(() => ChipMateToolSchema.sanitize(base.tools))
       const isOpenaiOauth = item.id === "openai" && info?.type === "oauth"
-      const estimated: ModelMessage[] =
-        isOpenaiOauth || isWorkflow
-          ? [
-              {
-                role: "system",
-                content: isOpenaiOauth ? String(base.params.options.instructions ?? "") : base.system.join("\n"),
-              },
-              ...base.messages,
-            ]
-          : base.messages
+      const usableTokens = usable({ cfg, model: input.model, outputTokenMax: flags.outputTokenMax })
+      const hasSeparateSystem = isOpenaiOauth || isWorkflow
+      const extraSystem = isOpenaiOauth ? String(base.params.options.instructions ?? "") : isWorkflow ? base.system.join("\n") : ""
+      const messages = input.colleagueContext ? yield* input.colleagueContext({
+        messages: base.messages,
+        system: hasSeparateSystem ? [extraSystem] : [],
+        tools,
+        hardLimit: input.model.limit.context ? usableTokens : undefined,
+        usable: input.model.limit.context
+          ? ChipMateSessionOverflow.limit({ cfg, model: input.model, usable: usableTokens })
+          : 8192,
+      }) : base.messages
+      const estimated: ModelMessage[] = hasSeparateSystem ? [{ role: "system", content: extraSystem }, ...messages] : messages
       const preflight = input.preflight === true && ChipMateSessionOverflow.enabled({ cfg, model: input.model })
       const cap = ChipMateLLM.needsEstimate({ model: input.model, configured: base.params.maxOutputTokens })
       const usage = cap || preflight ? ChipMateSessionOverflow.measure({ messages: estimated, tools }) : undefined
@@ -206,10 +215,10 @@ const live: Layer.Layer<
         usage,
         reported: input.reportedContextTokens,
       })
-      const usableTokens = usable({ cfg, model: input.model, outputTokenMax: flags.outputTokenMax })
       const preflightTriggered =
         preflight &&
         !!usage &&
+        (!input.colleagueReplay || usage.normalized >= usableTokens) &&
         ChipMateSessionOverflow.shouldCompact({
           cfg,
           model: input.model,
@@ -242,7 +251,15 @@ const live: Layer.Layer<
       if (preflightTriggered) {
         return yield* Effect.fail(new ChipMateSessionOverflow.PreflightError())
       }
-      const prepared = { ...base, tools, params: { ...base.params, maxOutputTokens } }
+      const prepared = { ...base, messages, tools, params: { ...base.params, maxOutputTokens } }
+      // chipmate_change start - 原生与 SDK 路径共享任务审计关联，不包含消息正文
+      if (process.env.CHIPMATE_PLATFORM === "vscode") Object.assign(prepared.headers, {
+        "x-chipmate-session": encodeURIComponent(input.sessionID),
+        "x-chipmate-operation": encodeURIComponent(input.user.id),
+        "x-chipmate-feature": encodeURIComponent(input.agent.name),
+        "x-chipmate-qa": input.agent.name === "compaction" ? "compaction" : "session",
+      })
+      // chipmate_change end
       // chipmate_change end
       // chipmate_change start - keep a trusted no-side-effect invalid executor only for targeted DSML repair
       const repair =
@@ -449,7 +466,7 @@ const live: Layer.Layer<
           input.trace.failure(error.error) // chipmate_change - preserve the bounded, redacted cause chain without request bodies
         },
         // Copilot returns the authoritative billed amount only in provider-specific response fields.
-        includeRawChunks: input.model.providerID.includes("github-copilot"),
+        includeRawChunks: input.model.providerID.includes("github-copilot") || input.retryModelRateLimit === true, // chipmate_change
         async experimental_repairToolCall(failed) {
           const lower = failed.toolCall.toolName.trim().toLowerCase() // chipmate_change
           if (lower !== failed.toolCall.toolName && prepared.tools[lower]) {
@@ -557,6 +574,7 @@ const live: Layer.Layer<
                 () =>
                   new RequestTrace({
                     ...input.diagnostic,
+                    qa: input.agent.name === "compaction" ? "compaction" : "session",
                     sessionID: input.sessionID,
                     parentSessionID: input.parentSessionID ?? ChipMateSession.resolveParent(input.sessionID),
                     rootSessionID: ChipMateSession.resolveRoot(input.sessionID),
@@ -584,7 +602,15 @@ const live: Layer.Layer<
             return Stream.fromAsyncIterable(result.result.fullStream, (e) =>
               e instanceof Error ? e : new Error(String(e)),
             ).pipe(
-              Stream.mapEffect((event) => LLMAISDK.toLLMEvents(state, event)),
+              // chipmate_change start - some compatible SDKs omit structured codes from their error events
+              Stream.mapEffect((event) => {
+                if (input.retryModelRateLimit && event.type === "raw") {
+                  const error = streamRateLimitError(event.rawValue, trace.retryHeaders)
+                  if (error) return Effect.fail(error)
+                }
+                return LLMAISDK.toLLMEvents(state, event)
+              }),
+              // chipmate_change end
               Stream.flatMap((events) => Stream.fromIterable(events)),
               Stream.tap((event) => Effect.sync(() => trace.observe(event))), // chipmate_change
               Stream.mapError((error) => trace.failure(error)), // chipmate_change

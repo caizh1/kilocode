@@ -1,5 +1,5 @@
 import { randomUUID } from "crypto"
-import { normalizeSkillId } from "@opencode-ai/core/chipmate/skill-identity"
+import { isSkillId, normalizeSkillId } from "@opencode-ai/core/chipmate/skill-identity"
 import * as fs from "fs/promises"
 import * as os from "os"
 import * as path from "path"
@@ -19,7 +19,15 @@ import type {
   SkillImportResult,
   SkillImportSelection,
 } from "./types"
-import { LocalImportRegistry } from "./local-import-registry"
+import { localImportVersion, type LocalImportRegistry } from "./local-import-registry"
+import {
+  checkSkillWriteSnapshot,
+  recoverSkillWrite,
+  replaceSkillDirectory,
+  skillVersionConflict,
+  skillWriteSnapshot,
+  type SkillWriteVersion,
+} from "@opencode-ai/core/chipmate/skill-write"
 
 const TTL = 10 * 60 * 1_000
 
@@ -28,12 +36,11 @@ interface Run {
   candidates: SkillCandidate[]
   cancelled: boolean
   installing: boolean
+  project: string | undefined
+  versions: Map<string, Partial<Record<"global" | "project", SkillWriteVersion>>>
 }
 
-interface Store {
-  workspaceId(dir: string | undefined): string | undefined
-  put(item: Parameters<LocalImportRegistry["put"]>[0]): Promise<void>
-}
+type Store = Pick<LocalImportRegistry, "workspaceId" | "getStrict" | "cas">
 
 export class LocalSkillImporter {
   private readonly runs = new Map<string, Run>()
@@ -51,8 +58,9 @@ export class LocalSkillImporter {
     const candidates = await discoverSkillCandidates(source)
     const token = randomUUID()
     const expires = Date.now() + TTL
-    this.runs.set(token, { expires, candidates, cancelled: false, installing: false })
-    const items = await Promise.all(candidates.map((item) => this.item(item, project)))
+    const run: Run = { expires, candidates, cancelled: false, installing: false, project, versions: new Map() }
+    const items = await Promise.all(candidates.map((item) => this.item(item, project, run)))
+    this.runs.set(token, run)
     return {
       token,
       expiresAt: new Date(expires).toISOString(),
@@ -64,9 +72,10 @@ export class LocalSkillImporter {
   async install(selection: SkillImportSelection, project: string | undefined): Promise<SkillImportResult> {
     this.clean()
     const run = this.runs.get(selection.token)
-    if (!run || run.expires <= Date.now())
+    if (!run || run.installing || run.expires <= Date.now())
       throw new Error("Local Skill import preview expired; select the source again")
     if (selection.scope === "project" && !project) throw new Error("No workspace is available for project import")
+    if (selection.scope === "project" && run.project !== project) throw new Error("工作区已经变化，请重新预览")
     const selected = new Set(selection.candidateIds)
     const replace = new Set(selection.replaceIds)
     const items = [] as SkillImportResult["items"]
@@ -86,7 +95,10 @@ export class LocalSkillImporter {
             items.push({ id: candidate.id, status: "failed", error: "Skill validation failed" })
             continue
           }
-          items.push(await this.write(candidate, selection.scope, project, replace.has(candidate.key)))
+          const expected =
+            candidate.id === original.id ? run.versions.get(original.key)?.[selection.scope] : { digest: null }
+          if (!expected) throw new Error(skillVersionConflict)
+          items.push(await this.write(candidate, selection.scope, project, replace.has(candidate.key), expected))
         } catch (err) {
           items.push({ id: original.id, status: "failed", error: message(err) })
         }
@@ -109,9 +121,29 @@ export class LocalSkillImporter {
     this.runs.clear()
   }
 
-  private async item(candidate: SkillCandidate, project: string | undefined): Promise<SkillImportCandidate> {
+  private async item(candidate: SkillCandidate, project: string | undefined, run: Run): Promise<SkillImportCandidate> {
     const scopes: Array<"project" | "global"> = project ? ["project", "global"] : ["global"]
-    const conflicts = await Promise.all(scopes.map((scope) => this.conflict(candidate, scope, project)))
+    const versions: Partial<Record<"project" | "global", SkillWriteVersion>> = {}
+    run.versions.set(candidate.key, versions)
+    const conflicts = await Promise.all(
+      scopes.map(async (scope) => {
+        if (!isSkillId(candidate.id)) return { scope, state: "none" } as const
+        const base = this.base(scope, project)
+        const workspaceId = this.registry.workspaceId(scope === "project" ? project : undefined)
+        const read = async () => localImportVersion(await this.registry.getStrict(candidate.id, scope, workspaceId))
+        await recoverSkillWrite(base, candidate.id, this.global, read)
+        const expected = await skillWriteSnapshot(base, candidate.id).catch(() => undefined)
+        const conflict = await this.conflict(candidate, scope, project)
+        if (expected) {
+          const stable = await checkSkillWriteSnapshot(base, candidate.id, expected).then(
+            () => true,
+            () => false,
+          )
+          if (stable) versions[scope] = expected
+        }
+        return conflict
+      }),
+    )
     return {
       key: candidate.key,
       id: candidate.id,
@@ -153,18 +185,24 @@ export class LocalSkillImporter {
     scope: "global" | "project",
     project: string | undefined,
     replace: boolean,
+    expected: SkillWriteVersion,
   ): Promise<SkillImportResult["items"][number]> {
     const base = this.base(scope, project)
     const target = this.target(candidate.id, scope, project)
     await fs.mkdir(base, { recursive: true })
+    const workspaceId = this.registry.workspaceId(scope === "project" ? project : undefined)
+    const registered = () => this.registry.getStrict(candidate.id, scope, workspaceId)
+    const read = async () => localImportVersion(await registered())
+    await checkSkillWriteSnapshot(base, candidate.id, expected)
     const current = await this.conflict(candidate, scope, project)
-    if (current.state === "same") return { id: candidate.id, status: "unchanged" }
+    if (current.state === "same") {
+      await checkSkillWriteSnapshot(base, candidate.id, expected)
+      return { id: candidate.id, status: "unchanged" }
+    }
     if (current.state !== "none" && !replace)
       return { id: candidate.id, status: "skipped", error: "Replace was not confirmed" }
 
     const stage = await fs.mkdtemp(path.join(base, `.import-${candidate.id}-`))
-    const backup = path.join(base, `.backup-${candidate.id}-${randomUUID()}`)
-    const state = { backup: false, installed: false }
     try {
       for (const file of candidate.files) {
         const output = path.join(stage, ...file.path.split("/"))
@@ -176,15 +214,9 @@ export class LocalSkillImporter {
         throw new Error("Installed snapshot failed final validation")
       if (verified[0].snapshot.snapshotSha256 !== candidate.snapshot.snapshotSha256)
         throw new Error("Installed snapshot hash changed during staging")
-      if (await exists(target)) {
-        await fs.rename(target, backup)
-        state.backup = true
-      }
-      await fs.rename(stage, target)
-      state.installed = true
-      const workspaceId = this.registry.workspaceId(scope === "project" ? project : undefined)
-      await this.registry.put({
-        version: 1,
+      const before = await registered()
+      const after = {
+        version: 1 as const,
         skillId: candidate.id,
         scope,
         ...(workspaceId ? { workspaceId } : {}),
@@ -195,16 +227,21 @@ export class LocalSkillImporter {
         specVersion: SKILL_SPEC_VERSION,
         hints: candidate.hints,
         importedAt: new Date().toISOString(),
+      }
+      await replaceSkillDirectory({
+        base,
+        id: candidate.id,
+        recovery: this.global,
+        registry: { read, before: localImportVersion(before), after: localImportVersion(after)! },
+        stage,
+        check: () => checkSkillWriteSnapshot(base, candidate.id, expected),
+        verify: async () => {
+          if (!(await this.registry.cas(candidate.id, scope, workspaceId, before, after))) {
+            throw new Error("Skill 登记在导入确认后已变更")
+          }
+        },
       })
-      if (state.backup)
-        await fs.rm(backup, { recursive: true, force: true }).catch((err) => {
-          console.warn("[ChipMate New] Local Skill backup cleanup failed:", err)
-        })
       return { id: candidate.id, status: "installed" }
-    } catch (err) {
-      if (state.installed) await fs.rm(target, { recursive: true, force: true })
-      if (state.backup) await fs.rename(backup, target)
-      throw err
     } finally {
       await fs.rm(stage, { recursive: true, force: true }).catch((err) => {
         console.warn("[ChipMate New] Local Skill staging cleanup failed:", err)

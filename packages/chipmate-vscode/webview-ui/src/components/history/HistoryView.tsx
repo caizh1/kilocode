@@ -18,6 +18,7 @@ import { isInternalOfflineBuild } from "../../../../src/shared/internal-offline"
 interface HistoryViewProps {
   onSelectSession: (id: string) => void
   onBack?: () => void
+  onShare?: (id: string) => void
   worktreeSessionIds?: Accessor<ReadonlySet<string> | undefined>
 }
 
@@ -149,7 +150,7 @@ const HistoryView: Component<HistoryViewProps> = (props) => {
         aria-labelledby="history-tab-local"
         hidden={tab() !== "local"}
       >
-        {tab() === "local" && <SessionList onSelectSession={props.onSelectSession} />}
+        {tab() === "local" && <SessionList onShare={props.onShare} onSelectSession={props.onSelectSession} />}
       </div>
       {!internal && (
         <div

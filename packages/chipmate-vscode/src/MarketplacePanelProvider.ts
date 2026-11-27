@@ -12,7 +12,7 @@ import { seedSessionStatuses } from "./session-status"
 import type { ChipMateConnectionService } from "./services/cli-backend"
 import { MarketplaceService } from "./services/marketplace"
 import type { CliSkill } from "./services/marketplace/detection"
-import { marketplaceIdentityErrorMessage, marketplaceIssue } from "./services/marketplace/errors"
+import { marketplaceIdentityErrorMessage, marketplaceIssue, safeMarketplaceErrorText } from "./services/marketplace/errors"
 import { pickInstallScope } from "./services/marketplace/install-ui"
 import { applyLocalRepairs } from "./services/marketplace/local-repair"
 import { MarketplaceAnalytics } from "./services/marketplace/analytics"
@@ -38,6 +38,8 @@ import {
 import {
   activatableSkillIds,
   activateMarketplaceSkills,
+  confirmMarketplaceSkillWrite,
+  withVerifiedMarketplaceSkill,
   fetchMarketplaceData,
   fetchMarketplaceSkills,
   invalidateMarketplaceSkills,
@@ -153,7 +155,7 @@ export class MarketplacePanelProvider implements vscode.Disposable {
       () => this.auth.access(false),
     )
     void this.marketplace
-      .recoverSkillTransactions(vscode.workspace.workspaceFolders?.map((folder) => folder.uri.fsPath) ?? [])
+      .recoverSkillTransactions(vscode.workspace.workspaceFolders?.map((folder) => folder.uri.fsPath) ?? [], this.localRegistry)
       .catch((err) => console.warn("[ChipMate New] Marketplace Skill transaction recovery failed:", err))
   }
 
@@ -280,7 +282,8 @@ export class MarketplacePanelProvider implements vscode.Disposable {
     const workspace = selected.scope === "project" ? project : undefined
     const workspaceId = this.registry.workspaceId(workspace)
     const saved = await this.registry.get(link.origin, intent.skillId, selected.scope, workspaceId)
-    const exists = await this.marketplace.isSkillInstalled(intent.skillId, selected.scope, workspace)
+    const expected = await this.marketplace.skillWriteSnapshot(intent.skillId, selected.scope, workspace)
+    const exists = expected.digest !== null
     if (exists && saved?.revision === intent.revision && saved.sha256 === intent.sha256) {
       vscode.window.showInformationMessage(`${intent.skillId} r${intent.revision} 已安装且哈希一致，无需更新。`)
       return
@@ -303,11 +306,13 @@ export class MarketplacePanelProvider implements vscode.Disposable {
           { id: intent.skillId, revision: intent.revision, sha256: intent.sha256, url },
           selected.scope,
           workspace,
+          expected,
         ),
     )
     if (!result.success) throw new Error(result.error ?? "安装失败")
     const dir = workspace ?? this.directory()
     await this.activateInstalledSkill(intent.skillId, selected.scope, dir, result.filePath)
+    await confirmMarketplaceSkillWrite(intent.skillId, result.skillWrite)
 
     const clientId = saved?.clientId ?? (await this.registry.clientId())
     const state = {
@@ -319,12 +324,14 @@ export class MarketplacePanelProvider implements vscode.Disposable {
       clientId,
       ...(workspaceId ? { workspaceId } : {}),
     }
-    const synced = await this.marketplace.syncInstallation(intent.skillId, state, apiKey)
+    await withVerifiedMarketplaceSkill(intent.skillId, result.skillWrite, async () => {
+      const synced = await this.marketplace.syncInstallation(intent.skillId, state, apiKey)
+      await this.registry.put({ origin: link.origin, ...state, changedAt: synced.changedAt })
+    })
     void this.analytics.track(exists ? "skill_update" : "skill_install", {
       skillId: intent.skillId,
       revision: intent.revision,
     })
-    await this.registry.put({ origin: link.origin, ...state, changedAt: synced.changedAt })
     vscode.window.showInformationMessage(`${intent.skillId} r${intent.revision} 已安全安装并同步。`)
     this.openPanel(workspace ?? null)
     await this.fetchData()
@@ -1221,36 +1228,53 @@ export class MarketplacePanelProvider implements vscode.Disposable {
   }
 
   private async install(item: MarketplaceItem, opts: InstallMarketplaceItemOptions): Promise<void> {
-    const result = await installMarketplaceItem(
+    const project = this.project ?? undefined
+    let result = await installMarketplaceItem(
       this.marketplaceCtx,
       item,
       opts,
-      this.project ?? undefined,
+      project,
       this.directory(),
     )
     if (result.success && item.type === "skill" && item.revision && item.sha256) {
-      await this.syncManaged(item, opts.target ?? "project", "installed")
-      void this.analytics.track("skill_install", { skillId: item.id, revision: item.revision })
+      try {
+        const apiKey = await this.auth.access(false)
+        await withVerifiedMarketplaceSkill(item.id, result.skillWrite, async () => {
+          if (apiKey) await this.syncManaged(item, opts.target ?? "project", "installed", apiKey, project)
+        })
+        void this.analytics.track("skill_install", { skillId: item.id, revision: item.revision })
+      } catch (error) {
+        result = { success: false, slug: item.id, error: safeMarketplaceErrorText(error) }
+      }
     }
     this.post({ type: "marketplaceInstallResult", ...result })
   }
 
   private async remove(item: MarketplaceItem, scope: "project" | "global"): Promise<void> {
-    const result = await removeMarketplaceItem(
+    const project = this.project ?? undefined
+    let result = await removeMarketplaceItem(
       this.marketplaceCtx,
       item,
       scope,
-      this.project ?? undefined,
+      project,
       this.directory(),
     )
     if (result.success && item.type === "skill") {
-      const workspaceId = this.localRegistry.workspaceId(scope === "project" ? (this.project ?? undefined) : undefined)
-      await this.localRegistry.remove(item.id, scope, workspaceId)
-      await this.syncManaged(item, scope, "removed")
-      void this.analytics.track("skill_remove", {
-        skillId: item.id,
-        ...(item.revision ? { revision: item.revision } : {}),
-      })
+      try {
+        const apiKey = await this.auth.access(false)
+        await withVerifiedMarketplaceSkill(item.id, result.skillWrite, async () => {
+          const workspaceId = this.localRegistry.workspaceId(scope === "project" ? project : undefined)
+          await this.localRegistry.remove(item.id, scope, workspaceId)
+          if (apiKey) await this.syncManaged(item, scope, "removed", apiKey, project)
+        })
+        void this.analytics.track("skill_remove", {
+          skillId: item.id,
+          ...(item.revision ? { revision: item.revision } : {}),
+        })
+        vscode.window.showInformationMessage(`Successfully removed ${item.name}`)
+      } catch (error) {
+        result = { success: false, slug: item.id, error: safeMarketplaceErrorText(error) }
+      }
     }
     this.post({ type: "marketplaceRemoveResult", ...result })
   }
@@ -1259,10 +1283,10 @@ export class MarketplacePanelProvider implements vscode.Disposable {
     item: SkillMarketplaceItem,
     scope: "project" | "global",
     status: "installed" | "removed",
+    apiKey: string,
+    project: string | undefined,
   ): Promise<void> {
-    const apiKey = await this.auth.access(false)
-    if (!apiKey) return
-    const workspace = scope === "project" ? (this.project ?? undefined) : undefined
+    const workspace = scope === "project" ? project : undefined
     const workspaceId = this.registry.workspaceId(workspace)
     const origin = new URL(this.marketplace.serverBaseUrl()).origin
     const saved = await this.registry.get(origin, item.id, scope, workspaceId)

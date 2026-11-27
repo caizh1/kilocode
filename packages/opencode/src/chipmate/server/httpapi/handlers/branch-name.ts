@@ -1,6 +1,5 @@
 import * as Log from "@opencode-ai/core/util/log"
-import { generate, messages } from "@/chipmate/branch-name"
-import { Session } from "@/session/session"
+import { generate, recentMessages } from "@/chipmate/branch-name"
 import { SessionID } from "@/session/schema"
 import { InstanceHttpApi } from "@/server/routes/instance/httpapi/api"
 import { Cause, Effect, Option } from "effect"
@@ -11,17 +10,14 @@ const log = Log.create({ service: "branch-name" })
 
 export const branchNameHandlers = HttpApiBuilder.group(InstanceHttpApi, "branch-name", (handlers) =>
   Effect.gen(function* () {
-    const session = yield* Session.Service
-
     const handle = Effect.fn("BranchNameHttpApi.generate")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof BranchNamePayload.Type
     }) {
       const branch = yield* Effect.gen(function* () {
-        const history = yield* session.messages({ sessionID: ctx.params.sessionID })
         return yield* generate({
           sessionID: ctx.params.sessionID,
-          messages: messages(history, ctx.payload.prompt),
+          messages: yield* recentMessages(ctx.params.sessionID, ctx.payload.prompt),
           providerID: ctx.payload.providerID,
           modelID: ctx.payload.modelID,
         })

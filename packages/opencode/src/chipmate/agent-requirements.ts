@@ -1,3 +1,4 @@
+import { FailureFields, MCPItem as MCPItemSchema, SkillItem as SkillItemSchema } from "@opencode-ai/schema/chipmate/agent-requirements"
 import type { Agent } from "@/agent/agent"
 import type { Config } from "@/config/config"
 import type { MCP } from "@/mcp"
@@ -9,6 +10,7 @@ import { ConfigAgentV1 } from "@opencode-ai/core/v1/config/agent"
 import { DocumentAgentScope } from "@/chipmate/document-agent/scope"
 import { applyInternalIndexingDefaults, isInternalOffline } from "@/chipmate/internal-offline"
 import { ProductProfile } from "@/chipmate/product-profile"
+import { skillMessage } from "@/chipmate/skill/project-catalog"
 
 export const VSCodeExtension = ConfigAgentV1.VSCodeExtension
 export type VSCodeExtension = ConfigAgentV1.VSCodeExtension
@@ -16,18 +18,9 @@ export type VSCodeExtension = ConfigAgentV1.VSCodeExtension
 export const Requirements = ConfigAgentV1.Requirements
 export type Requirements = ConfigAgentV1.Requirements
 
-export const SkillItem = Schema.Struct({
-  name: Schema.String,
-  status: Schema.Literals(["ready", "missing", "error"]),
-  message: Schema.optional(Schema.String),
-})
+export const SkillItem = SkillItemSchema
+export const MCPItem = MCPItemSchema
 export type SkillItem = Schema.Schema.Type<typeof SkillItem>
-
-export const MCPItem = Schema.Struct({
-  name: Schema.String,
-  status: Schema.Literals(["ready", "missing", "error"]),
-  message: Schema.optional(Schema.String),
-})
 export type MCPItem = Schema.Schema.Type<typeof MCPItem>
 
 export const Result = Schema.Struct({
@@ -53,22 +46,14 @@ export const Result = Schema.Struct({
 }).annotate({ identifier: "AgentRequirementResult" })
 export type Result = Schema.Schema.Type<typeof Result>
 
-export const BlockedError = NamedError.create("AgentRequirementError", {
-  message: Schema.String,
-  agent: Schema.String,
-  directory: Schema.String,
-  state: Schema.Literals(["blocked", "error"]),
-  skills: Schema.mutable(Schema.Array(SkillItem)),
-  mcps: Schema.mutable(Schema.Array(MCPItem)),
-  vscode_extensions: Schema.mutable(Schema.Array(VSCodeExtension)),
-})
+export const BlockedError = NamedError.create("AgentRequirementError", FailureFields)
 
 type AgentInfo = Pick<Agent.Info, "name"> & { requirements?: unknown }
 
 type Services = {
   config: Pick<Config.Interface, "get">
   agents: { get: (agent: string) => Effect.Effect<AgentInfo | undefined> }
-  skills: Pick<Skill.Interface, "all">
+  skills: Pick<Skill.Interface, "resolve">
   mcp: Pick<MCP.Interface, "status">
 }
 
@@ -144,21 +129,25 @@ export function evaluate(input: {
   enabled: boolean
   requirements: Requirements
   discovered?: ReadonlySet<string>
+  resolved?: ReadonlyMap<string, SkillItem>
   discoveryError?: string
   mcp?: Readonly<Record<string, MCP.Status>>
   mcpError?: string
 }): Result {
   if (!input.enabled) return ready({ agent: input.agent.name, directory: input.directory, enabled: false })
 
-  const skills = (input.requirements.skills ?? []).map((skill) => ({
-    name: skill,
-    status: input.discoveryError
-      ? ("error" as const)
-      : input.discovered?.has(skill)
-        ? ("ready" as const)
-        : ("missing" as const),
-    ...(input.discoveryError ? { message: input.discoveryError } : {}),
-  }))
+  const skills = (input.requirements.skills ?? []).map(
+    (skill) =>
+      input.resolved?.get(skill) ?? {
+        name: skill,
+        status: input.discoveryError
+          ? ("error" as const)
+          : input.discovered?.has(skill)
+            ? ("ready" as const)
+            : ("missing" as const),
+        ...(input.discoveryError ? { message: input.discoveryError } : {}),
+      },
+  )
   const mcps = (input.requirements.mcps ?? []).map((name) => {
     if (input.mcpError) return { name, status: "error" as const, message: input.mcpError }
     return item(name, input.mcp?.[name])
@@ -203,7 +192,7 @@ export function evaluate(input: {
 }
 
 export const status = Effect.fn("AgentRequirements.status")(function* (
-  input: Services & { name: string; directory: string },
+  input: Services & { name: string; directory: string; deadline?: number },
 ) {
   const cfg = yield* input.config.get()
   const unavailable = documentUnavailable(cfg, input.name)
@@ -228,14 +217,21 @@ export const status = Effect.fn("AgentRequirements.status")(function* (
   const requirements = decode(agent, input.directory)
   if ("state" in requirements) return requirements
 
-  const skillStatus: Effect.Effect<Skill.Info[]> = requirements.skills?.length ? input.skills.all() : Effect.succeed([])
+  const skillStatus = Effect.forEach(
+    requirements.skills ?? [],
+    (name) =>
+      input.skills.resolve(name, input.deadline).pipe(
+        Effect.map((entry): SkillItem => {
+          if (entry.status === "ready" || entry.status === "missing") return { name, status: entry.status }
+          return { name, status: "error", reason: entry.status, message: skillMessage(name, entry.status) }
+        }),
+      ),
+    { concurrency: "unbounded" },
+  )
   const mcpStatus: Effect.Effect<Record<string, MCP.Status>> = requirements.mcps?.length
     ? input.mcp.status()
     : Effect.succeed({})
   const [discovered, mcp] = yield* Effect.all([skillStatus.pipe(Effect.exit), mcpStatus.pipe(Effect.exit)])
-  const discoveredSet: ReadonlySet<string> | undefined = Exit.isSuccess(discovered)
-    ? new Set(discovered.value.map((skill) => skill.name))
-    : undefined
 
   if (Exit.isFailure(discovered)) {
     return evaluate({
@@ -254,7 +250,7 @@ export const status = Effect.fn("AgentRequirements.status")(function* (
       directory: input.directory,
       enabled: active,
       requirements,
-      discovered: discoveredSet,
+      resolved: new Map(discovered.value.map((skill) => [skill.name, skill])),
       mcpError: Cause.pretty(mcp.cause),
     })
   }
@@ -264,7 +260,7 @@ export const status = Effect.fn("AgentRequirements.status")(function* (
     directory: input.directory,
     enabled: active,
     requirements,
-    discovered: discoveredSet,
+    resolved: new Map(discovered.value.map((skill) => [skill.name, skill])),
     mcp: mcp.value,
   })
 })
@@ -272,7 +268,7 @@ export const status = Effect.fn("AgentRequirements.status")(function* (
 export const guard = Effect.fn("AgentRequirements.guard")(function* (
   input: Services & { agent: AgentInfo; directory: string },
 ) {
-  const result = yield* status({ ...input, name: input.agent.name })
+  const result = yield* status({ ...input, name: input.agent.name, deadline: performance.now() + 2_000 })
   const unsupported = Flag.CHIPMATE_CLIENT !== "vscode" && result.vscode_extensions.length > 0
   if (result.state === "disabled" || (result.state === "ready" && !unsupported)) return
   const state = result.state === "error" ? result.state : "blocked"
@@ -280,9 +276,10 @@ export const guard = Effect.fn("AgentRequirements.guard")(function* (
   return yield* Effect.fail(
     new BlockedError({
       message:
-        result.agent === DocumentAgentScope.AGENT && result.error?.message
+        result.skills.find((skill) => skill.reason)?.message ??
+        (result.agent === DocumentAgentScope.AGENT && result.error?.message
           ? result.error.message
-          : "Complete the required checks to use this agent first",
+          : "Complete the required checks to use this agent first"),
       agent: result.agent,
       directory: result.directory,
       state,

@@ -1,3 +1,4 @@
+import { inMaintenanceDirectory } from "@/chipmate/pr-autopilot/workspace-path" // chipmate_change
 import { orderPermissions } from "@/chipmate/config/permission-order" // chipmate_change - preserve explicit permission priority
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder"
@@ -25,9 +26,8 @@ import { isRecord } from "@/util/record"
 import type { ConsoleState } from "@opencode-ai/core/v1/config/console-state"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { InstanceState } from "@/effect/instance-state"
-import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema } from "effect"
+import { Context, Duration, Effect, Exit, Fiber, Layer, Option, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/unstable/http"
-import { EffectFlock } from "@opencode-ai/core/util/effect-flock"
 import { containsPath, type InstanceContext } from "../project/instance-context"
 import { ConfigV1 } from "@opencode-ai/core/v1/config/config"
 import { RemoteAuthError } from "@opencode-ai/core/v1/config/error"
@@ -60,6 +60,12 @@ import {
 } from "@chipmate/chipmate-indexing/config"
 import { unique } from "remeda"
 import { LegacyProductStateMigration } from "@/chipmate/migration/legacy-product-state"
+import { providerOrigin, providerPatchForOrigin, readProviderAuth } from "@/chipmate/provider/auth-storage"
+import { commitProviderConfig, providerAuthFile, providerConfigRevision, providerLockOptions, providerStateLock, recoverProviderConfig } from "@/chipmate/provider/config-transaction"
+import type { ProviderSave } from "@/chipmate/server/provider-save-lifecycle"
+import { customProviderAuthMetadata, customProviderCredentialGuard } from "@opencode-ai/core/chipmate/provider-auth"
+import { Flock } from "@opencode-ai/core/util/flock"
+import { clearLegacyProviderAuth, stagedLegacyProviderAuth } from "@/chipmate/provider/legacy-staged-auth"
 // chipmate_change end
 import { withTransientReadRetry } from "@/util/effect-http-client"
 import * as Log from "@opencode-ai/core/util/log" // chipmate_change
@@ -178,6 +184,7 @@ type State = {
   deps: Fiber.Fiber<void>[]
   warnings: Warning[] // chipmate_change
   consoleState: ConsoleState
+  providerRevision?: string // chipmate_change
 }
 
 export interface Interface {
@@ -188,7 +195,7 @@ export interface Interface {
   readonly update: (config: Info, options?: { sandbox?: boolean; indexing?: boolean }) => Effect.Effect<void>
   readonly updateGlobal: (
     config: Info,
-    options?: { dispose?: boolean; deferred?: boolean; indexing?: boolean },
+    options?: { dispose?: boolean; deferred?: boolean; indexing?: boolean; providerSave?: ProviderSave },
   ) => Effect.Effect<{ info: Info; changed: boolean }>
   // chipmate_change end
   readonly invalidate: () => Effect.Effect<void>
@@ -291,9 +298,20 @@ const layer = Layer.effect(
     const npmSvc = yield* Npm.Service
     const http = yield* HttpClient.HttpClient
     const git = yield* Git.Service // chipmate_change
-    const flock = yield* EffectFlock.Service // chipmate_change - serialize global config read-merge-write updates
 
     const readConfigFile = (filepath: string) => fs.readFileStringSafe(filepath).pipe(Effect.orDie)
+    // chipmate_change start - recover a provider commit before every global writer
+    const recoverProvider = Effect.promise(() => recoverProviderConfig())
+    // 同一共享 CLI 内先排队，避免同一次保存后的各窗口一起重试磁盘锁。
+    const writers = Semaphore.makeUnsafe(1)
+    const withGlobalWrite = <A, E, R>(body: Effect.Effect<A, E, R>) =>
+      writers.withPermits(1)(Effect.scoped(Effect.gen(function* () {
+        yield* Flock.effect(providerStateLock(), providerLockOptions)
+        yield* recoverProvider
+        return yield* body
+      })))
+    const globalPaths = () => ChipMateConfig.GLOBAL_CONFIG_FILES.map((name) => path.join(Global.Path.config, name))
+    // chipmate_change end
 
     const fetchRemoteJson = Effect.fnUntraced(function* <S extends Schema.Top>(
       url: string,
@@ -352,8 +370,16 @@ const layer = Layer.effect(
           getInsertionIndex: () => 0,
         })
         const updated = applyEdits(original, edits)
-        if (updated !== original) {
-          yield* fs.writeFileString(options.path, updated).pipe(Effect.catch(() => Effect.void))
+        const file = options.path
+        if (updated !== original && !inMaintenanceDirectory(file)) {
+          const insert = Effect.gen(function* () {
+            if ((yield* readConfigFile(file)) !== original) return
+            yield* ChipMateConfig.writeFile(file, updated)
+          })
+          const write = path.dirname(path.resolve(file)) === path.resolve(Global.Path.config)
+            ? withGlobalWrite(insert)
+            : insert
+          yield* write.pipe(Effect.catchCause((cause) => Effect.sync(() => log.warn("配置 schema 本次未写入", { cause }))))
         }
         // chipmate_change end
       }
@@ -366,9 +392,10 @@ const layer = Layer.effect(
       trusted?: boolean, // chipmate_change
       fileScope?: ConfigVariable.FileScope, // chipmate_change
       configWarnings?: Warning[], // chipmate_change - collect MCP header expansion warnings
+      snapshot?: ReadonlyMap<string, string | undefined>, // chipmate_change
     ) {
       yield* Effect.logInfo("loading", { path: filepath })
-      const text = yield* readConfigFile(filepath)
+      const text = snapshot ? snapshot.get(filepath) : yield* readConfigFile(filepath) // chipmate_change
       if (!text) return {} as Info
       // chipmate_change start - remove variable-bearing project MCP headers before generic substitution can read them
       const sanitized =
@@ -390,28 +417,26 @@ const layer = Layer.effect(
 
     const loadGlobal = Effect.fnUntraced(function* (env?: Record<string, string>) {
       // chipmate_change start
-      yield* Effect.promise(() => ChipMateConfig.migrateBashPermission())
-      globalStamp = yield* ChipMateGlobalConfigStamp.read(fs, Global.Path.config)
-      // chipmate_change end
+      const snapshot = yield* withGlobalWrite(
+        Effect.gen(function* () {
+          yield* Effect.gen(function* () {
+            yield* Effect.promise(() => ChipMateConfig.migrateBashPermission())
+            if (Flag.CHIPMATE_CONFIG || Flag.CHIPMATE_CONFIG_DIR || Flag.CHIPMATE_CONFIG_CONTENT) return
+            const file = globalConfigFile()
+            if (!existsSync(file)) {
+              yield* ChipMateConfig.writeFile(file, JSON.stringify({ $schema: "https://app.chipmate.ai/config.json" }, null, 2))
+            }
+          }).pipe(Effect.catchCause((cause) => Effect.sync(() => log.warn("全局配置初始化本次未写入", { cause }))))
+          globalStamp = yield* ChipMateGlobalConfigStamp.read(fs, Global.Path.config)
+          const files = yield* Effect.forEach(globalPaths(), (file) => Effect.map(readConfigFile(file), (text) => [file, text] as const))
+          return new Map(files)
+        }),
+      )
       let result: Info = {}
-      // Seed the default global config with the schema for editor completion, but avoid writing when the user
-      // explicitly routes config through env-provided paths or content.
-      if (!Flag.CHIPMATE_CONFIG && !Flag.CHIPMATE_CONFIG_DIR && !Flag.CHIPMATE_CONFIG_CONTENT) {
-        const file = globalConfigFile()
-        if (!existsSync(file)) {
-          yield* fs
-            .writeWithDirs(file, JSON.stringify({ $schema: "https://app.chipmate.ai/config.json" }, null, 2))
-            .pipe(Effect.catch(() => Effect.void))
-        }
+      for (const file of snapshot.keys()) {
+        result = mergeConfig(result, yield* loadFile(file, env, true, undefined, undefined, snapshot))
       }
-      // chipmate_change - global config is user-owned and trusted to resolve {file:}/{env:} tokens
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "config.json"), env, true))
-      // chipmate_change start
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "chipmate.json"), env, true))
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "chipmate.jsonc"), env, true))
       // chipmate_change end
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "opencode.json"), env, true)) // chipmate_change
-      result = mergeConfig(result, yield* loadFile(path.join(Global.Path.config, "opencode.jsonc"), env, true)) // chipmate_change
 
       const legacy = path.join(Global.Path.config, "config")
       if (existsSync(legacy)) {
@@ -429,7 +454,6 @@ const layer = Layer.effect(
         )
       }
 
-      globalStamp = yield* ChipMateGlobalConfigStamp.read(fs, Global.Path.config) // chipmate_change
       return result
     })
 
@@ -445,6 +469,7 @@ const layer = Layer.effect(
 
     // chipmate_change start - detect global config edits made by other ChipMate processes
     const refreshGlobal = Effect.fnUntraced(function* () {
+      yield* Effect.promise(providerConfigRevision)
       const stamp = yield* ChipMateGlobalConfigStamp.read(fs, Global.Path.config)
       if (!globalStamp || stamp === globalStamp) return false
       // Keep globalStamp tied to config that loadGlobal completed. Advancing it
@@ -492,7 +517,8 @@ const layer = Layer.effect(
       function* (ctx: InstanceContext) {
         // chipmate_change start - warning accumulator and legacy ChipMate config
         const warnings: Warning[] = []
-        yield* Effect.promise(() => LegacyProductStateMigration.project(ctx.directory, ctx.worktree))
+        const maintenance = inMaintenanceDirectory(ctx.directory)
+        if (!maintenance) yield* Effect.promise(() => LegacyProductStateMigration.project(ctx.directory, ctx.worktree))
         // Untrusted project config may only read files inside this root (worktree, or directory for non-git projects).
         const projectRoot = ctx.worktree === "/" ? ctx.directory : ctx.worktree
         const auth = yield* authSvc.all().pipe(Effect.orDie)
@@ -516,12 +542,16 @@ const layer = Layer.effect(
           result = mergeConfigConcatArrays(result, defaults.provider ? { provider: defaults.provider } : {})
         }
         // chipmate_change end
-        const legacy = yield* Effect.promise(() =>
-          ChipMateConfig.loadLegacyConfigs({
-            projectDir: ctx.directory,
-            merge: mergeConfigConcatArrays,
-          }),
-        )
+        // chipmate_change start - project configuration is data for a maintenance run
+        const legacy = maintenance
+          ? { config: {} as Info, warnings: [] }
+          : yield* Effect.promise(() =>
+              ChipMateConfig.loadLegacyConfigs({
+                projectDir: ctx.directory,
+                merge: mergeConfigConcatArrays,
+              }),
+            )
+        // chipmate_change end
         result = mergeConfigConcatArrays(result, legacy.config)
         // Legacy rules are discovered from fixed global/project directories, so their paths safely identify the
         // source boundary even though the migrator returns them as one merged instruction list.
@@ -711,8 +741,8 @@ const layer = Layer.effect(
           yield* Effect.logDebug("loaded custom config", { path: Flag.CHIPMATE_CONFIG })
         }
 
-        if (!Flag.CHIPMATE_DISABLE_PROJECT_CONFIG) {
-          // chipmate_change start - also discover chipmate.json project files
+        // chipmate_change start - discover project config outside maintenance worktrees
+        if (!Flag.CHIPMATE_DISABLE_PROJECT_CONFIG && !maintenance) {
           for (const name of ["chipmate", "opencode"] as const) {
             for (const file of yield* ConfigPaths.files(name, ctx.directory, ctx.worktree).pipe(Effect.orDie)) {
               yield* merge(
@@ -728,18 +758,22 @@ const layer = Layer.effect(
               )
             }
           }
-          // chipmate_change end
         }
+        // chipmate_change end
 
         result.agent = result.agent || {}
         result.mode = result.mode || {}
         result.plugin = result.plugin || []
 
         // chipmate_change start - include config directories from the primary checkout
-        const directories = yield* ConfigPaths.directories(ctx.directory, ctx.worktree)
-        const primary = Flag.CHIPMATE_DISABLE_PROJECT_CONFIG
-          ? []
-          : yield* primaryPaths(ctx.directory, ctx.worktree, [...ProductProfile.dirs])
+        const sources = yield* ConfigPaths.directories(ctx.directory, ctx.worktree)
+        const directories = maintenance
+          ? sources.filter((dir) => dir === Flag.CHIPMATE_CONFIG_DIR || !containsPath(dir, ctx))
+          : sources
+        const primary =
+          Flag.CHIPMATE_DISABLE_PROJECT_CONFIG || maintenance
+            ? []
+            : yield* primaryPaths(ctx.directory, ctx.worktree, [...ProductProfile.dirs])
         for (const dir of unique([...directories, ...primary])) {
           if (existsSync(dir)) yield* Effect.promise(() => LegacyProductStateMigration.configDirectory(dir))
         }
@@ -1020,7 +1054,11 @@ const layer = Layer.effect(
 
     const state = yield* InstanceState.make<State>(
       Effect.fn("Config.state")(function* (ctx) {
-        return yield* loadInstanceState(ctx).pipe(Effect.provideService(Git.Service, git), Effect.orDie) // chipmate_change
+        // chipmate_change start - late loading must not pin a configuration from before a provider commit
+        const providerRevision = yield* Effect.promise(providerConfigRevision)
+        const value = yield* loadInstanceState(ctx).pipe(Effect.provideService(Git.Service, git), Effect.orDie)
+        return { ...value, providerRevision }
+        // chipmate_change end
       }),
     )
 
@@ -1029,8 +1067,12 @@ const layer = Layer.effect(
       if (yield* refreshGlobal()) {
         yield* InstanceState.invalidate(state).pipe(Effect.catchCause(() => Effect.void))
       }
+      for (;;) {
+        const value = yield* InstanceState.get(state)
+        if (value.providerRevision === (yield* Effect.promise(providerConfigRevision))) return value.config
+        yield* InstanceState.invalidate(state)
+      }
       // chipmate_change end
-      return yield* InstanceState.use(state, (s) => s.config)
     })
 
     const directories = Effect.fn("Config.directories")(function* () {
@@ -1094,45 +1136,107 @@ const layer = Layer.effect(
     // chipmate_change start - add dispose option to skip Instance.disposeAll for permission-only changes
     const updateGlobal = Effect.fn("Config.updateGlobal")(function* (
       config: Info,
-      options?: { dispose?: boolean; deferred?: boolean; indexing?: boolean },
+      options?: { dispose?: boolean; deferred?: boolean; indexing?: boolean; providerSave?: ProviderSave },
     ) {
       config = replacePackagedConfigModels(config)
       const dispose = options?.dispose ?? true
       // chipmate_change end
-      const file = globalConfigFile()
       // chipmate_change start - serialize read-merge-write so concurrent approvals cannot lose rules
-      const result = yield* flock
-        .withLock(
+      const result = yield* withGlobalWrite(
           Effect.gen(function* () {
+            const save = options?.providerSave
+            const files = globalPaths()
+            const file = (save ? files.findLast(existsSync) : undefined) ?? globalConfigFile()
             const before = (yield* readConfigFile(file)) ?? "{}"
-            const patch = writableGlobal(config)
+            const writes = new Map<string, { file: string; content: string; mode?: number }>()
+            const stage = (file: string, content: string) => { writes.set(file, { file, content }) }
+            const merged = Effect.gen(function* () {
+              let result: Info = {}
+              for (const file of files) {
+                const text = writes.get(file)?.content ?? (yield* readConfigFile(file))
+                if (text) result = ChipMateConfig.mergeConfig(result, ConfigParse.jsonc(text, file) as Info)
+              }
+              return result
+            })
+            const previous = save ? yield* merged : undefined
+            let patch = writableGlobal(save?.enable && previous?.disabled_providers?.includes(save.id)
+              ? { ...config, disabled_providers: previous.disabled_providers.filter((id) => id !== save.id) }
+              : config)
+            if (save && previous) patch = providerPatchForOrigin(patch, previous, save.id)
             // Reads merge every global config file, so delete sentinels must be
             // removed from all of them, not just the primary write target.
             const propagated = yield* ChipMateConfig.propagateUnset({
               fs,
-              files: ChipMateConfig.GLOBAL_CONFIG_FILES.map((name) => path.join(Global.Path.config, name)),
+              files,
               exclude: file,
               patch,
+              stage: save ? stage : undefined,
             })
 
-            if (!file.endsWith(".jsonc")) {
+            const serialize = () => file.endsWith(".jsonc") ? patchJsonc(before, patch) : (() => {
               const existing = ConfigParse.schema(ConfigV1.Info, ConfigParse.jsonc(before, file), file)
-              const next = ChipMateConfig.mergeConfig(writable(existing), patch)
-              const serialized = JSON.stringify(next, null, 2)
-              const changed = serialized !== before || propagated
-              if (serialized !== before) yield* fs.writeFileString(file, serialized).pipe(Effect.orDie)
-              return { next, changed }
+              return JSON.stringify(ChipMateConfig.mergeConfig(writable(existing), patch), null, 2)
+            })()
+            let serialized = serialize()
+            const next = ConfigParse.schema(ConfigV1.Info, ConfigParse.jsonc(serialized, file), file)
+            if (!save) {
+              if (serialized !== before) yield* ChipMateConfig.writeFile(file, serialized)
+              return { next, changed: serialized !== before || propagated }
             }
-
-            const updated = patchJsonc(before, patch)
-            const next = ConfigParse.schema(ConfigV1.Info, ConfigParse.jsonc(updated, file), file)
-            const changed = updated !== before || propagated
-            if (updated !== before) yield* fs.writeFileString(file, updated).pipe(Effect.orDie)
-            return { next, changed }
+            if (serialized !== before) stage(file, serialized)
+            let effective = yield* merged
+            const provider = effective.provider?.[save.id]
+            const entry = patch.provider?.[save.id]
+            if (typeof provider?.options?.baseURL === "string" && entry?.options?.chipmateCredentialGuard !== undefined) {
+              const guard = customProviderCredentialGuard(provider.options, provider)
+              patch = { ...patch, provider: { [save.id]: { ...entry, options: { ...entry.options, chipmateCredentialGuard: guard } } } }
+              serialized = serialize()
+              stage(file, serialized)
+              effective = yield* merged
+              if (effective.provider?.[save.id]?.options?.chipmateCredentialGuard !== guard) {
+                return yield* Effect.die(new Error("其他全局配置覆盖了提供商鉴权设置"))
+              }
+            }
+            const old = previous?.provider?.[save.id]
+            const authFile = providerAuthFile()
+            const legacy = save.legacyOperation ? yield* Effect.promise(() => stagedLegacyProviderAuth(save.legacyOperation!, save.id)) : undefined
+            const credential = legacy ?? save.credential
+            yield* Effect.promise(() => Flock.withLock(`provider-auth:${authFile}`, async () => {
+              // 此锁也覆盖直接写旧鉴权文件的路径。
+              const data = await readProviderAuth(authFile, { persistent: credential.mode !== "preserve" })
+              const current = Object.hasOwn(data, save.id) ? data[save.id] : undefined
+              const address = provider?.options?.baseURL
+              const origin = providerOrigin(address)
+              if (!origin || typeof address !== "string") throw new Error("提供商地址无效")
+              if (credential.mode === "set" && origin !== credential.origin) throw new Error("提供商地址已经变更，请重新打开表单")
+              if (credential.mode === "preserve") {
+                const before = providerOrigin(old?.options?.baseURL)
+                const bound = isRecord(current) && current.type === "api" && isRecord(current.metadata)
+                  ? current.metadata.chipmateOrigin : undefined
+                if (typeof bound === "string" && bound !== origin) throw new Error("提供商地址已经变更，请补充对应凭据")
+                if (before !== origin && (current || old?.env?.length || old?.options?.apiKey))
+                  throw new Error("更换地址时需要重新确认凭据")
+              } else {
+                const before = JSON.stringify(data)
+                delete data[save.id]
+                delete data[`${save.id}/`]
+                if (credential.mode === "set") {
+                  data[save.id] = { type: "api", key: credential.key, metadata: customProviderAuthMetadata(address) }
+                }
+                if (JSON.stringify(data) !== before) {
+                  writes.set(authFile, { file: authFile, content: JSON.stringify(data, null, 2), mode: 0o600 })
+                }
+              }
+              const auth = writes.get(authFile)
+              // 先替换鉴权以覆盖旧故障窗口。持锁的读取方只能看到提交后的完整版本。
+              await commitProviderConfig(auth ? [auth, ...[...writes.values()].filter((entry) => entry !== auth)] : [...writes.values()])
+              if (legacy && save.legacyOperation) {
+                await clearLegacyProviderAuth(save.legacyOperation).catch(() => log.warn("提供商已保存，旧客户端凭据副本留待过期清理"))
+              }
+            }, providerLockOptions)).pipe(Effect.uninterruptible)
+            return { next: effective, changed: writes.size > 0 }
           }),
-          `config:global:${path.resolve(Global.Path.config)}`,
         )
-        .pipe(Effect.orDie)
       const next = result.next
       const changed = result.changed
       const sandboxChanged = changed && Object.hasOwn(config, "sandbox")
@@ -1197,7 +1301,7 @@ const layer = Layer.effect(
 export const node = LayerNode.make({
   service: Service,
   layer: layer,
-  deps: [FSUtil.node, Auth.node, Account.node, Env.node, Npm.node, httpClient, Git.node, EffectFlock.node], // chipmate_change
+  deps: [FSUtil.node, Auth.node, Account.node, Env.node, Npm.node, httpClient, Git.node], // chipmate_change
 })
 export const defaultLayer = Layer.suspend(() => AppNodeBuilder.build(node))
 

@@ -17,6 +17,10 @@ test.beforeEach(async ({ page }) => {
   const issues: string[] = []
   clean.set(page, issues)
   page.on("console", (msg) => {
+    // 普通用户探测独立管理员会话时，契约允许返回401；其他资源错误仍然阻断。
+    if (/\/api\/v1\/admin\/auth\/session(?:$|\?)/.test(msg.location().url) && /status of 401/.test(msg.text())) return
+    // 预置样本故意引用缺失图标，验证默认图标回退；生产静态服务正确返回404。
+    if (/\/assets\/missing-preview-icon\.png$/.test(msg.location().url) && /status of 404/.test(msg.text())) return
     if (msg.type() === "error" || msg.type() === "warning") issues.push(`${msg.type()}: ${msg.text()}`)
   })
   page.on("pageerror", (err) => issues.push(`pageerror: ${err.message}`))
@@ -24,6 +28,22 @@ test.beforeEach(async ({ page }) => {
 
 test.afterEach(async ({ page }) => {
   expect(clean.get(page) ?? []).toEqual([])
+})
+
+test("首页全部技能入口直接打开未筛选目录并支持键盘", async ({ page }) => {
+  await page.goto("/")
+  await page.getByRole("textbox", { name: "搜索技能" }).fill("不会保留的搜索词")
+  const browse = page.getByRole("button", { name: "查看全部技能", exact: true })
+  await expect(browse).toBeInViewport()
+  await browse.focus()
+  await browse.press("Enter")
+  await expect(page).toHaveURL(/\/skills$/)
+  await expect(page.getByRole("heading", { name: "探索工程技能", exact: true })).toBeVisible()
+  await expect(page.getByRole("textbox", { name: "搜索技能" })).toHaveValue("")
+  const response = await page.request.get("/api/v1/skills?limit=24&sort=updated")
+  const catalog = (await response.json()) as { items: Array<{ name: string }> }
+  expect(catalog.items.length).toBeGreaterThan(0)
+  await expect(page.locator(".directory-page .skill-card")).toHaveCount(catalog.items.length)
 })
 
 test("home meets accessibility and performance gates", async ({ page }) => {
@@ -38,6 +58,8 @@ test("home meets accessibility and performance gates", async ({ page }) => {
   const theme = page.getByRole("button", { name: "主题：跟随系统", exact: true })
   await theme.click()
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark")
+  // 先让交互完成绘制，避免同步无障碍扫描把测试自身开销计入该次 INP。
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   const dark = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
     .analyze()
@@ -355,6 +377,7 @@ test("search, filter, sort, detail, version, preview, and status form a read-onl
   await page.getByRole("button", { name: /^SKILL\.md \d+(\.\d+)? KB$/ }).click()
   await expect(page.getByRole("heading", { name: "SKILL.md", exact: true })).toBeVisible()
 
+  await page.locator(".topbar").getByRole("button", { name: "更多", exact: true }).click()
   await page.locator(".topbar").getByRole("button", { name: "服务状态", exact: true }).click()
   await expect(page).toHaveURL(/\/status$/)
   await page.getByRole("button", { name: "刷新", exact: true }).click()
@@ -935,7 +958,7 @@ test("authors can confirm unpublishing from their publication history", async ({
   await page.route("**/api/v1/me/installations", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: "[]" }),
   )
-  await page.route("**/api/v1/me/publications", (route) =>
+  await page.route("**/api/v1/me/publications*", (route) =>
     route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(runs) }),
   )
   await page.route("**/api/v1/events/batch", (route) =>

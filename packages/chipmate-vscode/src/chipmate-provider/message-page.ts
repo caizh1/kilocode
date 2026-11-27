@@ -22,6 +22,7 @@ export async function fetchMessagePage(
     sessionID: string
     workspaceDir: string
     limit: number
+    ownOnly?: boolean
     before?: string
     signal?: AbortSignal
   },
@@ -31,7 +32,7 @@ export async function fetchMessagePage(
   const read = async (before?: string) => {
     const result = await retry(() =>
       client.session.messages(
-        { sessionID: input.sessionID, directory: input.workspaceDir, limit: input.limit, before },
+        { sessionID: input.sessionID, directory: input.workspaceDir, limit: input.limit, before, bodyLimit: full ? undefined : "32768", ownOnly: input.ownOnly ? "true" : undefined },
         { throwOnError: true, signal: input.signal },
       ),
     )

@@ -34,7 +34,7 @@ describe("internal offline webview gateway UI", () => {
     expect(shouldUseQuickProviderMode(defaults, "another-provider")).toBe(false)
   })
 
-  it("creates a key-free runtime provider config for the bundled CLI", () => {
+  it("运行时默认配置不注入未经用户密钥验证的模型", () => {
     const defaults = internalOfflineProviderDefaults(true, " https://example.com/v1 ", " vendor/deepseek ")
     const content = internalOfflineConfigContent(defaults)
     const config = JSON.parse(content!)
@@ -45,12 +45,7 @@ describe("internal offline webview gateway UI", () => {
           name: "ChipMate",
           npm: "@ai-sdk/openai-compatible",
           options: { baseURL: "https://example.com/v1" },
-          models: {
-            "vendor/deepseek": {
-              name: "vendor/deepseek",
-              reasoning: true,
-            },
-          },
+          models: {},
         },
       },
     })
@@ -80,12 +75,10 @@ describe("internal offline webview gateway UI", () => {
     const editor = pkg.contributes.menus["editor/title"] as Array<{ command: string; when?: string }>
     const palette = pkg.contributes.menus.commandPalette as Array<{ command: string; when?: string }>
 
-    for (const command of [
-      "chipmate.v2.sidebarTitle.chipmateClawOpen",
-      "chipmate.v2.sidebarTitle.profileButtonClicked",
-    ]) {
-      expect(title.find((item) => item.command === command)?.when).toContain("!chipmate.v2.internalOffline")
-    }
+    expect(title.find((item) => item.command === "chipmate.v2.sidebarTitle.chipmateClawOpen")?.when).toContain(
+      "!chipmate.v2.internalOffline",
+    )
+    expect(title.some((item) => item.command === "chipmate.v2.sidebarTitle.profileButtonClicked")).toBe(false)
     expect(editor.find((item) => item.command === "chipmate.v2.profileButtonClicked")?.when).toContain(
       "!chipmate.v2.internalOffline",
     )

@@ -28,8 +28,9 @@ type Internals = {
     globalUnset?: string[][],
     projectUnset?: string[][],
   ) => Promise<void>
+  fetchAndSendConfigUpdated: () => Promise<void>
   fetchAndSendConfig: () => Promise<void>
-  fetchAndSendProviders: () => Promise<void>
+  fetchAndSendProviders: (joinRead?: boolean) => Promise<void>
   fetchAndSendAgents: () => Promise<void>
   fetchAndSendSkills: () => Promise<void>
   fetchAndSendCommands: () => Promise<void>
@@ -151,6 +152,75 @@ function createConnection(
 }
 
 describe("ChipMateProvider indexing refresh", () => {
+  it("双窗保存通知乱序时只展示最新配置，读取覆盖层时复用其生效配置", async () => {
+    const previous = Promise.withResolvers<{ data: { effective: Config; project: Config } }>()
+    const entered = Promise.withResolvers<void>()
+    const messages: Array<{ type: string; config?: Config; globalConfig?: Config }> = []
+    let requests = 0
+    let directReads = 0
+    const client = {
+      config: {
+        get: async () => { directReads++; return { data: { model: "旧模型" } } },
+        overlay: () => {
+          if (++requests === 1) { entered.resolve(); return previous.promise }
+          return Promise.resolve({ data: { effective: { model: "新模型" }, project: {} } })
+        },
+      },
+      global: { config: { get: async () => ({ data: { model: "全局模型" } }) } },
+    }
+    const provider = new ChipMateProvider({} as never, { getClient: () => client } as never)
+    const internal = provider as unknown as Internals
+    internal.connectionState = "connected"
+    internal.webview = { postMessage: async message => { messages.push(message as typeof messages[number]) } }
+    const first = internal.fetchAndSendConfig()
+    await entered.promise
+    const duplicate = internal.fetchAndSendConfig()
+    expect(requests).toBe(1)
+    await internal.fetchAndSendConfigUpdated()
+    previous.resolve({ data: { effective: { model: "旧模型" }, project: {} } })
+    await Promise.all([first, duplicate])
+    expect(messages.filter(m => m.config).map(m => [m.type,m.config?.model,m.globalConfig?.model]))
+      .toEqual([["configUpdated","新模型","全局模型"]])
+    expect(directReads).toBe(0)
+  })
+
+  it("设置页在断线期间错过配置通知后，重连会读到最新配置", async () => {
+    const connection = createConnection()
+    const client = {
+      ...connection.service.getClient(),
+      provider: { list: async () => ({ data: { all: [], connected: ["matrix"], default: {} } }) },
+    }
+    client.config.get = async () => ({ data: { model: "重连后的模型" } })
+    const provider = new ChipMateProvider({} as never, {
+      ...connection.service, getClient: () => client, getServerInfo: () => undefined,
+    } as never, undefined, { initialPanel: { view: "settings" } })
+    const internal = provider as unknown as Internals & { syncConnectedState(): Promise<void> }
+    const messages: unknown[] = []
+    internal.webview = { postMessage: async message => { messages.push(message) } }
+    internal.connectionState = "disconnected"
+    await internal.fetchAndSendConfig()
+    expect(messages).toHaveLength(0)
+    internal.connectionState = "connected"
+    await internal.syncConnectedState()
+    expect(messages).toContainEqual(expect.objectContaining({ type: "configLoaded", config: { model: "重连后的模型" } }))
+    expect(messages).toContainEqual(expect.objectContaining({ type: "providersLoaded", connected: ["matrix"] }))
+  })
+
+  it("旧后台只返回工程覆盖层时读取生效配置", async () => {
+    const conn = createConnection()
+    const reads: string[] = []
+    const client = conn.service.getClient()
+    client.config.get = async () => { reads.push("生效配置"); return { data: { model: "兼容模型" } } }
+    const provider = new ChipMateProvider({} as never, conn.service as never)
+    const internal = provider as unknown as Internals
+    const messages: unknown[] = []
+    internal.connectionState = "connected"
+    internal.webview = { postMessage: async message => { messages.push(message) } }
+    await internal.fetchAndSendConfig()
+    expect(reads).toEqual(["生效配置"])
+    expect(messages).toContainEqual(expect.objectContaining({ type: "configLoaded", config: { model: "兼容模型" }, projectConfig: {} }))
+  })
+
   it("keeps indexing idle when no workspace folder is open", async () => {
     const workspace = vscode.workspace as { workspaceFolders?: readonly vscode.WorkspaceFolder[] }
     const folders = workspace.workspaceFolders
@@ -1456,4 +1526,29 @@ describe("ChipMateProvider indexing refresh", () => {
     expect(msg?.type).toBe("indexingStatusLoaded")
     expect(msg?.status?.state).toBe("Complete")
   })
+})
+
+it("同窗口首次模型列表读取期间的重复界面请求共用结果，保存后重新读取", async () => {
+  const connection = createIndexingConnection()
+  const ready = Promise.withResolvers<void>()
+  let reads = 0
+  connection.setClient({ provider: { list: async () => {
+    reads++
+    await ready.promise
+    return { data: { all: [], connected: [], default: {} } }
+  } } })
+  const provider = new ChipMateProvider({} as never, connection.service as never)
+  const internal = provider as unknown as Internals
+  try {
+    const first = internal.fetchAndSendProviders()
+    const again = internal.fetchAndSendProviders(true)
+    ready.resolve()
+    await Promise.all([first, again])
+    expect(reads).toBe(1)
+    await internal.fetchAndSendProviders()
+    expect(reads).toBe(2)
+  } finally {
+    ready.resolve()
+    provider.dispose()
+  }
 })

@@ -1,51 +1,55 @@
 import type { ChipMateClient } from "@chipmate/sdk/v2/client"
-
-type Item = {
-  id: string
-  title: string
-  updated: number
-}
-
-type Message = {
-  requestId: string
-  sessionID?: string
-}
+import type {
+  RequestSessionSearchMessage,
+  SessionSearchResultMessage,
+} from "../shared/session-mention"
 
 type Input = {
   client: ChipMateClient | null
-  message: Message
+  message: RequestSessionSearchMessage
   current?: string
   context?: string
   dir: (id?: string) => string
-  exclude?: string
-  post: (message: unknown) => void
+  post: (message: SessionSearchResultMessage) => void
 }
 
-/**
- * Past-chat mention search. Lists root sessions for the directory the current
- * chat runs in (workspace root for the sidebar, the worktree for Agent Manager
- * sessions) — the same directory-scoped `session.list` the session history and
- * Agent Manager search are built on. Fuzzy title filtering happens in the
- * webview (same mechanism as the Agent Manager sidebar search).
- */
 export async function handleSessionSearch(input: Input): Promise<void> {
-  const client = input.client
+  const { message, client } = input
+  const response = { type: "sessionSearchResult" as const, requestId: message.requestId }
   if (!client) {
-    input.post({ type: "sessionSearchResult", sessions: [], requestId: input.message.requestId })
+    input.post({ ...response, sessions: [], error: "尚未连接 ChipMate 服务。" })
     return
   }
 
-  const id = input.message.sessionID ?? input.current ?? input.context
-  const dir = input.dir(id)
-
+  const id = message.sessionID ?? input.context ?? input.current
   try {
-    const res = await client.session.list({ directory: dir, roots: true, limit: 50 }, { throwOnError: true })
-    const sessions: Item[] = res.data
-      .filter((session) => session.id !== input.exclude && session.title)
-      .map((session) => ({ id: session.id, title: session.title, updated: session.time.updated }))
-    input.post({ type: "sessionSearchResult", sessions, requestId: input.message.requestId })
-  } catch (err) {
-    console.error("[ChipMate New] Session search failed:", err)
-    input.post({ type: "sessionSearchResult", sessions: [], requestId: input.message.requestId })
+    const result = await client.experimental.session.list({
+      directory: input.dir(id),
+      worktrees: true,
+      roots: true,
+      limit: 30,
+      search: message.query?.trim() || undefined,
+      archived: message.includeArchived === true,
+      cursor: message.cursor?.updated,
+      cursorID: message.cursor?.id,
+    }, { throwOnError: true })
+    const last = result.data.at(-1)
+    input.post({
+      ...response,
+      sessions: result.data.filter((session) => session.id !== id).map((session) => ({
+        id: session.id,
+        title: session.title,
+        updated: session.time.updated,
+        directory: session.directory,
+        worktree: session.worktreeName,
+        archived: session.time.archived !== undefined,
+      })),
+      nextCursor: last && result.response.headers.has("x-next-cursor")
+        ? { updated: last.time.updated, id: last.id }
+        : undefined,
+    })
+  } catch (error) {
+    console.warn("[ChipMate New] 历史会话搜索失败", error)
+    input.post({ ...response, sessions: [], error: "无法加载历史会话，请重试。" })
   }
 }

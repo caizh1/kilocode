@@ -152,6 +152,8 @@ export const readOnlyBash: Record<string, "allow" | "ask" | "deny"> = {
 function askGuard(mcp: Record<string, "allow" | "ask" | "deny"> = {}) {
   return Permission.fromConfig({
     "*": "deny",
+    chipmate_local_recall: "allow",
+    recall: "ask",
     scheduled_task: "allow",
     bash: readOnlyBash,
     read: {
@@ -165,10 +167,12 @@ function askGuard(mcp: Record<string, "allow" | "ask" | "deny"> = {}) {
     list: "allow",
     skill: "allow",
     question: "allow",
+    read_thread: "allow",
+    wait_threads: "allow",
+    send_message_to_thread: "ask",
     webfetch: "allow",
     websearch: "allow",
     codebase_search: "allow",
-    codebase_analysis: "allow",
     semantic_search: "allow",
     render_plantuml_diagram: "allow",
     ...(isInternalOffline() ? { document_search: "allow" as const } : {}),
@@ -234,7 +238,12 @@ export function hardenPlan(
 function planGuard(worktree: string, mcp: Record<string, "allow" | "ask" | "deny"> = {}) {
   return Permission.fromConfig({
     "*": "deny",
+    chipmate_local_recall: "allow",
+    recall: "ask",
     question: "allow",
+    read_thread: "allow",
+    wait_threads: "allow",
+    send_message_to_thread: "ask",
     suggest: "allow",
     skill: "allow",
     plan_exit: "allow",
@@ -255,7 +264,6 @@ function planGuard(worktree: string, mcp: Record<string, "allow" | "ask" | "deny
     webfetch: "allow",
     websearch: "allow",
     codebase_search: "allow",
-    codebase_analysis: "allow",
     semantic_search: "allow",
     render_plantuml_diagram: "allow",
     ...(isInternalOffline() ? { document_search: "allow" as const } : {}),
@@ -481,7 +489,7 @@ export function telemetryOptions(_cfg: Config.Info) {
 // - Rename build → code
 // - Patch plan with readOnlyBash, mcpRules, .chipmate paths
 // - Patch explore with codebase_search and conditional prompt
-// - Patch appropriate agents with semantic_search and codebase_analysis
+// - Patch appropriate agents with semantic_search
 // - Add ChipMate ultra and the debug, orchestrator, ask agents
 export function patchAgents(
   agents: Record<string, AgentInfo>,
@@ -500,7 +508,6 @@ export function patchAgents(
   // Rename "build" → "code" for backward compatibility
   if (agents.build) {
     const retrieval = Permission.fromConfig({
-      codebase_analysis: "allow",
       semantic_search: "allow",
       ...(internal ? { document_search: "allow" as const } : {}),
     })
@@ -577,7 +584,6 @@ export function patchAgents(
           webfetch: "allow",
           websearch: "allow",
           codebase_search: "allow",
-          codebase_analysis: "allow",
           semantic_search: "allow",
           ...(internal ? { document_search: "allow" as const } : {}),
           read: "allow",
@@ -609,7 +615,6 @@ export function patchAgents(
         question: "allow",
         suggest: "allow", // chipmate_change
         plan_enter: "allow",
-        codebase_analysis: "allow",
         semantic_search: "allow",
         ...(internal ? { document_search: "allow" as const } : {}),
       }),

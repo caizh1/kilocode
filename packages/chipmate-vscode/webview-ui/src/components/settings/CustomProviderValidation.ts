@@ -1,5 +1,9 @@
 import { providerOriginsDiffer } from "../../../../src/shared/custom-provider"
-import type { CustomProviderPackage } from "../../../../src/shared/provider-model"
+import {
+  CUSTOM_PROVIDER_PACKAGE,
+  isDeepSeekV41Model,
+  type CustomProviderPackage,
+} from "../../../../src/shared/provider-model"
 import type { Modalities, ModelEntry, VariantEntry } from "./CustomProviderModelCard"
 
 type Translator = (key: string, params?: Record<string, string>) => string
@@ -93,7 +97,19 @@ export function resolveQuickModels(
   return {
     exact: undefined,
     autocomplete,
-    candidates: models.filter((model) => /deepseek/i.test(`${model.id} ${model.name}`)),
+    candidates: models
+      .filter((model) => /deepseek/i.test(`${model.id} ${model.name}`))
+      .sort((a, b) => {
+        const flash = (model: { id: string; name: string }) => /\bflash\b/i.test(`${model.id} ${model.name}`)
+        const version = (model: { id: string; name: string }) =>
+          `${model.id} ${model.name}`.match(/deepseek[-_ ]?v?(\d+(?:\.\d+)*)/i)?.[1] ?? "0"
+        return (
+          Number(flash(b)) - Number(flash(a)) ||
+          version(b).localeCompare(version(a), "en", { numeric: true }) ||
+          b.id.localeCompare(a.id, "en", { numeric: true, sensitivity: "base" }) ||
+          a.id.localeCompare(b.id, "en")
+        )
+      }),
   }
 }
 
@@ -106,7 +122,11 @@ export function hasExtendedModelConfiguration(
   return Object.keys(existing.config.models ?? {}).some((id) => !managed.has(id))
 }
 
-export function mergeDiscoveredModels(current: ModelEntry[], discovered: Array<{ id: string; name: string }>) {
+export function mergeDiscoveredModels(
+  current: ModelEntry[],
+  discovered: Array<{ id: string; name: string }>,
+  npm: CustomProviderPackage = CUSTOM_PROVIDER_PACKAGE,
+) {
   const placeholder = current.length === 1 && !current[0]?.id.trim() && !current[0]?.name.trim()
   const existing = new Set(current.map((model) => model.id.trim().toLowerCase()).filter(Boolean))
   const added = discovered.flatMap((model) => {
@@ -118,7 +138,7 @@ export function mergeDiscoveredModels(current: ModelEntry[], discovered: Array<{
       {
         id,
         name: model.name.trim() || id,
-        reasoning: false,
+        reasoning: npm === CUSTOM_PROVIDER_PACKAGE && isDeepSeekV41Model(id),
         supportsImages: false,
         modalities: {},
         variants: [],

@@ -1,0 +1,47 @@
+[
+  {
+    "id": "openssd-coverage-001",
+    "file": "source/software/GreedyFTL-2.7.0.d/low_level_scheduler.c",
+    "name": "EmptyLowLevelQ",
+    "marker": "EmptyLowLevelQ(int firstQueue)",
+    "language": "c",
+    "group": "ab",
+    "tags": ["简单", "请求队列", "链表清理"]
+  },
+  {
+    "id": "openssd-coverage-002",
+    "file": "source/software/GreedyFTL-3.0.0/garbage_collection.c",
+    "name": "GarbageCollection",
+    "marker": "GarbageCollection(unsigned int dieNo)",
+    "language": "c",
+    "group": "ab",
+    "tags": ["中等", "垃圾回收", "请求构造"]
+  },
+  {
+    "id": "openssd-coverage-003",
+    "file": "source/software/GreedyFTL-3.0.0/request_transform.c",
+    "name": "CheckRowAddrDep",
+    "marker": "CheckRowAddrDep(unsigned int reqSlotTag, unsigned int checkRowAddrDepOpt)",
+    "language": "c",
+    "group": "ab",
+    "tags": ["复杂", "行地址依赖", "阻塞链"]
+  },
+  {
+    "id": "openssd-coverage-004",
+    "file": "source/software/GreedyFTL-3.0.0/request_schedule.c",
+    "name": "CheckReqStatus",
+    "marker": "CheckReqStatus(unsigned int chNo, unsigned int wayNo)",
+    "language": "c",
+    "group": "ab",
+    "tags": ["复杂", "完成轮询", "状态机", "ECC"]
+  },
+  {
+    "id": "openssd-coverage-005",
+    "file": "source/software/GreedyFTL-3.0.0/request_schedule.c",
+    "name": "ExecuteNandReq",
+    "marker": "ExecuteNandReq(unsigned int chNo, unsigned int wayNo, unsigned int reqStatus)",
+    "language": "c",
+    "group": "ab",
+    "tags": ["高复杂", "重试", "坏块", "状态机"]
+  }
+]

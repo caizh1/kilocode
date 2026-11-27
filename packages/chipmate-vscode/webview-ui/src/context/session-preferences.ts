@@ -1,12 +1,12 @@
-import type { Message, ModelSelection } from "../types/messages"
+import type { Message, SessionInfo } from "../types/messages"
 
-export interface MessagePrefs {
-  agent?: string
-  model?: ModelSelection
-  variant?: string
-}
+type MessagePrefs = NonNullable<SessionInfo["colleaguePreferences"]>
 
-export function resolveMessagePrefs(messages: Message[], names: Set<string>): MessagePrefs {
+export function resolveMessagePrefs(messages: Message[], names: Set<string>, local?: MessagePrefs): MessagePrefs {
+  if (local) {
+    const { agent, ...prefs } = local
+    return agent && names.has(agent) ? { ...prefs, agent } : prefs
+  }
   const prefs: MessagePrefs = {}
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]

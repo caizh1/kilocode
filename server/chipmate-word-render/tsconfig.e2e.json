@@ -3,5 +3,5 @@
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["playwright.web.config.ts", "apps/web/e2e/**/*.ts"]
+  "include": ["playwright.web.config.ts", "playwright.skill-market.config.ts", "apps/web/e2e/**/*.ts"]
 }

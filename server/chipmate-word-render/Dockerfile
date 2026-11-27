@@ -35,6 +35,7 @@ RUN apt-get -o Acquire::Retries=5 update \
     openjdk-17-jre-headless \
     libreoffice-writer \
     python3 \
+    libarchive13 \
     python3-uno \
     poppler-utils \
     libcap2-bin \
@@ -70,9 +71,6 @@ COPY server.js /app/server.js
 COPY word-to-images.js /app/word-to-images.js
 COPY scripts/refresh-word-fields.py /app/scripts/refresh-word-fields.py
 COPY scripts/merge-managed-seeds.mjs /app/scripts/merge-managed-seeds.mjs
-COPY scripts/merge-runtime-packages.mjs /app/scripts/merge-runtime-packages.mjs
-COPY scripts/verify-runtime-packages.mjs /app/scripts/verify-runtime-packages.mjs
-COPY .runtime-seed/deepseek-harness /app/packages/runtimes/deepseek-harness
 COPY apps/api/src /app/apps/api/src
 COPY packages/contracts/src /app/packages/contracts/src
 COPY packages/market-db/src /app/packages/market-db/src
@@ -81,7 +79,6 @@ COPY --from=build /src/apps/web/dist /app/apps/web/dist
 
 ENV PORT=6001 \
     PACKAGE_ROOT=/packages \
-    BUILTIN_RUNTIME_ROOT=/packages \
     MARKET_DB_ROOT=/data/skill-market/.market-db \
     MARKET_IMPORT_ROOT=/data/skill-market \
     MARKET_LEGACY_ROOT=/data/skill-market/.legacy-latest \
@@ -109,8 +106,7 @@ ENV PORT=6001 \
     MAX_RENDER_PAGE_TOTAL_BYTES=268435456 \
     MAX_RENDER_RESPONSE_BYTES=402653184
 
-RUN node /app/scripts/verify-runtime-packages.mjs /app/packages/runtimes \
-  && mkdir -p /packages /data/skill-market/extensions/drop /data/skill-market/extensions/artifacts /data/skill-market/extensions/.tmp /data/review-rules
+RUN mkdir -p /packages /data/skill-market/extensions/drop /data/skill-market/extensions/artifacts /data/skill-market/extensions/.tmp /data/review-rules
 
 EXPOSE 6001
 

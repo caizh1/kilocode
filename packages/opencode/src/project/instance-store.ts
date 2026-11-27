@@ -5,6 +5,7 @@ import { serviceUse } from "@opencode-ai/core/effect/service-use"
 import { WorkspaceContext } from "@/control-plane/workspace-context"
 import { InstanceRef } from "@/effect/instance-ref"
 import { disposeInstance as runDisposers } from "@/effect/instance-registry"
+import { ChipMateShutdown } from "@/chipmate/cli/shutdown" // chipmate_change
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Context, Deferred, Duration, Effect, Exit, Layer, Scope } from "effect"
 import { context as instanceContext, type InstanceContext } from "./instance-context" // chipmate_change
@@ -200,7 +201,7 @@ const layer: Layer.Layer<Service, never, Project.Service | InstanceBootstrap.Ser
               return
             }
             yield* disposeEntry(item[0], item[1], exit.value)
-          }).pipe(Effect.exit),
+          }).pipe(Effect.ensuring(Effect.sync(() => ChipMateShutdown.sharedEditorProgress())), Effect.exit),
         { concurrency: 4 },
       ).pipe(Effect.uninterruptible)
       for (const [index, exit] of exits.entries()) {

@@ -86,7 +86,7 @@ function mention(id: SessionID) {
 
 describe("SessionTranscript.resolve", () => {
   it.live(
-    "injects the referenced session transcript as context",
+    "传给模型的引用只有定位信息",
     provideTmpdirInstance((dir) =>
       Effect.gen(function* () {
         const sessions = yield* Session.Service
@@ -97,18 +97,16 @@ describe("SessionTranscript.resolve", () => {
           messageID: MessageID.ascending(),
           sessionID: current.id,
           sessions,
+          directories: [dir],
         })
 
-        expect(parts).toHaveLength(3)
-        const [note, transcript, file] = parts
+        expect(parts).toHaveLength(2)
+        const [note, file] = parts
         expect(note.type).toBe("text")
         expect(note.type === "text" && note.synthetic).toBe(true)
-        expect(note.type === "text" && note.text).toContain("Attached transcript of past chat")
-        expect(transcript.type === "text" && transcript.text).toContain("how do I rotate the signing keys?")
-        expect(transcript.type === "text" && transcript.text).toContain("run the rotation script with --apply")
-        expect(transcript.type === "text" && transcript.text).not.toContain(
-          "injected file dump that should not be transcribed",
-        )
+        expect(note.type === "text" && note.text).toContain(past.id)
+        expect(note.type === "text" && note.text).toContain("chipmate_local_recall")
+        expect(JSON.stringify(parts)).not.toContain("how do I rotate the signing keys?")
         expect(file.type).toBe("file")
         expect(file.type === "file" && file.url).toBe(SessionTranscript.url(past.id))
       }),
@@ -129,6 +127,7 @@ describe("SessionTranscript.resolve", () => {
               messageID: MessageID.ascending(),
               sessionID: current.id,
               sessions,
+              directories: [other],
             })
             expect(parts).toHaveLength(1)
             expect(parts[0].type === "text" && parts[0].text).toContain("different workspace")
@@ -148,6 +147,7 @@ describe("SessionTranscript.resolve", () => {
           messageID: MessageID.ascending(),
           sessionID: current.id,
           sessions,
+          directories: [dir],
         })
         expect(missing).toHaveLength(1)
         expect(missing[0].type === "text" && missing[0].text).toContain("not found")
@@ -158,44 +158,12 @@ describe("SessionTranscript.resolve", () => {
             messageID: MessageID.ascending(),
             sessionID: current.id,
             sessions,
+            directories: [dir],
           },
         )
         expect(invalid).toHaveLength(1)
         expect(invalid[0].type === "text" && invalid[0].text).toContain("invalid session reference")
         expect(dir).toBeTruthy()
-      }),
-    ),
-  )
-})
-
-describe("SessionTranscript.format", () => {
-  it.live(
-    "truncates oversized transcripts keeping head and tail",
-    provideTmpdirInstance((dir) =>
-      Effect.gen(function* () {
-        const sessions = yield* Session.Service
-        const session = yield* sessions.create({})
-        const user = yield* sessions.updateMessage({
-          id: MessageID.ascending(),
-          sessionID: session.id,
-          role: "user",
-          agent: "default",
-          model: { providerID, modelID },
-          time: { created: Date.now() },
-        })
-        yield* sessions.updatePart({
-          id: PartID.ascending(),
-          messageID: user.id,
-          sessionID: session.id,
-          type: "text",
-          text: `START ${"x".repeat(2000)} END`,
-        })
-        const [msg] = yield* sessions.messages({ sessionID: session.id })
-        const text = SessionTranscript.format(session, [msg], { max: 600 })
-        expect(text.length).toBeLessThan(700)
-        expect(text).toContain("characters omitted")
-        expect(text).toContain("START")
-        expect(text).toContain("END")
       }),
     ),
   )

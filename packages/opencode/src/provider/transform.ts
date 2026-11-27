@@ -7,6 +7,7 @@ import { iife } from "@/util/iife"
 import { chipmateProviderOptions } from "@/chipmate/provider-options"
 import { isLing } from "@/chipmate/model-match" // chipmate_change
 import { reasoningSummary } from "@/chipmate/provider/reasoning-summary" // chipmate_change
+import { sessionPromptCacheKey } from "@opencode-ai/core/chipmate/session-prompt-cache" // chipmate_change
 
 type Modality = NonNullable<ModelsDev.Model["modalities"]>["input"][number]
 
@@ -1446,6 +1447,7 @@ export function options(input: {
   providerOptions?: Record<string, any>
 }): Record<string, any> {
   const result: Record<string, any> = {}
+  const cacheKey = sessionPromptCacheKey(input.sessionID) // chipmate_change
 
   if (
     input.model.api.npm === "@ai-sdk/google-vertex/anthropic" ||
@@ -1466,7 +1468,7 @@ export function options(input: {
 
   if (input.model.api.npm === "@ai-sdk/azure") {
     result["store"] = false
-    result["promptCacheKey"] = input.sessionID
+    result["promptCacheKey"] = cacheKey // chipmate_change
   }
 
   if (
@@ -1506,7 +1508,7 @@ export function options(input: {
       input.model.api.npm === "@ai-sdk/xai" ||
       input.providerOptions?.setCacheKey)
   ) {
-    result["promptCacheKey"] = input.sessionID
+    result["promptCacheKey"] = cacheKey
   }
   // chipmate_change end
 
@@ -1593,18 +1595,18 @@ export function options(input: {
     }
 
     if (input.model.providerID.startsWith("opencode")) {
-      result["promptCacheKey"] = input.sessionID
+      result["promptCacheKey"] = cacheKey // chipmate_change
       result["include"] = INCLUDE_ENCRYPTED_REASONING
       result["reasoningSummary"] = "auto"
     }
   }
 
   if (input.model.providerID === "venice") {
-    result["promptCacheKey"] = input.sessionID
+    result["promptCacheKey"] = cacheKey // chipmate_change
   }
 
   if (input.model.providerID === "openrouter") {
-    result["prompt_cache_key"] = input.sessionID
+    result["prompt_cache_key"] = cacheKey // chipmate_change
   }
   if (input.model.api.npm === "@ai-sdk/gateway") {
     result["gateway"] = {

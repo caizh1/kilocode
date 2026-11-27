@@ -88,7 +88,10 @@ export const WorkingIndicator: Component = () => {
   }
   const isRetrying = () => Boolean(retryInfo())
 
-  const compaction = () => compactionActive(session.messages(), session.getParts, session.statusInfo())
+  const compaction = () =>
+    compactionActive(session.messages(), session.getParts, session.statusInfo(), (id, value) =>
+      session.compactionDisplay(id, value, Date.now()),
+    )
 
   const handleCancelRetry = () => {
     session.abort()

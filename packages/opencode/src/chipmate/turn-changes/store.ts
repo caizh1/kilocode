@@ -3,7 +3,9 @@ import path from "node:path"
 import { randomUUID } from "node:crypto"
 import { formatPatch } from "diff"
 import { Process } from "@/util/process"
+import * as Log from "@opencode-ai/core/util/log"
 import * as Files from "./files"
+import * as Permissions from "./permissions"
 import type { Detail, Mutation, Summary } from "./schema"
 
 type Entry = { -readonly [K in keyof Summary["files"][number]]: Summary["files"][number][K] } & {
@@ -28,7 +30,8 @@ type Stored = { -readonly [K in keyof Omit<Summary, "files" | "canRevert" | "can
   before?: string
   after?: string
   excluded: string[]
-  permissions: Record<string, number>
+  permissions?: Record<string, number> // 旧版轮次内联保存的精确权限。
+  permissionBaseline?: string
   observed: Record<string, string>
   reconcile?: boolean
   files: Entry[]
@@ -36,6 +39,9 @@ type Stored = { -readonly [K in keyof Omit<Summary, "files" | "canRevert" | "can
 }
 type Active = { sessionID: string; messageID: string; pid: number; owner: string }
 type Journal = { key: string; operation: string; changes: Change[] }
+
+const log = Log.create({ service: "turn-changes" })
+const gitPermission = (mode: string) => (mode === "100755" ? 0o755 : 0o644)
 
 async function json<T>(file: string, fallback: T): Promise<T> {
   try {
@@ -100,7 +106,7 @@ export class TurnStore {
       other.revision++
       await this.save(other)
     }
-    const baseline = before ? await this.baseline(before) : { excluded: [], permissions: {} }
+    const baseline = before ? await this.baseline(before) : { excluded: [] }
     const record: Stored = {
       directory: this.root,
       sessionID,
@@ -157,9 +163,14 @@ export class TurnStore {
       await this.git(["update-ref", `refs/chipmate/turn-changes/${key}/after`, after])
       record.after = after
       record.files = await this.entries(record.before, after)
+      const permissions =
+        record.files.length && record.permissionBaseline
+          ? await Permissions.read(this.storage, record.permissionBaseline)
+          : record.permissions
       if (!owned && record.files.length) record.reason = "本轮没有执行写入工具，检测到的工作区修改不能归为本轮撤销"
       for (const file of record.files) {
-        file.beforePermission = record.permissions?.[file.oldFile ?? file.file]
+        const original = file.oldFile ?? file.file
+        file.beforePermission = permissions && Object.hasOwn(permissions, original) ? permissions[original] : undefined
         file.afterPermission = (await fs.lstat(path.join(this.root, file.file)).catch(() => undefined))?.mode
         if (file.afterPermission !== undefined) file.afterPermission &= 0o777
         const regular = [file.beforeMode, file.afterMode].every((mode) => /^(000000|100644|100755)$/.test(mode))
@@ -225,6 +236,15 @@ export class TurnStore {
     if (!record) return undefined
     const active = await this.active()
     const current = active[this.key(sessionID, messageID)]
+    if (record.permissions && !current && record.phase === "ready") {
+      // 旧轮次沿用当时记录的原值；只在查看已结算轮次时压缩，失败仍可读取原记录。
+      try {
+        const permissionBaseline = await Permissions.save(this.storage, new Map(Object.entries(record.permissions)))
+        await this.save({ ...record, permissions: undefined, permissionBaseline })
+      } catch (error) {
+        log.warn("旧权限基线压缩未完成，保留原轮次记录", { error: String(error) })
+      }
+    }
     const orphan = ["running", "stopping", "settling"].includes(record.phase) && current?.owner !== this.owner
     const reason = orphan ? "上次执行未完成收尾，已保存的修改可审阅，尚不能安全撤销" : record.reason
     return {
@@ -432,15 +452,25 @@ export class TurnStore {
     const active = await this.active()
     if (Object.values(active).some((item) => item.sessionID === sessionID))
       throw new Error("执行中的会话不能释放修改记录")
-    for (const file of await fs.readdir(this.storage).catch(() => [])) {
+    const referenced = new Set<string>()
+    const files = await fs.readdir(this.storage).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return []
+      throw error
+    })
+    for (const file of files) {
       if (!/^[a-f0-9]{64}\.json$/.test(file)) continue
       const record = await json<Stored | undefined>(path.join(this.storage, file), undefined)
-      if (record?.sessionID !== sessionID) continue
+      if (!record) continue
+      if (record.sessionID !== sessionID) {
+        if (record.permissionBaseline) referenced.add(record.permissionBaseline)
+        continue
+      }
       const key = this.key(sessionID, record.messageID)
       for (const side of ["before", "after"] as const)
         if (record[side]) await this.git(["update-ref", "-d", `refs/chipmate/turn-changes/${key}/${side}`])
       await fs.rm(path.join(this.storage, file))
     }
+    await Permissions.prune(this.storage, referenced)
   }
 
   private async require(sessionID: string, messageID: string) {
@@ -453,7 +483,7 @@ export class TurnStore {
       if (/^0+$/.test(oid)) return null
       if (mode !== "100644" && mode !== "100755") throw new Error("符号链接或子模块暂不支持撤销")
       const bytes = await this.git(["cat-file", "blob", oid])
-      return { data: bytes.stdout.toString("base64"), mode: permission ?? (mode === "100755" ? 0o755 : 0o644) }
+      return { data: bytes.stdout.toString("base64"), mode: permission ?? gitPermission(mode) }
     }
     return Promise.all([
       content(entry.before, entry.beforeMode, entry.beforePermission),
@@ -516,13 +546,17 @@ export class TurnStore {
 
   private async baseline(snapshot: string) {
     const [tree, candidates, ignored] = await Promise.all([
-      this.git(["ls-tree", "-r", "--name-only", "-z", snapshot]),
+      this.git(["ls-tree", "-r", "-z", snapshot]),
       Process.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], { cwd: this.root }),
       Process.run(["git", "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], {
         cwd: this.root,
       }),
     ])
-    const present = new Set(tree.stdout.toString("utf8").split("\0"))
+    const present = new Map<string, string>()
+    for (const entry of tree.stdout.toString("utf8").split("\0").filter(Boolean)) {
+      // ls-tree -z 的首个制表符分隔元数据和原始路径，路径本身也可以含制表符。
+      present.set(entry.slice(entry.indexOf("\t") + 1), entry.slice(0, 6))
+    }
     const excluded = [
       ...new Set([
         ...candidates.stdout
@@ -532,9 +566,9 @@ export class TurnStore {
         ...ignored.stdout.toString("utf8").split("\0").filter(Boolean),
       ]),
     ]
-    const permissions: Record<string, number> = {}
+    const permissions = new Map<string, number>()
     const existing = new Set<string>()
-    const files = [...new Set([...present, ...excluded])].filter(Boolean)
+    const files = [...new Set([...present.keys(), ...excluded])]
     for (let index = 0; index < files.length; index += 128) {
       await Promise.all(
         files.slice(index, index + 128).map(async (file) => {
@@ -544,10 +578,16 @@ export class TurnStore {
           })
           if (!stat) return
           existing.add(file)
-          if (stat.isFile()) permissions[file] = stat.mode & 0o777
+          const mode = present.get(file)
+          if (!stat.isFile() || (mode !== "100644" && mode !== "100755")) return
+          const permission = stat.mode & 0o777
+          if (permission !== gitPermission(mode)) permissions.set(file, permission)
         }),
       )
     }
-    return { excluded: excluded.filter((file) => existing.has(file)), permissions }
+    return {
+      excluded: excluded.filter((file) => existing.has(file)),
+      permissionBaseline: await Permissions.save(this.storage, permissions),
+    }
   }
 }

@@ -77,6 +77,16 @@ describe("indexing formatting", () => {
     expect(formatIndexingLabel(status)).toBe("IDX 42% 21/50")
   })
 
+  it("distinguishes a source check from computing embeddings", () => {
+    const status = makeStatus({
+      state: "In Progress",
+      message: "Checking source files 101 / 2828.",
+      processedFiles: 101,
+      totalFiles: 2828,
+    })
+    expect(formatIndexingLabel(status, translator(zh))).toBe("正在核对源码 101/2828")
+  })
+
   it("formats indeterminate in-progress status without 0/0 counts", () => {
     const status = makeStatus({ state: "In Progress", percent: 0, processedFiles: 0, totalFiles: 0 })
     expect(formatIndexingLabel(status)).toBe("IDX In Progress")

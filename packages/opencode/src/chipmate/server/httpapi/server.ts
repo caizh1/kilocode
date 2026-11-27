@@ -1,3 +1,4 @@
+import { prAutopilotHandlers } from "./handlers/pr-autopilot"
 import { scheduledTaskHandlers } from "./handlers/scheduled-task"
 import * as TurnChanges from "@/chipmate/turn-changes/runtime"
 import { turnChangesHandlers } from "./handlers/turn-changes"
@@ -20,6 +21,7 @@ import { branchNameHandlers } from "./handlers/branch-name"
 import { commitMessageHandlers } from "./handlers/commit-message"
 import { configConsoleHandlers } from "./handlers/config-console"
 import { designDocHandlers } from "./handlers/design-doc"
+import { promptPredictionHandlers } from "./handlers/prompt-prediction"
 import { enhancePromptHandlers } from "./handlers/enhance-prompt"
 import { indexingHandlers } from "./handlers/indexing"
 import { instanceReloadHandlers } from "./handlers/instance-reload"
@@ -38,6 +40,7 @@ import { telemetryHandlers } from "./handlers/telemetry"
 export const provide = Layer.provide([
   agentBuilderHandlers,
   scheduledTaskHandlers,
+  prAutopilotHandlers,
   anacondaDesktopHandlers.pipe(Layer.provide(AnacondaDesktop.liveLayer)),
   backgroundProcessHandlers,
   branchNameHandlers,
@@ -46,6 +49,7 @@ export const provide = Layer.provide([
   configConsoleHandlers,
   designDocHandlers,
   enhancePromptHandlers,
+  promptPredictionHandlers,
   indexingHandlers,
   instanceReloadHandlers,
   interactiveTerminalHandlers,

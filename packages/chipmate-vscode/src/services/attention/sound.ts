@@ -1,7 +1,9 @@
 import * as fs from "fs"
 import * as path from "path"
+import * as vscode from "vscode"
 import type { TuiAttentionSoundName } from "@chipmate/plugin/tui"
 import { exec } from "../../util/process"
+import { notifyWithoutSound, playRemoteSound } from "./remote"
 
 export const CustomSoundIDs = [
   "alert-01",
@@ -139,6 +141,11 @@ function fileCommands(file: string): Array<{ cmd: string; args: string[]; env?: 
 }
 
 async function perform(name: TuiAttentionSoundName, selected: AttentionSoundID, dir: string) {
+  if (vscode.env.remoteName) {
+    // Webview 无权调用桌面系统铃声，远程窗口用固定的内置短音代替该选项。
+    const file = selected === "system" ? files.default : selected === "default" ? files[name] : selected
+    return playRemoteSound(name, file)
+  }
   if (selected === "system") return run(systemCommands())
   const id = selected === "default" ? files[name] : selected
   const file = path.resolve(dir, `${id}.wav`)
@@ -153,7 +160,10 @@ async function perform(name: TuiAttentionSoundName, selected: AttentionSoundID, 
 }
 
 export async function playSound(name: TuiAttentionSoundName, selected: AttentionSoundID = "default", dir = root) {
-  if (queued >= limit) return false
+  if (queued >= limit) {
+    if (vscode.env.remoteName) notifyWithoutSound(name)
+    return false
+  }
   queued += 1
   const task = chain.catch(() => false).then(() => perform(name, selected, dir))
   chain = task.finally(() => {

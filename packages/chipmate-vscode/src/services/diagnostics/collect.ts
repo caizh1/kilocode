@@ -1,3 +1,4 @@
+import { readConversation } from "./conversation"
 import * as vscode from "vscode"
 import { anonymous, redactText, redactAttachment } from "@opencode-ai/core/chipmate/diagnostics/redact"
 import { snapshot, retention } from "@opencode-ai/core/chipmate/diagnostics/store"
@@ -26,6 +27,7 @@ export async function collect(
     Date.parse(to),
     signal,
   )
+  const conversation = await readConversation(directory, Date.parse(from), Date.parse(to), signal)
   const sources: DiagnosticSource[] = [
     {
       name: "持久诊断记录",
@@ -54,6 +56,11 @@ export async function collect(
       message: "仅包含所选时间内实际记录的事件",
     })
   }
+  sources.push({
+    name: "对话诊断链路",
+    status: !conversation.records.length ? "missing" : conversation.notes.length > 1 ? "partial" : "ok",
+    message: conversation.notes.join("；"),
+  })
   const rotation = await retention(store.context.root).catch((error) => {
     sources.push({
       name: "日志轮转记录",
@@ -161,7 +168,7 @@ export async function collect(
       strictSSL: vscode.workspace.getConfiguration("http").get("proxyStrictSSL", true),
       extraCaConfigured: Boolean(config.get("extraCaCerts")),
     },
-    records: [...captured.records, ...documentErrors(supplements, from, to, anonymous(directory, store.context.salt))],
+    records: [...conversation.records, ...captured.records, ...documentErrors(supplements, from, to, anonymous(directory, store.context.salt))],
     sources,
     supplements,
     ...(attachment === undefined ? {} : { attachment }),

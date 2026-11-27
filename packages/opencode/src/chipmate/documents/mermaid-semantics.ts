@@ -339,7 +339,7 @@ export async function validateSourceBackedMermaid(input: {
       message: `Claims reference C/C++ evidence but declare language ${manifest.language}. language means source-code language, not document or label language; use c/cpp/c++ or omit it. C/C++ strong validation cannot be disabled by manifest metadata.`,
     })
   }
-  const query = strong ? input.query ?? (await load(issues)) : undefined
+  const query = strong ? input.query : undefined
   const cache = new Map<string, Promise<QueryEvidenceResult>>()
   let validated = 0
   for (const claim of manifest.nodes) {
@@ -382,9 +382,8 @@ export async function validateSourceBackedMermaid(input: {
       const exact = query
         ? await calls(query, cache, scope, endpoints.from, endpoints.to, refs, issues, claim.id)
         : undefined
-      if (!exact) continue
-      if (exact.forward) validated += 1
-      else if (exact.reverse) {
+      if (exact?.forward) validated += 1
+      else if (exact?.reverse) {
         push(issues, {
           code: "semantic-call-direction-reversed",
           severity: "error",
@@ -404,8 +403,7 @@ export async function validateSourceBackedMermaid(input: {
       const data = query
         ? await graph(query, cache, scope, `state transition ${endpoints.from} ${endpoints.to} ${claim.event ?? ""}`, issues, claim.id)
         : undefined
-      if (!data) continue
-      const match = data.stateTransitions.some(
+      const match = data?.stateTransitions.some(
         (item) =>
           item.fromState === endpoints.from &&
           item.toState === endpoints.to &&
@@ -420,7 +418,7 @@ export async function validateSourceBackedMermaid(input: {
         unresolved(
           claim,
           input.source,
-          `State transition ${endpoints.from} -> ${endpoints.to} is not proven by one narrow C/C++ guard/action range, an evidenced guard -> helper call -> target-state assignment chain, or CodeGraph. Cite the exact ranges. ${fallback}`,
+          `State transition ${endpoints.from} -> ${endpoints.to} is not proven by one narrow C/C++ guard/action range, an evidenced guard -> helper call -> target-state assignment chain. Cite the exact ranges. ${fallback}`,
           issues,
         )
       }
@@ -945,20 +943,6 @@ async function graph(
   const value = query(text, { ...(scope ? { directoryPrefix: scope } : {}), retrievalMode: "graph-only", maxEvidenceItems: 20, maxPackChars: 4000 })
   cache.set(key, value)
   return await safe(value, issues, id)
-}
-
-async function load(issues: MermaidSemanticIssue[]): Promise<MermaidSemanticQuery | undefined> {
-  try {
-    const mod = await import("@/chipmate/indexing")
-    return (query, options) => mod.ChipMateIndexing.queryEvidence(query, options)
-  } catch (err) {
-    push(issues, {
-      code: "semantic-codegraph-unavailable",
-      severity: "error",
-      message: `Cannot load CodeGraph validation: ${err instanceof Error ? err.message : String(err)}`,
-    })
-    return undefined
-  }
 }
 
 function unknownIssue(

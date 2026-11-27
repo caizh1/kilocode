@@ -1,6 +1,8 @@
 import fs from "node:fs/promises"
+import { constants } from "node:fs"
 import { realpathSync, statSync } from "node:fs"
 import path from "node:path"
+import { resolveStoredPath } from "../storage/resource"
 
 export namespace ConfigVariableGuard {
   export type FileScope = {
@@ -31,13 +33,14 @@ export namespace ConfigVariableGuard {
 
   function check(file: string, token: string, scope?: FileScope) {
     if (!scope) return
-    const root = realpathSync.native(scope.root)
+    const root = realpathSync.native(resolveStoredPath(scope.root))
     if (inside(root, file)) return
     throw new BlockedError(`blocked file reference outside project config scope: "${token}"`)
   }
 
-  export async function read(filePath: string, scope?: FileScope & { token?: string }) {
-    const file = await fs.open(filePath, "r")
+  export async function read(filePath: string, scope?: FileScope & { token?: string; stable?: boolean }) {
+    const filename = resolveStoredPath(filePath)
+    const file = await fs.open(filename, scope?.stable ? constants.O_RDONLY | constants.O_NONBLOCK : "r")
     try {
       // Resolve the file the fd actually points at, then validate the scope and read through the same fd
       // (file.readFile) so the validated inode is exactly the one we read.
@@ -47,7 +50,7 @@ export namespace ConfigVariableGuard {
       // so we realpath the caller's path and then confirm, via fstat vs. stat on that resolved path, that it
       // still refers to the same inode as the open fd. If an attacker swapped the path between open and check,
       // the inodes differ and we reject rather than validating one inode while reading another.
-      const target = process.platform === "linux" ? `/proc/self/fd/${file.fd}` : filePath
+      const target = process.platform === "linux" ? `/proc/self/fd/${file.fd}` : filename
       const resolved = realpathSync.native(target)
       if (process.platform !== "linux" && scope) {
         const opened = await file.stat()
@@ -58,7 +61,16 @@ export namespace ConfigVariableGuard {
       }
       check(resolved, scope?.token ?? "{file:...}", scope)
       if (/^\/proc\/.*\/environ$/.test(resolved)) throw new BlockedError("blocked process environment reference")
-      return await file.readFile("utf-8")
+      if (!scope?.stable) return await file.readFile("utf-8")
+      const before = await file.stat({ bigint: true })
+      if (!before.isFile()) throw new BlockedError("Skill 引用必须是普通文件")
+      const content = await file.readFile("utf-8")
+      const after = await fs.stat(filename, { bigint: true })
+      if (before.dev !== after.dev || before.ino !== after.ino ||
+          before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) {
+        throw new BlockedError("Skill 引用在读取时发生变化")
+      }
+      return content
     } finally {
       await file.close()
     }

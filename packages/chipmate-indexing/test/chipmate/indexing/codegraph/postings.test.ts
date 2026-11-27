@@ -1,7 +1,7 @@
-import { access, mkdir, mkdtemp, readFile, readdir, rename, writeFile } from "node:fs/promises"
+import { access, mkdir, mkdtemp, rm, readFile, readdir, rename, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import {
   CODE_POSTINGS_SCHEMA_VERSION,
   CODE_POSTINGS_FIELD_WEIGHTS,
@@ -27,8 +27,14 @@ static int startDevice(void)
 }
 `
 
+const created = new Set<string>()
+afterAll(async () => {
+  await Promise.all([...created].map((directory) => rm(directory, { recursive: true, force: true })))
+})
+
 async function root() {
   const dir = await mkdtemp(path.join(tmpdir(), "codepostings-test-"))
+  created.add(dir)
   await mkdir(path.join(dir, "drivers/ufs"), { recursive: true })
   return dir
 }

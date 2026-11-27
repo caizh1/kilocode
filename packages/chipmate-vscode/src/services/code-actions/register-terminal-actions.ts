@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../enterprise-login"
 import * as vscode from "vscode"
 import type { ChipMateProvider } from "../../ChipMateProvider"
 import type { AgentManagerProvider } from "../../agent-manager/AgentManagerProvider"
@@ -16,7 +17,9 @@ export function registerTerminalActions(
   }
 
   context.subscriptions.push(
-    vscode.commands.registerCommand("chipmate.v2.terminalAddToContext", async (args: any) => {
+    registerEnterpriseCommand("chipmate.v2.terminalAddToContext", async (args: any) => {
+      const view = target()
+      const session = view.getCurrentSessionId?.()
       let content = args?.selection as string | undefined
       if (!content) {
         content = (await getTerminalContents(-1)).content
@@ -29,15 +32,18 @@ export function registerTerminalActions(
         terminalContent: content,
         userInput: "",
       })
-      const view = target()
+      if (target() !== view || view.getCurrentSessionId?.() !== session) return
       if (view === provider) {
         await reveal()
+        if (target() !== view || view.getCurrentSessionId?.() !== session) return
       }
       view.postMessage({ type: "appendChatBoxMessage", text: prompt })
       view.postMessage({ type: "action", action: "focusInput" })
     }),
 
-    vscode.commands.registerCommand("chipmate.v2.terminalFixCommand", async (args: any) => {
+    registerEnterpriseCommand("chipmate.v2.terminalFixCommand", async (args: any) => {
+      const view = target()
+      const session = view.getCurrentSessionId?.()
       let content = args?.selection as string | undefined
       if (!content) {
         content = (await getTerminalContents(1)).content
@@ -50,14 +56,17 @@ export function registerTerminalActions(
         terminalContent: content,
         userInput: "",
       })
-      const view = target()
+      if (target() !== view || view.getCurrentSessionId?.() !== session) return
       if (view === provider) {
         await reveal()
+        if (target() !== view || view.getCurrentSessionId?.() !== session) return
       }
       view.postMessage({ type: "triggerTask", text: prompt })
     }),
 
-    vscode.commands.registerCommand("chipmate.v2.terminalExplainCommand", async (args: any) => {
+    registerEnterpriseCommand("chipmate.v2.terminalExplainCommand", async (args: any) => {
+      const view = target()
+      const session = view.getCurrentSessionId?.()
       let content = args?.selection as string | undefined
       if (!content) {
         content = (await getTerminalContents(1)).content
@@ -70,9 +79,10 @@ export function registerTerminalActions(
         terminalContent: content,
         userInput: "",
       })
-      const view = target()
+      if (target() !== view || view.getCurrentSessionId?.() !== session) return
       if (view === provider) {
         await reveal()
+        if (target() !== view || view.getCurrentSessionId?.() !== session) return
       }
       view.postMessage({ type: "triggerTask", text: prompt })
     }),

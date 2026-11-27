@@ -15,6 +15,7 @@ import { ChipMateInstruction } from "@/chipmate/session/instruction" // chipmate
 import type { ChipMateMarkdown } from "@/chipmate/config/markdown" // chipmate_change
 import type { MessageV2 } from "./message-v2"
 import type { MessageID } from "./schema"
+import { inMaintenanceDirectory } from "@/chipmate/pr-autopilot/workspace-path" // chipmate_change
 
 function extract(messages: SessionV1.WithParts[]) {
   const paths = new Set<string>()
@@ -83,11 +84,13 @@ const layer: Layer.Layer<
 
     const relative = Effect.fnUntraced(function* (instruction: string) {
       const ctx = yield* InstanceState.context
-      if (!Flag.CHIPMATE_DISABLE_PROJECT_CONFIG) {
+      // chipmate_change start - resolve only user instructions for maintenance worktrees
+      if (!Flag.CHIPMATE_DISABLE_PROJECT_CONFIG && !inMaintenanceDirectory(ctx.directory)) {
         return yield* fs
           .globUp(instruction, ctx.directory, ctx.worktree)
           .pipe(Effect.catch(() => Effect.succeed([] as string[])))
       }
+      // chipmate_change end
       // chipmate_change - prefer CHIPMATE_CONFIG_DIR profile when set, else fall back to global.config
       const root = Flag.CHIPMATE_CONFIG_DIR ?? global.config
       return yield* fs.globUp(instruction, root, root).pipe(Effect.catch(() => Effect.succeed([] as string[]))) // chipmate_change
@@ -145,7 +148,7 @@ const layer: Layer.Layer<
       }
 
       // The first project-level match wins so we don't stack AGENTS.md/CLAUDE.md from every ancestor.
-      if (!Flag.CHIPMATE_DISABLE_PROJECT_CONFIG) {
+      if (!Flag.CHIPMATE_DISABLE_PROJECT_CONFIG && !inMaintenanceDirectory(ctx.directory)) {
         for (const file of instructionFiles) {
           const matches = yield* fs
             .findUp(file, ctx.directory, ctx.worktree)

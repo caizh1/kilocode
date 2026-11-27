@@ -1425,7 +1425,7 @@ describe("QdrantVectorStore", () => {
           exact: false,
         },
         with_payload: {
-          include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+          include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
         },
       })
       expect(callArgs.filter).toEqual(activeFilter())
@@ -1464,7 +1464,7 @@ describe("QdrantVectorStore", () => {
         score_threshold: DEFAULT_SEARCH_MIN_SCORE,
         limit: DEFAULT_MAX_SEARCH_RESULTS,
         params: { hnsw_ef: 128, exact: false },
-        with_payload: { include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"] },
+        with_payload: { include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"] },
       })
       expect(callArgs2.filter).toEqual(
         activeFilter([
@@ -1495,7 +1495,7 @@ describe("QdrantVectorStore", () => {
           exact: false,
         },
         with_payload: {
-          include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+          include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
         },
       })
       expect(callArgs3.filter).toEqual(activeFilter())
@@ -1520,7 +1520,7 @@ describe("QdrantVectorStore", () => {
           exact: false,
         },
         with_payload: {
-          include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+          include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
         },
       })
       expect(callArgs4.filter).toEqual(activeFilter())
@@ -1650,7 +1650,7 @@ describe("QdrantVectorStore", () => {
           exact: false,
         },
         with_payload: {
-          include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+          include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
         },
       })
       expect(callArgs5.filter).toEqual(
@@ -1721,7 +1721,7 @@ describe("QdrantVectorStore", () => {
             exact: false,
           },
           with_payload: {
-            include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+            include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
           },
         })
         expect(callArgs7.filter).toEqual(activeFilter())
@@ -1748,7 +1748,7 @@ describe("QdrantVectorStore", () => {
             exact: false,
           },
           with_payload: {
-            include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+            include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
           },
         })
         expect(callArgs6.filter).toEqual(activeFilter())
@@ -1773,7 +1773,7 @@ describe("QdrantVectorStore", () => {
             exact: false,
           },
           with_payload: {
-            include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+            include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
           },
         })
         expect(callArgs8.filter).toEqual(activeFilter())
@@ -1798,7 +1798,7 @@ describe("QdrantVectorStore", () => {
             exact: false,
           },
           with_payload: {
-            include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+            include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
           },
         })
         expect(callArgs9.filter).toEqual(activeFilter())
@@ -1823,7 +1823,7 @@ describe("QdrantVectorStore", () => {
             exact: false,
           },
           with_payload: {
-            include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+            include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
           },
         })
         expect(callArgs10.filter).toEqual(activeFilter())
@@ -1848,7 +1848,7 @@ describe("QdrantVectorStore", () => {
             exact: false,
           },
           with_payload: {
-            include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+            include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
           },
         })
         expect(callArgs11.filter).toEqual(
@@ -1880,7 +1880,7 @@ describe("QdrantVectorStore", () => {
             exact: false,
           },
           with_payload: {
-            include: ["filePath", "fileHash", "codeChunk", "startLine", "endLine", "pathSegments"],
+            include: ["filePath", "fileHash", "codeChunk", "identifier", "startLine", "endLine", "pathSegments"],
           },
         })
         expect(callArgs12.filter).toEqual(

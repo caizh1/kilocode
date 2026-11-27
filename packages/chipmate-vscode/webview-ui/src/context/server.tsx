@@ -30,6 +30,8 @@ export const ServerContext = createContext<ServerContextValue>()
 
 const initialDeviceAuth: DeviceAuthState = { status: "idle" }
 
+const pageId = crypto.randomUUID()
+
 export const ServerProvider: ParentComponent = (props) => {
   const vscode = useVSCode()
 
@@ -151,6 +153,7 @@ export const ServerProvider: ParentComponent = (props) => {
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
     vscode.postMessage({
       type: "webviewReady",
+      pageId,
       ...(runtime.CHIPMATE_EXTENSION_VERSION ? { extensionVersion: runtime.CHIPMATE_EXTENSION_VERSION } : {}),
       ...(runtime.CHIPMATE_LOADING_MOTION_URI ? { motionBaseUri: runtime.CHIPMATE_LOADING_MOTION_URI } : {}),
       ...(typeof reducedMotion === "boolean" ? { reducedMotion } : {}),

@@ -148,7 +148,7 @@ export const VscodeSessionTurn: Component<VscodeSessionTurnProps> = (props) => {
 
           {/* Assistant parts — flat list, no context grouping */}
           <Show when={assistantMessages().length > 0}>
-            <div class="vscode-session-turn-assistant">
+            <div class="vscode-session-turn-assistant" data-message-role="assistant">
               <For each={assistantMessages()}>
                 {(amsg) => (
                   <AssistantMessage

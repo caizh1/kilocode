@@ -1,11 +1,35 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "81a950f7-78d8-4363-a964-dce2b180087d",
+  "id": "1b0abe74-b603-4ed8-b48d-4d245457a78b",
   "prevIds": [
-    "08cfecbf-f95d-404b-a76a-2afc564baa8b"
+    "873610b4-138e-4002-83be-fcaa1d40cef2"
   ],
   "ddl": [
+    {
+      "name": "chipmate_colleague_diff_batch",
+      "entityType": "tables"
+    },
+    {
+      "name": "chipmate_colleague_diff_chunk",
+      "entityType": "tables"
+    },
+    {
+      "name": "chipmate_colleague_diff_file",
+      "entityType": "tables"
+    },
+    {
+      "name": "chipmate_colleague_diff_ref",
+      "entityType": "tables"
+    },
+    {
+      "name": "chipmate_command_receipt",
+      "entityType": "tables"
+    },
+    {
+      "name": "chipmate_prompt_receipt",
+      "entityType": "tables"
+    },
     {
       "name": "workspace",
       "entityType": "tables"
@@ -24,6 +48,10 @@
     },
     {
       "name": "control_account",
+      "entityType": "tables"
+    },
+    {
+      "name": "chipmate_pr_binding",
       "entityType": "tables"
     },
     {
@@ -93,6 +121,346 @@
     {
       "name": "session_share",
       "entityType": "tables"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "id",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_batch"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "expires",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_batch"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "batch",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_chunk"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "source",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_chunk"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "position",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_chunk"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "number",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_chunk"
+    },
+    {
+      "type": "blob",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "data",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_chunk"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "batch",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_file"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "source",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_file"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "position",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_file"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "name",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_file"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "info",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_file"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "bytes",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_file"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "digest",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_file"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "session",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_ref"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "batch",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_ref"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "source",
+      "entityType": "columns",
+      "table": "chipmate_colleague_diff_ref"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "session_id",
+      "entityType": "columns",
+      "table": "chipmate_command_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "message_id",
+      "entityType": "columns",
+      "table": "chipmate_command_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "fingerprint",
+      "entityType": "columns",
+      "table": "chipmate_command_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "owner",
+      "entityType": "columns",
+      "table": "chipmate_command_receipt"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "owner_pid",
+      "entityType": "columns",
+      "table": "chipmate_command_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "status",
+      "entityType": "columns",
+      "table": "chipmate_command_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "result_id",
+      "entityType": "columns",
+      "table": "chipmate_command_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "result_fingerprint",
+      "entityType": "columns",
+      "table": "chipmate_command_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "message_id",
+      "entityType": "columns",
+      "table": "chipmate_prompt_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "session_id",
+      "entityType": "columns",
+      "table": "chipmate_prompt_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "fingerprint",
+      "entityType": "columns",
+      "table": "chipmate_prompt_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "owner",
+      "entityType": "columns",
+      "table": "chipmate_prompt_receipt"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "owner_pid",
+      "entityType": "columns",
+      "table": "chipmate_prompt_receipt"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "name": "saved",
+      "entityType": "columns",
+      "table": "chipmate_prompt_receipt"
+    },
+    {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "dispatched",
+      "entityType": "columns",
+      "table": "chipmate_prompt_receipt"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "false",
+      "generated": null,
+      "name": "stop_requested",
+      "entityType": "columns",
+      "table": "chipmate_prompt_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "'running'",
+      "generated": null,
+      "name": "outcome",
+      "entityType": "columns",
+      "table": "chipmate_prompt_receipt"
     },
     {
       "type": "text",
@@ -383,6 +751,86 @@
       "name": "time_updated",
       "entityType": "columns",
       "table": "control_account"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "id",
+      "entityType": "columns",
+      "table": "chipmate_pr_binding"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "scope",
+      "entityType": "columns",
+      "table": "chipmate_pr_binding"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "directory",
+      "entityType": "columns",
+      "table": "chipmate_pr_binding"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "identity",
+      "entityType": "columns",
+      "table": "chipmate_pr_binding"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "data",
+      "entityType": "columns",
+      "table": "chipmate_pr_binding"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "lease_owner",
+      "entityType": "columns",
+      "table": "chipmate_pr_binding"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "0",
+      "generated": null,
+      "name": "lease_until",
+      "entityType": "columns",
+      "table": "chipmate_pr_binding"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": "0",
+      "generated": null,
+      "name": "model",
+      "entityType": "columns",
+      "table": "chipmate_pr_binding"
     },
     {
       "type": "text",
@@ -1726,6 +2174,96 @@
     },
     {
       "columns": [
+        "batch"
+      ],
+      "tableTo": "chipmate_colleague_diff_batch",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_chipmate_colleague_diff_chunk_batch_chipmate_colleague_diff_batch_id_fk",
+      "entityType": "fks",
+      "table": "chipmate_colleague_diff_chunk"
+    },
+    {
+      "columns": [
+        "batch"
+      ],
+      "tableTo": "chipmate_colleague_diff_batch",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_chipmate_colleague_diff_file_batch_chipmate_colleague_diff_batch_id_fk",
+      "entityType": "fks",
+      "table": "chipmate_colleague_diff_file"
+    },
+    {
+      "columns": [
+        "session"
+      ],
+      "tableTo": "session",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_chipmate_colleague_diff_ref_session_session_id_fk",
+      "entityType": "fks",
+      "table": "chipmate_colleague_diff_ref"
+    },
+    {
+      "columns": [
+        "batch"
+      ],
+      "tableTo": "chipmate_colleague_diff_batch",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "NO ACTION",
+      "nameExplicit": false,
+      "name": "fk_chipmate_colleague_diff_ref_batch_chipmate_colleague_diff_batch_id_fk",
+      "entityType": "fks",
+      "table": "chipmate_colleague_diff_ref"
+    },
+    {
+      "columns": [
+        "session_id"
+      ],
+      "tableTo": "session",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_chipmate_command_receipt_session_id_session_id_fk",
+      "entityType": "fks",
+      "table": "chipmate_command_receipt"
+    },
+    {
+      "columns": [
+        "session_id"
+      ],
+      "tableTo": "session",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_chipmate_prompt_receipt_session_id_session_id_fk",
+      "entityType": "fks",
+      "table": "chipmate_prompt_receipt"
+    },
+    {
+      "columns": [
         "project_id"
       ],
       "tableTo": "project",
@@ -1921,6 +2459,39 @@
     },
     {
       "columns": [
+        "batch",
+        "source",
+        "position",
+        "number"
+      ],
+      "nameExplicit": false,
+      "name": "chipmate_colleague_diff_chunk_pk",
+      "entityType": "pks",
+      "table": "chipmate_colleague_diff_chunk"
+    },
+    {
+      "columns": [
+        "batch",
+        "source",
+        "position"
+      ],
+      "nameExplicit": false,
+      "name": "chipmate_colleague_diff_file_pk",
+      "entityType": "pks",
+      "table": "chipmate_colleague_diff_file"
+    },
+    {
+      "columns": [
+        "session_id",
+        "message_id"
+      ],
+      "nameExplicit": false,
+      "name": "chipmate_command_receipt_pk",
+      "entityType": "pks",
+      "table": "chipmate_command_receipt"
+    },
+    {
+      "columns": [
         "email",
         "url"
       ],
@@ -1948,6 +2519,33 @@
       "name": "todo_pk",
       "entityType": "pks",
       "table": "todo"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "chipmate_colleague_diff_batch_pk",
+      "table": "chipmate_colleague_diff_batch",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "session"
+      ],
+      "nameExplicit": false,
+      "name": "chipmate_colleague_diff_ref_pk",
+      "table": "chipmate_colleague_diff_ref",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "message_id"
+      ],
+      "nameExplicit": false,
+      "name": "chipmate_prompt_receipt_pk",
+      "table": "chipmate_prompt_receipt",
+      "entityType": "pks"
     },
     {
       "columns": [
@@ -1983,6 +2581,15 @@
       "nameExplicit": false,
       "name": "account_pk",
       "table": "account",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "id"
+      ],
+      "nameExplicit": false,
+      "name": "chipmate_pr_binding_pk",
+      "table": "chipmate_pr_binding",
       "entityType": "pks"
     },
     {
@@ -2119,6 +2726,56 @@
       "name": "session_share_pk",
       "table": "session_share",
       "entityType": "pks"
+    },
+    {
+      "columns": [
+        {
+          "value": "expires",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "chipmate_colleague_diff_expiry",
+      "entityType": "indexes",
+      "table": "chipmate_colleague_diff_batch"
+    },
+    {
+      "columns": [
+        {
+          "value": "batch",
+          "isExpression": false
+        },
+        {
+          "value": "source",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "chipmate_colleague_diff_ref_batch",
+      "entityType": "indexes",
+      "table": "chipmate_colleague_diff_ref"
+    },
+    {
+      "columns": [
+        {
+          "value": "scope",
+          "isExpression": false
+        },
+        {
+          "value": "directory",
+          "isExpression": false
+        }
+      ],
+      "isUnique": false,
+      "where": null,
+      "origin": "manual",
+      "name": "chipmate_pr_scope",
+      "entityType": "indexes",
+      "table": "chipmate_pr_binding"
     },
     {
       "columns": [
@@ -2557,6 +3214,15 @@
       "name": "todo_session_idx",
       "entityType": "indexes",
       "table": "todo"
+    },
+    {
+      "columns": [
+        "identity"
+      ],
+      "nameExplicit": false,
+      "name": "chipmate_pr_binding_identity_unique",
+      "entityType": "uniques",
+      "table": "chipmate_pr_binding"
     }
   ],
   "renames": []

@@ -1,3 +1,4 @@
+import * as SideChatHistory from "../chipmate/session/side-chat-history" // chipmate_change
 export * as Database from "./database"
 
 import { EffectDrizzleSqlite } from "@opencode-ai/effect-drizzle-sqlite"
@@ -12,6 +13,7 @@ import { ensure as compat } from "../chipmate/database-compat" // chipmate_chang
 import { DatabaseMigration } from "./migration"
 import { InstallationChannel } from "../installation/version"
 import { makeGlobalNode } from "../effect/app-node"
+import { recordStorageDatabase } from "../chipmate/storage-migration/runtime" // chipmate_change
 
 const makeDatabase = EffectDrizzleSqlite.makeWithDefaults()
 type DatabaseShape = Effect.Success<typeof makeDatabase>
@@ -22,7 +24,7 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/v2/storage/Database") {}
 
-const layer = Layer.effect(
+const layer = (filename: string) => Layer.effect( // chipmate_change
   Service,
   Effect.gen(function* () {
     const db = yield* makeDatabase
@@ -34,7 +36,9 @@ const layer = Layer.effect(
     yield* db.run("PRAGMA foreign_keys = ON")
     yield* db.run("PRAGMA wal_checkpoint(PASSIVE)")
     yield* DatabaseMigration.apply(db)
+    yield* SideChatHistory.install(db) // chipmate_change - setup history versioning for new and upgraded databases
     yield* compat(db) // chipmate_change - keep the shared database usable by released CLIs
+    yield* Effect.promise(() => recordStorageDatabase(filename)) // chipmate_change
 
     return { db }
   }).pipe(Effect.orDie),
@@ -42,7 +46,7 @@ const layer = Layer.effect(
 
 export function layerFromPath(filename: string) {
   DbPreflight.assertWritable(filename) // chipmate_change - actionable error (and self-heal for chipmate-owned files) instead of an opaque wal_checkpoint crash on read-only db files
-  return layer.pipe(Layer.provide(sqliteLayer({ filename })))
+  return layer(filename).pipe(Layer.provide(sqliteLayer({ filename }))) // chipmate_change
 }
 
 export function path() {

@@ -2,9 +2,7 @@ import { BusEvent } from "@/bus/bus-event"
 import { MessageID, SessionID } from "@/session/schema"
 import { Schema } from "effect"
 
-// "superseded": the turn handed off to a queued follow-up after draining its
-// current step. Distinct from "interrupted" so clients do not surface a
-// premature-stop warning for a deliberate queue handoff.
+// 保留历史事件中的 superseded 值以兼容旧记录；普通排队不再提前终止当前任务。
 const CloseReason = Schema.Literals(["completed", "error", "interrupted", "superseded"])
 
 export const ChipMateSessionEvent = {
@@ -20,6 +18,7 @@ export const ChipMateSessionEvent = {
       sessionID: SessionID,
       parentID: Schema.optional(SessionID),
       reason: CloseReason,
+      sourceMessageID: Schema.optional(MessageID),
     }),
   ),
   // FIFO snapshot of queued (waiting, not-yet-running)
@@ -30,6 +29,8 @@ export const ChipMateSessionEvent = {
     Schema.Struct({
       sessionID: SessionID,
       queued: Schema.Array(MessageID),
+      active: Schema.optional(MessageID),
+      revision: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     }),
   ),
 }

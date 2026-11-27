@@ -10,13 +10,12 @@ import { OpenAICompatibleEmbedder } from "./embedders/openai-compatible"
 import { GeminiEmbedder } from "./embedders/gemini"
 import { MistralEmbedder } from "./embedders/mistral"
 import { VercelAiGatewayEmbedder } from "./embedders/vercel-ai-gateway"
-import { BedrockEmbedder } from "./embedders/bedrock"
 import { OpenRouterEmbedder } from "./embedders/openrouter"
 import { VoyageEmbedder } from "./embedders/voyage"
 import { QdrantVectorStore } from "./vector-store/qdrant-client"
 import { LanceDBVectorStore } from "./vector-store/lancedb-vector-store"
 import { loadActiveEmbeddingProfile, SafeLanceDBVectorStore } from "./vector-store/safe-lancedb-vector-store"
-import { codeParser, CodeParser, DirectoryScanner, FileWatcher } from "./processors"
+import { CodeParser, DirectoryScanner, FileWatcher } from "./processors"
 import { DocumentIndexService } from "./documents"
 import type {
   AvailableEmbedders,
@@ -36,6 +35,7 @@ import {
   fallbackCheckpointMeta,
   RAG_CHECKPOINT_SCHEMA_VERSION,
   RAG_CHUNKER_VERSION,
+  RAG_CONTENT_VERSION,
   RAG_PARSER_VERSION,
 } from "./rag-checkpoint"
 import {
@@ -108,6 +108,7 @@ export class CodeIndexServiceFactory {
     private readonly onTelemetry?: IndexingTelemetryReporter,
     private readonly graph?: ICodeGraphStorage,
     private readonly postings?: ICodePostingsStorage,
+    private readonly storageIdentity?: string,
   ) {}
 
   private getTelemetryMeta(): IndexingTelemetryMeta {
@@ -119,17 +120,17 @@ export class CodeIndexServiceFactory {
     }
   }
 
-  private storage(): string {
+  private storage(cache = this.cacheDirectory): string {
     const config = this.configManager.getConfig()
     if (config.lancedbVectorStoreDirectoryPlaceholder) {
       return isolated(config.lancedbVectorStoreDirectoryPlaceholder)
     }
-    return internal() ? path.join(this.cacheDirectory, "c") : this.legacyStorage()
+    return internal() ? path.join(cache, "c") : this.legacyStorage(cache)
   }
 
-  private legacyStorage(): string {
+  private legacyStorage(cache = this.cacheDirectory): string {
     const config = this.configManager.getConfig()
-    return isolated(config.lancedbVectorStoreDirectoryPlaceholder ?? path.join(this.cacheDirectory, "lancedb"))
+    return isolated(config.lancedbVectorStoreDirectoryPlaceholder ?? path.join(cache, "lancedb"))
   }
 
   private documentStorage(): string {
@@ -168,6 +169,9 @@ export class CodeIndexServiceFactory {
   public createEmbedder(runtime?: EmbeddingRuntimeProfile): IEmbedder {
     const config = this.configManager.getConfig()
     const provider = config.embedderProvider
+    // 企业编辑器只允许公司 NewAPI 的兼容接口；禁止其他 SDK 绕过审计直连。
+    if (process.env.CHIPMATE_PLATFORM === "vscode" && provider !== "openai-compatible")
+      throw new Error("LDAP 模式的向量请求须配置公司 NewAPI 的 openai-compatible 接口；模型选择不受限制")
 
     if (provider === "chipmate") {
       if (!config.chipmateOptions?.apiKey) throw new Error("ChipMate API key is required for embedding.")
@@ -221,7 +225,17 @@ export class CodeIndexServiceFactory {
     }
     if (provider === "bedrock") {
       if (!config.bedrockOptions?.region) throw new Error("Bedrock region is required for embedding.")
-      return new BedrockEmbedder(config.bedrockOptions.region, config.bedrockOptions.profile, config.modelId)
+      const options = config.bedrockOptions
+      // 兼容接口和本地图谱不应初始化整套 AWS 凭据、协议与服务 SDK。
+      let pending: Promise<IEmbedder> | undefined
+      const load = () => pending ??= import("./embedders/bedrock")
+        .then(({ BedrockEmbedder }) => new BedrockEmbedder(options.region, options.profile, config.modelId))
+        .catch((error) => { pending = undefined; throw error })
+      return {
+        embedderInfo: { name: provider },
+        createEmbeddings: async (...args) => (await load()).createEmbeddings(...args),
+        validateConfiguration: async () => (await load()).validateConfiguration(),
+      }
     }
     if (provider === "openrouter") {
       if (!config.openRouterOptions?.apiKey) throw new Error("OpenRouter API key is required for embedding.")
@@ -332,7 +346,7 @@ export class CodeIndexServiceFactory {
     return runtime
   }
 
-  public createVectorStore(workspacePath = this.workspacePath, runtime?: EmbeddingRuntimeProfile): IVectorStore {
+  public createVectorStore(workspacePath = this.workspacePath, runtime?: EmbeddingRuntimeProfile, cache = this.cacheDirectory): IVectorStore {
     const config = this.configManager.getConfig()
     const profile = runtime
       ? {
@@ -358,8 +372,8 @@ export class CodeIndexServiceFactory {
     }
 
     if (config.vectorStoreProvider === "lancedb") {
-      const dbDir = this.storage()
-      const legacyDirectories = this.legacyDirectories(dbDir, this.legacyStorage())
+      const dbDir = this.storage(cache)
+      const legacyDirectories = this.legacyDirectories(dbDir, this.legacyStorage(cache))
       log.info("creating vector store", {
         provider: config.embedderProvider,
         vectorStore: "lancedb",
@@ -376,6 +390,7 @@ export class CodeIndexServiceFactory {
           new EmbeddingRuntimeStore(this.cacheDirectory, this.workspacePath),
           undefined,
           legacyDirectories,
+          RAG_CONTENT_VERSION,
         )
       }
       return new LanceDBVectorStore(workspacePath, profile.dimension, dbDir, profile, undefined, legacyDirectories)
@@ -464,6 +479,17 @@ export class CodeIndexServiceFactory {
     )
   }
 
+  public collectionName(store: IVectorStore): string | undefined {
+    const name = store.getCollectionName?.()
+    const config = this.configManager.getConfig()
+    if (!name || !this.storageIdentity || config.vectorStoreProvider !== "lancedb" ||
+      config.lancedbVectorStoreDirectoryPlaceholder) return name
+    const relative = path.relative(this.cacheDirectory, name)
+    if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return name
+    // 保留已验证迁移的逻辑集合标识，避免路径改变使文件检查点或向量代次失效。
+    return path.join(this.storageIdentity, relative)
+  }
+
   public createRagCheckpointMeta(vectorStore: IVectorStore, runtime?: EmbeddingRuntimeProfile): RagCheckpointMeta {
     const config = this.configManager.getConfig()
     const profile = runtime
@@ -496,7 +522,7 @@ export class CodeIndexServiceFactory {
         : {}),
       vectorStoreProvider: config.vectorStoreProvider ?? "lancedb",
       collectionName:
-        vectorStore.getCollectionName?.() ?? `${config.vectorStoreProvider ?? "lancedb"}:${this.workspacePath}`,
+        this.collectionName(vectorStore) ?? `${config.vectorStoreProvider ?? "lancedb"}:${this.workspacePath}`,
       ignoreFingerprint: this.ignoreFingerprint,
     }
   }
@@ -576,7 +602,7 @@ export class CodeIndexServiceFactory {
     fileWatcher: IFileWatcher
     ragMeta: RagCheckpointMeta
   } {
-    const parser = codeParser
+    const parser = new CodeParser(this.configManager.getConfig().fileExtensions)
     const opts = { writeCache: false }
     const scanner = this.createDirectoryScanner(undefined, undefined, parser, ignoreInstance, opts)
     const fileWatcher = this.createFileWatcher(undefined, undefined, cacheManager, ignoreInstance, parser, opts)
@@ -654,7 +680,7 @@ export class CodeIndexServiceFactory {
       ignoreInstance,
       onStatus,
       this.onTelemetry,
-      { autoRefresh: true },
+      { autoRefresh: true, collectionName: this.collectionName(vectorStore) },
     )
   }
 }

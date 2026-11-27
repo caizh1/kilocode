@@ -1,6 +1,7 @@
 export interface DbRequest {
   id: number
   op:
+    | "aiAudit"
     | "diagnostics"
     | "health"
     | "administrators"
@@ -36,6 +37,7 @@ export interface DbRequest {
     | "createTokenPair"
     | "accessToken"
     | "revokeAccessToken"
+    | "inspectRefreshToken"
     | "rotateRefreshToken"
     | "revokeTokenFamily"
     | "updateTokenFamilyAuthorization"

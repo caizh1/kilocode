@@ -17,7 +17,6 @@ export namespace DocumentAgentScope {
     glob: "allow" as const,
     list: "allow" as const,
     codebase_search: "allow" as const,
-    codebase_analysis: "allow" as const,
     semantic_search: "allow" as const,
   }
 

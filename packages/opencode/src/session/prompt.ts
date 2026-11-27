@@ -1,4 +1,9 @@
+import { colleagueSession } from "@/chipmate/session/colleague-history" // chipmate_change
+import { colleagueAnchor, colleagueReplayProof, withColleagueContext, withColleagueEvidence, type ColleagueContextInput } from "@/chipmate/session/colleague-context" // chipmate_change
+import { conversationDiagnostic } from "@/chipmate/session/conversation-diagnostics" // chipmate_change
 import { isScheduledTurn } from "@/chipmate/scheduler/execution" // chipmate_change
+import { takeRateLimitOptIn } from "@/chipmate/session/rate-limit" // chipmate_change
+import { syncWorkflowHistory } from "@/chipmate/session/workflow-history" // chipmate_change
 import * as TurnChanges from "@/chipmate/turn-changes/runtime" // chipmate_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder" // chipmate_change
@@ -11,7 +16,14 @@ import { ChipMateSessionPrompt } from "@/chipmate/session/prompt" // chipmate_ch
 import { SKILL_SHELL_DISABLED, SKILL_SHELL_UNTRUSTED } from "@/chipmate/skills/display" // chipmate_change
 import { ChipMateSessionMessageOrder } from "@/chipmate/session/message-order" // chipmate_change
 import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue" // chipmate_change
+import * as TurnRecovery from "@/chipmate/session/turn-recovery" // chipmate_change
+import { sideChatBoundary, sideChatSource } from "@/chipmate/session/side-chat" // chipmate_change
+import { sideChatDelivery, delivered } from "@/chipmate/session/side-chat-delivery" // chipmate_change
+import * as Deferred from "effect/Deferred" // chipmate_change
 import { ChipMateSession } from "@/chipmate/session" // chipmate_change
+import { WorktreeFamily } from "@/chipmate/worktree-family" // chipmate_change
+import { Git } from "@/git" // chipmate_change
+import { Project } from "@/project/project" // chipmate_change
 import { SessionTranscript } from "@/chipmate/session/transcript" // chipmate_change
 import { ChipMateCostPropagation } from "@/chipmate/session/cost-propagation" // chipmate_change
 import { ChipMateSessionProcessor } from "@/chipmate/session/processor" // chipmate_change
@@ -57,6 +69,7 @@ import { CrossSpawnSpawner } from "@opencode-ai/core/cross-spawn-spawner"
 import * as Stream from "effect/Stream"
 import { Command } from "../command"
 import { pathToFileURL, fileURLToPath } from "url"
+import { resolveStoredUrl } from "@/chipmate/storage/resource" // chipmate_change
 import { Config } from "@/config/config"
 import { ConfigMarkdown } from "@/config/markdown"
 import { SessionSummary } from "./summary"
@@ -98,6 +111,7 @@ import { UltraVerify } from "@/chipmate/agent/ultra-verify" // chipmate_change
 import { DocumentAgentScope } from "@/chipmate/document-agent/scope" // chipmate_change
 import { RepositoryCache } from "@opencode-ai/core/repository-cache" // chipmate_change
 import { SessionResume } from "@/chipmate/session-resume" // chipmate_change
+import type { PromptSubmission } from "@/chipmate/session/prompt-submission" // chipmate_change
 
 // @ts-ignore
 globalThis.AI_SDK_LOG_WARNINGS = false
@@ -150,6 +164,7 @@ export interface Interface {
   // chipmate_change start - prompt can fail on unmet agent requirements
   readonly prompt: (
     input: PromptInput,
+    submission?: PromptSubmission,
   ) => Effect.Effect<SessionV1.WithParts, Image.Error | Agent.RequirementBlockedError>
   // chipmate_change end
   readonly loop: (input: LoopInput) => Effect.Effect<SessionV1.WithParts>
@@ -170,6 +185,8 @@ export const layer = Layer.effect(
     const changes = yield* TurnChanges.Service // chipmate_change
     const status = yield* SessionStatus.Service
     const sessions = yield* Session.Service
+    const git = yield* Git.Service // chipmate_change
+    const project = yield* Project.Service // chipmate_change
     const agents = yield* Agent.Service
     const provider = yield* Provider.Service
     const processor = yield* SessionProcessor.Service
@@ -827,7 +844,7 @@ export const layer = Layer.effect(
       return yield* provider.defaultModel().pipe(Effect.orDie)
     })
 
-    const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (input: PromptInput) {
+    const createUserMessage = Effect.fn("SessionPrompt.createUserMessage")(function* (input: PromptInput, submission?: PromptSubmission) { // chipmate_change
       const agentName = input.agent
       const ag = agentName ? yield* agents.get(agentName) : yield* agents.defaultInfo()
       if (!ag) {
@@ -929,6 +946,12 @@ export const layer = Layer.effect(
         Effect.provideService(InstanceRef, Instance.current),
       )
       // chipmate_change end
+      // chipmate_change start - resolve the worktree family once per prompt with a past-chat reference
+      const pastChatDirectories = yield* Effect.cached(WorktreeFamily.list().pipe(
+        Effect.provideService(Git.Service, git),
+        Effect.provideService(Project.Service, project),
+      ))
+      // chipmate_change end
       const resolvePart: (part: PromptInput["parts"][number]) => Effect.Effect<Draft<SessionV1.Part>[]> = Effect.fn(
         "SessionPrompt.resolveUserPart",
       )(function* (part) {
@@ -1021,7 +1044,7 @@ export const layer = Layer.effect(
             }
             return pieces
           }
-          const url = new URL(part.url)
+          const url = new URL(resolveStoredUrl(part.url)) // chipmate_change
           switch (url.protocol) {
             case "data:":
               if (part.mime === "text/plain") {
@@ -1056,16 +1079,24 @@ export const layer = Layer.effect(
               // chipmate_change end
               break
             // chipmate_change start - resolve @-mentioned past chats into transcript context
-            case "session:":
-              return yield* SessionTranscript.resolve(part, {
+            case "session:": {
+              const reference = yield* SessionTranscript.resolve(part, {
                 messageID: info.id,
-                sessionID: input.sessionID,
+                sessionID: info.sessionID,
                 sessions,
+                directories: yield* pastChatDirectories,
               })
+              const first = reference[0]
+              if (reference.length === 1 && first?.type === "text") {
+                const error = new NamedError.Unknown({ message: first.text })
+                yield* events.publish(Session.Event.Error, { sessionID: input.sessionID, error: error.toObject() })
+              }
+              return reference
+            }
             // chipmate_change end
             case "file:": {
               yield* Effect.logInfo("file", { mime: part.mime })
-              const filepath = fileURLToPath(part.url)
+              const filepath = fileURLToPath(url) // chipmate_change
               // chipmate_change start
               const reference = yield* referenceContextFromFilePart(part, filepath)
               // chipmate_change end
@@ -1348,7 +1379,13 @@ export const layer = Layer.effect(
       })
 
       // chipmate_change start - expand references from direct prompt text, not only command templates
-      const submittedParts: Types.DeepMutable<PromptInput["parts"]> = [...input.parts]
+      const sessionReferences = new Set<string>()
+      const submittedParts: Types.DeepMutable<PromptInput["parts"]> = input.parts.filter((part) => {
+        if (part.type !== "file" || !part.url.startsWith(SessionTranscript.SCHEME)) return true
+        if (sessionReferences.has(part.url)) return false
+        sessionReferences.add(part.url)
+        return true
+      })
       const attached = new Set(
         input.parts.flatMap((part) =>
           part.type === "file" && part.mime === "application/x-directory" ? [part.url] : [],
@@ -1409,22 +1446,71 @@ export const layer = Layer.effect(
         })
       }
 
-      yield* sessions.updateMessage(info)
-      for (const part of parts) yield* sessions.updatePart(part)
+      // chipmate_change start - use the same history events for a complete prompt receipt
+      const write = Effect.gen(function* () {
+        yield* sessions.updateMessage(info)
+        for (const part of parts) yield* sessions.updatePart(part)
+      })
+      if (submission) {
+        yield* submission.commit(write.pipe(Effect.andThen(Effect.gen(function* () {
+          const saved = yield* MessageV2.get({ sessionID: info.sessionID, messageID: info.id }).pipe(
+            Effect.provideService(Database.Service, database),
+            Effect.orDie,
+          )
+          const ids = new Set(saved.parts.map((part) => part.id))
+          if (saved.info.role !== "user" || parts.some((part) => !ids.has(part.id)))
+            return yield* Effect.die("用户消息的持久化部件不完整")
+        }))))
+      } else yield* write
+      // chipmate_change end
 
       return { info, parts }
     }, Effect.scoped)
 
     const prompt: Interface["prompt"] = Effect.fn("SessionPrompt.prompt")(
-      function* (input: PromptInput) {
+      function* (input: PromptInput, submission?: PromptSubmission) { // chipmate_change
+        conversationDiagnostic("cli-received", { sessionID: input.sessionID, messageID: input.messageID }) // chipmate_change
         const session = yield* sessions.get(input.sessionID).pipe(Effect.orDie)
         yield* revert.cleanup(session)
         // chipmate_change start - recover interrupted ChipMate turns before accepting a follow-up
         yield* ChipMateSessionPrompt.recoverDanglingAssistant({ sessionID: input.sessionID, status, sessions })
         yield* ChipMateSessionPrompt.recoverProviderFinishError({ sessionID: input.sessionID, status, sessions })
         // chipmate_change end
-        const message = yield* ChipMateSessionPrompt.intake(input.sessionID, createUserMessage(input)) // chipmate_change
+        // chipmate_change start - keep the policy on the submitted turn, outside persisted/model metadata
+        const rateLimit = takeRateLimitOptIn(input.parts)
+        const message = yield* ChipMateSessionPrompt.intake(input.sessionID, Effect.gen(function* () {
+          const delivery = input.sideDelivery
+          if (delivery) {
+            const existing = yield* sessions.findMessage(input.sessionID, (item) => item.info.id === input.messageID)
+            if (Option.isSome(existing) && delivered(existing.value.parts, delivery.source)) {
+              yield* Deferred.succeed(delivery.accepted, true)
+              return undefined
+            }
+          }
+          return yield* (
+            submission?.resumed
+              ? MessageV2.get({ sessionID: input.sessionID, messageID: input.messageID! }).pipe(
+                Effect.provideService(Database.Service, database),
+                Effect.orDie,
+                Effect.flatMap((saved) => saved.info.role === "user"
+                  ? Effect.succeed({ info: saved.info, parts: saved.parts })
+                  : Effect.die("已保存的提问记录无法继续执行")),
+              )
+              : createUserMessage({ ...input, parts: rateLimit.parts }, submission)
+          )
+        }))
+        if (!message) return yield* lastAssistant(input.sessionID)
+        conversationDiagnostic("user-created", { sessionID: input.sessionID, messageID: message.info.id, role: "user" }) // chipmate_change
+        const rateLimitRetryFor = rateLimit.enabled && !session.parentID ? message.info.id : undefined
+        // chipmate_change end
         yield* sessions.touch(input.sessionID)
+
+        // chipmate_change start - a stopped submission is kept in history without starting work
+        if (submission && (yield* submission.stopRequested)) {
+          yield* submission.stopped
+          return message
+        }
+        // chipmate_change end
 
         const permissions: PermissionV1.Rule[] = []
         for (const [t, enabled] of Object.entries(input.tools ?? {})) {
@@ -1441,9 +1527,7 @@ export const layer = Layer.effect(
           // chipmate_change end
         }
 
-        // chipmate_change start — register the queued follow-up before dismissing blockers.
-        // Otherwise the old turn can resume from a dismissed question and start another
-        // LLM step before hasFollowup observes the replacement prompt.
+        // chipmate_change start - 排队只在轮到执行时清理旧交互，不得取消当前任务的提问。
         const dismiss = Effect.gen(function* () {
           if (isScheduledTurn(input.sessionID, ChipMateSessionPromptQueue.active(input.sessionID))) return // chipmate_change
           yield* Effect.promise(() => Suggestion.dismissAll(input.sessionID)).pipe(Effect.orDie)
@@ -1460,12 +1544,25 @@ export const layer = Layer.effect(
           input.sessionID,
           message.info.id,
           bridge.run(
-            loop({ sessionID: input.sessionID, snapshotInitialization: input.snapshotInitialization }).pipe(
-              Effect.orDie,
-            ),
+            Effect.gen(function* () {
+              yield* dismiss
+              if (submission && !(yield* submission.claimDispatch)) {
+                if (yield* submission.stopRequested) yield* submission.stopped
+                return message
+              }
+              return yield* loop({ sessionID: input.sessionID, snapshotInitialization: input.snapshotInitialization, rateLimitRetryFor })
+            }).pipe(Effect.orDie),
           ), // chipmate_change
-          bridge.run(lastAssistant(input.sessionID)),
-          dismiss,
+          submission ? Effect.succeed(message) : bridge.run(lastAssistant(input.sessionID)),
+          input.sideDelivery ? Deferred.succeed(input.sideDelivery.accepted, true).pipe(Effect.asVoid) : Effect.void,
+          {
+            stopRequested: submission?.stopRequested ?? Effect.succeed(false),
+            stopped: submission?.stopped ?? Effect.void,
+            stop: bridge.run(state.cancel(input.sessionID, false)),
+          },
+          input.sideDelivery?.expected && !isScheduledTurn(input.sessionID, input.sideDelivery.expected)
+            ? input.sideDelivery.expected
+            : undefined,
         )
         // chipmate_change end
       },
@@ -1528,8 +1625,7 @@ export const layer = Layer.effect(
       let step = 0
       let session = yield* sessions.get(sessionID).pipe(Effect.orDie) // chipmate_change - Document Agent 可在同一轮收紧或放开只读工具
       // chipmate_change start - recover an uninterrupted source-backed continuation before compacted tool context is built
-      const history = yield* sessions.messages({ sessionID })
-      ChipMateSessionPrompt.syncSourceBackedWorkflow(sessionID, history)
+      yield* syncWorkflowHistory(sessionID).pipe(Effect.provideService(Database.Service, database))
       // chipmate_change end
 
       while (true) {
@@ -1540,12 +1636,19 @@ export const layer = Layer.effect(
         let msgs = yield* MessageV2.filterCompactedEffect(sessionID).pipe(
           Effect.provideService(Database.Service, database),
         )
+        // chipmate_change start - 精简边界可能晚于已排队输入；执行时恢复当前输入，不能静默跳过。
+        const queued = ChipMateSessionPromptQueue.active(sessionID)
+        if (queued && !msgs.some((message) => message.info.id === queued)) {
+          const saved = yield* sessions.findMessage(sessionID, (message) => message.info.id === queued)
+          if (Option.isSome(saved)) msgs.push(saved.value)
+        }
+        // chipmate_change end
         // chipmate_change end
         msgs = ChipMateSessionPromptQueue.scope(sessionID, msgs) // chipmate_change - hide later queued prompts
         msgs = ChipMateSessionPrompt.trimBeforeLastSummary(msgs) // chipmate_change - trim on any completed summary (e.g. manual /compact against a text user)
 
         // chipmate_change start - select loop state by chronology after retained-tail projection
-        const latest = ChipMateSessionMessageOrder.latest(msgs)
+        const latest = ChipMateSessionMessageOrder.latest(msgs, ChipMateSessionPromptQueue.current(sessionID))
         const { user: lastUser, assistant: lastAssistant, finished: lastFinished, tasks } = latest
         // chipmate_change end
 
@@ -1625,7 +1728,11 @@ export const layer = Layer.effect(
           }).pipe(Effect.ignore, Effect.forkIn(scope))
 
         const model = yield* getModel(lastUser.model.providerID, lastUser.model.modelID, sessionID)
-        const task = tasks.pop()
+        // chipmate_change start - 精简中断后，旧标记不应占用当前分享副本的新提问。
+        const task = colleagueSession(sessionID)
+          ? tasks.findLast((item) => item.type !== "compaction" || item.messageID === lastUser.id)
+          : tasks.pop()
+        // chipmate_change end
 
         if (task?.type === "subtask") {
           yield* handleSubtask({ task, model, lastUser, sessionID, session, msgs })
@@ -1639,6 +1746,13 @@ export const layer = Layer.effect(
             sessionID,
             auto: task.auto,
             overflow: task.overflow,
+            // chipmate_change start - bind waiting and cancellation to the active editor turn
+            rateLimitTurnID:
+              queued && !session.parentID && !isScheduledTurn(sessionID, queued) &&
+              (task.auto ? queued === input.rateLimitRetryFor : queued === task.messageID)
+                ? queued
+                : undefined,
+            // chipmate_change end
           })
           // chipmate_change start - compaction.process only returns "stop" after
           // setting ContextOverflowError on the summary message; surface as turn error
@@ -1651,24 +1765,24 @@ export const layer = Layer.effect(
         }
 
         // chipmate_change start - record the reported-usage decision without changing its inputs or threshold
-        const finished = lastFinished
+        const previousFinished = lastFinished && !colleagueAnchor([{ info: lastFinished }]) ? lastFinished : undefined
         const reportedTriggered =
-          finished && finished.summary !== true
+          previousFinished && previousFinished.summary !== true
             ? yield* Effect.gen(function* () {
                 const cfg = yield* config.get()
                 const usableTokens = usable({ cfg, model, outputTokenMax: flags.outputTokenMax })
-                const triggered = yield* compaction.isOverflow({ tokens: finished.tokens, model })
+                const triggered = yield* compaction.isOverflow({ tokens: previousFinished.tokens, model })
                 yield* Effect.logInfo(
                   "compaction_diag",
                   ChipMateCompactionDiagnostics.reportedUsage({
                     sessionID,
-                    messageID: finished.id,
-                    previousProviderID: finished.providerID,
-                    previousModelID: finished.modelID,
+                    messageID: previousFinished.id,
+                    previousProviderID: previousFinished.providerID,
+                    previousModelID: previousFinished.modelID,
                     currentProviderID: model.providerID,
                     currentModelID: model.id,
-                    tokens: finished.tokens,
-                    evaluatedTokens: ChipMateSessionOverflow.count(finished.tokens),
+                    tokens: previousFinished.tokens,
+                    evaluatedTokens: ChipMateSessionOverflow.count(previousFinished.tokens),
                     contextLimit: model.limit.context,
                     inputLimit: model.limit.input,
                     outputLimit: model.limit.output,
@@ -1764,6 +1878,7 @@ export const layer = Layer.effect(
             model,
             telemetry, // chipmate_change
             snapshotInitialization: input.snapshotInitialization, // chipmate_change
+            retryModelRateLimit: input.rateLimitRetryFor === lastUser.id, // chipmate_change
             // chipmate_change start
             billing: {
               baseURL: billingProvider.options.baseURL ?? model.api.url,
@@ -1792,6 +1907,7 @@ export const layer = Layer.effect(
             messages: msgs,
             promptOps,
             memoryCache, // chipmate_change
+            side: sideChatSource(session.metadata) ? { status, deliver: sideChatDelivery({ sessions, prompt, scope }) } : undefined, // chipmate_change
           }).pipe(
             Effect.provideService(Plugin.Service, plugin),
             Effect.provideService(Permission.Service, permission),
@@ -1800,6 +1916,7 @@ export const layer = Layer.effect(
             Effect.provideService(ToolRegistry.Service, registry),
             Effect.provideService(MCP.Service, mcp),
             Effect.provideService(Truncate.Service, truncate),
+            Effect.provideService(TurnChanges.Service, changes), // chipmate_change
             // chipmate_change start - SWE-Pruner (experimental)
             Effect.provideService(Config.Service, config),
             Effect.provideService(Provider.Service, provider),
@@ -1860,11 +1977,15 @@ export const layer = Layer.effect(
           }
           // chipmate_change end
           const system = ChipMateSessionPrompt.system({ agent, env, mem, instructions, mcpInstructions, skills }) // chipmate_change
+          if (sideChatSource(session.metadata)) system.push(sideChatBoundary) // chipmate_change - restore side boundary after compaction
           const format = lastUser.format ?? { type: "text" as const }
           if (format.type === "json_schema" && (!council || !UltraVerify.required(council))) {
             system.push(STRUCTURED_OUTPUT_SYSTEM_PROMPT)
           }
           if (council) system.push(UltraVerify.reminder(council)) // chipmate_change
+          const anchor = colleagueAnchor(msgs) // chipmate_change
+          const question = anchor ? msgs.find((message) => message.info.id === lastUser.id) : undefined // chipmate_change
+          const evidence = colleagueReplayProof(msgs, sessionID, lastUser.id) // chipmate_change
           const result = yield* handle.process({
             // chipmate_change start - keep Ask/Plan tool filtering hardened against session allows
             user: lastUser,
@@ -1873,6 +1994,17 @@ export const layer = Layer.effect(
             // chipmate_change end
             sessionID,
             parentSessionID: session.parentID,
+            // chipmate_change start - measure after provider and permission tool filtering
+            ...(evidence?.length ? { colleagueReplay: true } : {}),
+            ...(anchor || evidence ? {
+              colleagueContext: (input: ColleagueContextInput) => (evidence
+                ? withColleagueEvidence({ ...input, sessionID, evidence })
+                : withColleagueContext({
+                    ...input, sessionID, anchor: anchor!,
+                    query: question?.parts.filter((part) => part.type === "text").map((part) => part.text).join("\n") ?? "",
+                  })).pipe(Effect.provideService(Database.Service, database)),
+            } : {}),
+            // chipmate_change end
             system,
             messages: [
               ...modelMsgs,
@@ -1893,8 +2025,8 @@ export const layer = Layer.effect(
             // are skipped like in the isOverflow check above: their reported input reflects the
             // pre-compaction history, not the trimmed context of the next request.
             reportedContextTokens:
-              lastFinished && lastFinished.summary !== true
-                ? ChipMateSessionOverflow.count(lastFinished.tokens)
+              previousFinished && previousFinished.summary !== true
+                ? ChipMateSessionOverflow.count(previousFinished.tokens)
                 : undefined,
             // chipmate_change end
           })
@@ -1970,17 +2102,6 @@ export const layer = Layer.effect(
               overflow: !handle.message.finish && handle.compactError?.() !== undefined, // chipmate_change
             })
           }
-          // chipmate_change start — break out so a newer queued prompt can take over
-          // instead of starting another LLM step for the now-superseded turn. The
-          // current handle.process has fully drained (tokens + inline tool calls) by
-          // the time we get here, so nothing is cut off. The close reason is
-          // "superseded", not "interrupted": this is a deliberate queue handoff,
-          // not a premature stop, so clients must not flash an interruption warning.
-          if (ChipMateSessionPromptQueue.hasFollowup(sessionID) && !isScheduledTurn(sessionID, ChipMateSessionPromptQueue.active(sessionID))) {
-            closeReasons.set(sessionID, "superseded")
-            return "break" as const
-          }
-          // chipmate_change end
           // chipmate_change start - guard against providers that end the stream
           // without a terminal stop_reason (e.g. an Anthropic-style message_delta
           // with stop_reason: null followed immediately by message_stop). Without
@@ -2107,6 +2228,7 @@ export const layer = Layer.effect(
           input.sessionID,
           lastAssistant(input.sessionID).pipe(Effect.orDie),
           runLoop(input).pipe(
+            Effect.onExit((exit) => TurnRecovery.finish({ sessionID: input.sessionID, exit, sessions }).pipe(Effect.provideService(Database.Service, database))), // chipmate_change
             Effect.onExit((exit) => changes.complete(input.sessionID, exit, closeReasons.get(input.sessionID))),
             Effect.orDie,
           ), // chipmate_change
@@ -2115,6 +2237,7 @@ export const layer = Layer.effect(
           yield* ChipMateSession.publishTurnClose({
             sessionID: input.sessionID,
             parentID: session.parentID,
+            sourceMessageID: Exit.isSuccess(exit) ? exit.value.info.id : undefined,
             reason: ChipMateSessionPrompt.resolveCloseReason({
               sessionID: input.sessionID,
               closeReasons,
@@ -2495,6 +2618,7 @@ export const layer = Layer.effect(
             parts: [{ type: "text", text }, ...(input.parts ?? [])],
           }),
         )
+        conversationDiagnostic("user-created", { sessionID: input.sessionID, messageID: user.info.id, role: "user" })
         yield* sessions.touch(input.sessionID)
         const ctx = yield* InstanceState.context
         const completed = Date.now()
@@ -2757,12 +2881,14 @@ export type PromptInput = Omit<Schema.Schema.Type<typeof PromptInput>, "parts" |
   parts: PartInputUnion[]
   editorContext?: MessageV2.EditorContext
   ephemeralTools?: Record<string, boolean>
+  sideDelivery?: { source: SessionID; expected?: MessageID; accepted: Deferred.Deferred<boolean> }
 }
 // chipmate_change end
 
 export class LoopInput extends Schema.Class<LoopInput>("SessionPrompt.LoopInput")({
   sessionID: SessionID,
   snapshotInitialization: Schema.optional(Schema.Literal("wait")), // chipmate_change
+  rateLimitRetryFor: Schema.optional(MessageID), // chipmate_change
 }) {
   static readonly zod = zod(this)
 }
@@ -2852,6 +2978,8 @@ export const node = LayerNode.make({
     TurnChanges.node, // chipmate_change
     SessionStatus.node,
     Session.node,
+    Git.node, // chipmate_change
+    Project.node, // chipmate_change
     Agent.node,
     Provider.node,
     SessionProcessor.node,

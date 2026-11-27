@@ -1,3 +1,4 @@
+import type { AiOperation } from "./ai-audit.ts"
 import type { DiagnosticOperation } from "./diagnostics-repo.ts"
 import { parentPort, workerData } from "node:worker_threads"
 import type { AdminChange } from "./model.ts"
@@ -57,6 +58,7 @@ port.on("message", (msg: DbRequest) => {
 
 function execute(msg: DbRequest): unknown {
   switch (msg.op) {
+    case "aiAudit": return repo.aiAudit(msg.payload as AiOperation)
     case "administrators": return repo.administrators()
     case "isAdministrator": return repo.isAdministrator(String(msg.payload))
     case "changeAdministrator": return repo.changeAdministrator(msg.payload as AdminChange)
@@ -139,6 +141,8 @@ function execute(msg: DbRequest): unknown {
       const value = msg.payload as { hash: string; now: string }
       return repo.revokeAccessToken(value.hash, value.now)
     }
+    case "inspectRefreshToken":
+      return repo.inspectRefreshToken(msg.payload as AccessTokenLookup)
     case "rotateRefreshToken":
       return repo.rotateRefreshToken(msg.payload as RefreshTokenRotation)
     case "revokeTokenFamily": {
@@ -169,8 +173,10 @@ function execute(msg: DbRequest): unknown {
       return repo.startPublication(msg.payload as PublicationStart)
     case "getPublication":
       return repo.getPublication(msg.payload as PublicationLookup)
-    case "publications":
-      return repo.publications(String(msg.payload))
+    case "publications": {
+      const input = msg.payload as { ownerId: string; offset: number; limit: number }
+      return repo.publications(input.ownerId, input.offset, input.limit)
+    }
     case "putPublicationPatches":
       return repo.putPublicationPatches(msg.payload as PublicationPatchesInput)
     case "applyPublicationPatches":

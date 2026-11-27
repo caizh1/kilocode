@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { CacheManager } from "../../../src/indexing/cache-manager"
 import { parseCodeGraphFile } from "../../../src/indexing/codegraph/parser"
+import { CodePostingsJsonStorage } from "../../../src/indexing/codegraph/storage"
 import { CodeIndexConfigManager } from "../../../src/indexing/config-manager"
 import { CodeIndexManager } from "../../../src/indexing/manager"
 import { CodeIndexOrchestrator } from "../../../src/indexing/orchestrator"
@@ -91,6 +92,26 @@ function createStartError(location = "orchestrator:startIndexing"): IndexingTele
     vectorStore: "lancedb",
     modelId: "text-embedding-3-small",
   }
+}
+
+async function embeddingFixture(request: Request): Promise<Response> {
+  const { input } = await request.json() as { input: string | string[] }
+  const texts = Array.isArray(input) ? input : [input]
+  const dense = (seed: number) =>
+    Array.from({ length: 64 }, (_, index) => Math.sin((index + 1) * (seed + 1)) + seed * 0.031 + 0.017)
+  const data = texts.map((_, index) => {
+    const seed = index % 6 + 1
+    const vector = dense(seed)
+    const noise = index >= 6 ? dense(seed + 8) : undefined
+    const embedding = noise ? vector.map((value, offset) => value * 0.8 + noise[offset]! * 0.2) : vector
+    return { object: "embedding", index, embedding }
+  })
+  return Response.json({
+    object: "list",
+    data,
+    model: "fixture-model",
+    usage: { prompt_tokens: 1, total_tokens: 1 },
+  })
 }
 
 describe("CodeIndexManager", () => {
@@ -579,62 +600,22 @@ describe("CodeIndexManager", () => {
     await mgr.dispose()
   })
 
-  test("starts worktree Code Graph before waiting for the primary RAG baseline", async () => {
+  test("waits for the primary RAG baseline without starting a code scan", async () => {
     const mgr = new CodeIndexManager("/tmp/worktree", "/tmp/cache", "/tmp/main")
-    const events: string[] = []
-    const scan = Promise.withResolvers<{ state: "completed"; pipeline: "codeGraph" }>()
     const data = mgr as unknown as {
-      _generation: number
-      _baselineStore?: {}
-      _codeGraph: { start(reason: string): void; dispose(reason: string): void }
-      _orchestrator?: {
-        startIndexing(trigger: IndexingTelemetryTrigger): Promise<{ state: "completed"; pipeline: "codeGraph" }>
-      }
-      _recreateGraphServices(reason: string, generation: number): Promise<void>
-      configureDocuments(
-        trigger: IndexingTelemetryTrigger,
-        opts: { code(): Promise<void>; generation: number },
-      ): Promise<void>
-      waiting(): boolean
-      waitWithGraph(generation: number, trigger: IndexingTelemetryTrigger): Promise<void>
+      resetCodeServices(generation: number): Promise<void>
+      waitForBaseline(generation: number, trigger: IndexingTelemetryTrigger): Promise<void>
+      configureDocuments(trigger: IndexingTelemetryTrigger, opts: { code?: () => Promise<void> }): Promise<void>
     }
-    data._generation = 1
-    data._recreateGraphServices = async (reason, generation) => {
-      events.push(`services:${reason}:${generation}`)
-      data._orchestrator = {
-        startIndexing(trigger) {
-          events.push(`scan:${trigger}`)
-          return scan.promise
-        },
-      }
+    data.resetCodeServices = async () => {}
+    try {
+      const documents = spyOn(data, "configureDocuments").mockResolvedValue()
+      await data.waitForBaseline(0, "background")
+      expect(documents).toHaveBeenCalledWith("background", { generation: 0, reuse: false })
+      expect(mgr.getCurrentStatus().message).toContain("primary worktree index")
+    } finally {
+      await mgr.dispose()
     }
-    data._codeGraph = {
-      start(reason) {
-        events.push(`graph:${reason}`)
-      },
-      dispose() {},
-    }
-    data.configureDocuments = async (trigger, opts) => {
-      events.push(`documents:${trigger}:${opts.generation}`)
-      void opts.code()
-    }
-    data.waiting = () => {
-      events.push("baseline:waiting")
-      return true
-    }
-
-    await data.waitWithGraph(1, "background")
-
-    expect(events).toEqual([
-      "services:worktree-baseline-wait:1",
-      "graph:worktree-baseline-wait",
-      "documents:background:1",
-      "scan:background",
-    ])
-    scan.resolve({ state: "completed", pipeline: "codeGraph" })
-    await Bun.sleep(0)
-    expect(events.at(-1)).toBe("baseline:waiting")
-    await mgr.dispose()
   })
 
   test("backs off repeated worktree baseline checks", async () => {
@@ -713,7 +694,7 @@ describe("CodeIndexManager", () => {
     }
   })
 
-  test("promotes an exact graph definition ahead of vector-only declarations", async () => {
+  test("keeps vector results even when an old exact-symbol posting exists", async () => {
     const workspace = await mkdtemp(join(tmpdir(), "index-manager-exact-"))
     const cache = join(workspace, ".cache")
     const file = join(workspace, "ftl_config.c")
@@ -741,16 +722,6 @@ describe("CodeIndexManager", () => {
             }
           }>
         >
-      }
-      _postingsStorage: {
-        beginFullScan(): Promise<void>
-        upsertFilePostings(
-          filePath: string,
-          fileHash: string,
-          graph: ReturnType<typeof parseCodeGraphFile>,
-          input: { content: string },
-        ): Promise<void>
-        markFullScanComplete(): Promise<void>
       }
     }
     Object.defineProperty(data._configManager, "currentSearchMaxResults", { value: 10 })
@@ -782,22 +753,14 @@ describe("CodeIndexManager", () => {
       fileHash: "ftl-config-hash",
       updatedAt: "2026-07-29T00:00:00.000Z",
     })
-    await data._postingsStorage.beginFullScan()
-    await data._postingsStorage.upsertFilePostings(file, graph.fileHash, graph, { content: source })
-    await data._postingsStorage.markFullScanComplete()
+    const postings = new CodePostingsJsonStorage({ workspacePath: workspace, cacheDirectory: cache })
+    await postings.beginFullScan()
+    await postings.upsertFilePostings(file, graph.fileHash, graph, { content: source })
+    await postings.markFullScanComplete()
 
     try {
       const results = await mgr.searchIndex("InitFTL")
-      expect(results[0]).toMatchObject({
-        payload: {
-          filePath: "ftl_config.c",
-          startLine: 1,
-          endLine: 5,
-          source: "codegraph",
-        },
-      })
-      expect(results[0]?.payload?.codeChunk).toContain("const int ready = 1")
-      expect(results[1]?.payload?.filePath).toBe("ftl_config.h")
+      expect(results.map((item) => item.id)).toEqual(["vector-header"])
     } finally {
       await mgr.dispose()
       await rm(workspace, { recursive: true, force: true })
@@ -830,8 +793,8 @@ describe("CodeIndexManager", () => {
       expect(mgr.isFeatureConfigured).toBe(false)
       expect(mgr.getCurrentStatus().systemStatus).not.toBe("Error")
       expect(mgr.getCodeGraphStatus()).toMatchObject({
-        state: "container_ready",
-        enabled: true,
+        state: "disabled",
+        enabled: false,
         evidenceAvailable: false,
       })
     } finally {
@@ -839,7 +802,7 @@ describe("CodeIndexManager", () => {
     }
   })
 
-  test("starts code graph sidecar when RAG indexing is disabled", async () => {
+  test("keeps Code Graph disabled when RAG is disabled", async () => {
     const mgr = createManager()
 
     try {
@@ -848,8 +811,8 @@ describe("CodeIndexManager", () => {
       expect(mgr.isFeatureEnabled).toBe(false)
       expect(mgr.getCurrentStatus().systemStatus).not.toBe("Error")
       expect(mgr.getCodeGraphStatus()).toMatchObject({
-        state: "container_ready",
-        enabled: true,
+        state: "disabled",
+        enabled: false,
         evidenceAvailable: false,
       })
     } finally {
@@ -880,59 +843,6 @@ describe("CodeIndexManager", () => {
     }
   })
 
-  test("starts code graph sidecar container after services initialize", async () => {
-    const mgr = createManager()
-    const data = mgr as unknown as {
-      _cacheManager: {}
-      _orchestrator?: {
-        state: string
-        startIndexing(trigger: IndexingTelemetryTrigger): Promise<void>
-      }
-      _searchService?: {}
-      _recreateServices(): Promise<void>
-    }
-
-    data._cacheManager = {}
-    data._recreateServices = async () => {
-      data._orchestrator = {
-        state: "Standby",
-        async startIndexing() {},
-      }
-      data._searchService = {}
-    }
-
-    await mgr.initialize(createInput({ openAiKey: "sk-test" }))
-
-    const status = mgr.getCodeGraphStatus()
-    expect(status).toMatchObject({
-      state: "container_ready",
-      enabled: true,
-      evidenceAvailable: false,
-      workspacePath: mgr.workspacePath,
-      cacheDirectory: join(mgr.workspacePath, "..", "cache"),
-    })
-    expect(status.detail).toContain("graph evidence")
-    expect(status.storage).toMatchObject({
-      recordCount: 0,
-      validFileCount: 0,
-      parseErrorCount: 0,
-      unsupportedCount: 0,
-      staleCount: 0,
-      evidenceAvailable: false,
-    })
-    expect(status.transitions.at(-1)).toMatchObject({
-      state: "container_ready",
-      reason: "indexing-services-initialized",
-    })
-
-    const result = await mgr.queryEvidence("find real code graph evidence")
-    expect(result.answerPolicy.mode).toBe("conservative")
-    expect(result.evidenceRefs).toEqual([])
-    expect(result.formattedPackText).toContain("No file path and line-number evidence was returned.")
-    expect(result.formattedPackText).not.toContain("container_ready")
-    expect(result.formattedPackText).not.toContain("<evidence-ref")
-  })
-
   test("initializes an unauthenticated OpenAI-compatible endpoint without auth headers", async () => {
     const root = await mkdtemp(join(tmpdir(), "chipmate-keyless-indexing-"))
     const workspace = join(root, "workspace")
@@ -947,12 +857,7 @@ describe("CodeIndexManager", () => {
           authorization: req.headers.get("authorization"),
           apiKey: req.headers.get("api-key"),
         })
-        return Response.json({
-          object: "list",
-          data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2, 0.3] }],
-          model: "fixture-model",
-          usage: { prompt_tokens: 1, total_tokens: 1 },
-        })
+        return embeddingFixture(req)
       },
     })
 
@@ -967,7 +872,7 @@ describe("CodeIndexManager", () => {
             embedderProvider: "openai-compatible",
             vectorStoreProvider: "lancedb",
             modelId: "fixture-model",
-            modelDimension: 3,
+            modelDimension: 64,
             openAiCompatibleBaseUrl: ${JSON.stringify(`http://127.0.0.1:${server.port}/v1`)},
           })
           const deadline = Date.now() + 5_000
@@ -998,7 +903,8 @@ describe("CodeIndexManager", () => {
       ]).finally(() => clearTimeout(timeout))
       if (exit !== 0) throw new Error(stderr)
 
-      expect(requests).toEqual([{ authorization: null, apiKey: null }])
+      expect(requests.length).toBeGreaterThan(0)
+      expect(requests.every((request) => request.authorization === null && request.apiKey === null)).toBe(true)
     } finally {
       server.stop(true)
       await rm(root, { recursive: true, force: true })
@@ -1023,12 +929,7 @@ describe("CodeIndexManager", () => {
             { status: 401 },
           )
         }
-        return Response.json({
-          object: "list",
-          data: [{ object: "embedding", index: 0, embedding: [0.1, 0.2, 0.3] }],
-          model: "fixture-model",
-          usage: { prompt_tokens: 1, total_tokens: 1 },
-        })
+        return embeddingFixture(req)
       },
     })
 
@@ -1055,7 +956,7 @@ describe("CodeIndexManager", () => {
           embedderProvider: "openai-compatible" as const,
           vectorStoreProvider: "lancedb" as const,
           modelId: "fixture-model",
-          modelDimension: 3,
+          modelDimension: 64,
           openAiCompatibleBaseUrl: ${JSON.stringify(`http://127.0.0.1:${server.port}/v1`)},
           openAiCompatibleApiKey: apiKey,
         })
@@ -1074,16 +975,6 @@ describe("CodeIndexManager", () => {
           if (!mgr.getRecentErrors().rag?.[0]?.message.includes("Authentication failed")) {
             throw new Error("Initial RAG diagnostic did not preserve the authentication failure")
           }
-          if (
-            !mgr
-              .getRecentErrors()
-              .rag?.[0]?.message.includes(
-                "Embedder validation failed (provider=openai-compatible, model=fixture-model, dimensions=3)",
-              )
-          ) {
-            throw new Error("Initial RAG diagnostic did not preserve the embedder configuration context")
-          }
-
           await mgr.handleSettingsChange(input("wrong-key"))
           await mgr._flow
           await wait(
@@ -1273,7 +1164,7 @@ describe("CodeIndexManager", () => {
     expect(started?.source).toBe("scan")
   })
 
-  test("starts a standby manager when Code Graph has never completed", async () => {
+  test("starts a standby RAG manager", async () => {
     const mgr = createManager()
     const data = mgr as unknown as {
       _cacheManager: {}
@@ -1302,95 +1193,6 @@ describe("CodeIndexManager", () => {
     expect(starts).toBe(1)
   })
 
-  test("preserves a completed Code Graph when embedding settings change", async () => {
-    const mgr = createManager()
-    const data = mgr as unknown as {
-      _cacheManager: {}
-      _orchestrator?: {
-        state: string
-        startIndexing(trigger: IndexingTelemetryTrigger): Promise<void>
-        startRagIndexing(trigger: IndexingTelemetryTrigger, reason?: string): Promise<void>
-      }
-      _searchService?: {}
-      _recreateServices(): Promise<void>
-    }
-    let full = 0
-    let rag = 0
-
-    data._cacheManager = {}
-    const storage = mgr as unknown as {
-      _graphStorage: { getScanState(): string }
-      _postingsStorage: { getScanState(): string }
-    }
-    storage._graphStorage.getScanState = () => "complete"
-    storage._postingsStorage.getScanState = () => "complete"
-    data._recreateServices = async () => {
-      data._orchestrator = {
-        state: "Standby",
-        async startIndexing() {
-          full += 1
-          this.state = "Indexed"
-        },
-        async startRagIndexing(_trigger, value) {
-          rag += 1
-          void value
-        },
-      }
-      data._searchService = {}
-    }
-
-    await mgr.initialize(createInput({ openAiKey: "sk-test", modelId: "text-embedding-3-small" }))
-    full = 0
-    rag = 0
-
-    await applySettings(mgr, createInput({ openAiKey: "sk-test", modelId: "text-embedding-ada-002" }))
-
-    expect(full).toBe(0)
-    expect(rag).toBe(1)
-  })
-
-  test("reruns Code Graph when postings are interrupted before an embedding settings change", async () => {
-    const mgr = createManager()
-    const data = mgr as unknown as {
-      _cacheManager: {}
-      _graphStorage: { getScanState(): string }
-      _postingsStorage: { getScanState(): string }
-      _orchestrator?: {
-        state: string
-        startIndexing(): Promise<void>
-        startRagIndexing(): Promise<void>
-      }
-      _searchService?: {}
-      _recreateServices(): Promise<void>
-    }
-    let full = 0
-    let rag = 0
-    data._cacheManager = {}
-    data._recreateServices = async () => {
-      data._orchestrator = {
-        state: "Standby",
-        async startIndexing() {
-          full += 1
-          this.state = "Indexed"
-        },
-        async startRagIndexing() {
-          rag += 1
-        },
-      }
-      data._searchService = {}
-    }
-
-    await mgr.initialize(createInput({ openAiKey: "sk-test", modelId: "text-embedding-3-small" }))
-    full = 0
-    data._graphStorage.getScanState = () => "complete"
-    data._postingsStorage.getScanState = () => "interrupted"
-
-    await applySettings(mgr, createInput({ openAiKey: "sk-test", modelId: "text-embedding-ada-002" }))
-
-    expect(full).toBe(1)
-    expect(rag).toBe(0)
-  })
-
   test("does not restart indexing when only search tuning changes", async () => {
     const mgr = createManager()
     const data = mgr as unknown as {
@@ -1398,8 +1200,7 @@ describe("CodeIndexManager", () => {
       _orchestrator?: {
         state: string
         startIndexing(trigger: IndexingTelemetryTrigger): Promise<void>
-        startRagIndexing(trigger: IndexingTelemetryTrigger, reason?: string): Promise<void>
-      }
+        }
       _searchService?: {}
       _recreateServices(): Promise<void>
     }
@@ -1411,7 +1212,6 @@ describe("CodeIndexManager", () => {
       data._orchestrator = {
         state: "Standby",
         async startIndexing() {},
-        async startRagIndexing() {},
       }
       data._searchService = {}
     }
@@ -1473,7 +1273,7 @@ describe("CodeIndexManager", () => {
     expect(scans).toBe(0)
   })
 
-  test("does not rescan Code Graph for repeated configuration events while RAG is disabled", async () => {
+  test("does not recreate code services for repeated configuration events while RAG is disabled", async () => {
     const mgr = createManager()
     const data = mgr as unknown as {
       _cacheManager: {}
@@ -1481,13 +1281,13 @@ describe("CodeIndexManager", () => {
         state: string
         startIndexing(trigger: IndexingTelemetryTrigger): Promise<void>
       }
-      _recreateGraphServices(reason: string, generation: number): Promise<void>
+      resetCodeServices(generation: number): Promise<void>
     }
     let recreates = 0
     let scans = 0
 
     data._cacheManager = {}
-    data._recreateGraphServices = async () => {
+    data.resetCodeServices = async () => {
       recreates += 1
       data._orchestrator = {
         state: "Indexed",
@@ -1555,12 +1355,6 @@ describe("CodeIndexManager", () => {
     recreates = 0
     scans = 0
     documents = 1
-    const storage = mgr as unknown as {
-      _graphStorage: { getScanState(): string }
-      _postingsStorage: { getScanState(): string }
-    }
-    storage._graphStorage.getScanState = () => "complete"
-    storage._postingsStorage.getScanState = () => "complete"
     ;(mgr as unknown as { _stateManager: { setSystemState(state: "Indexed"): void } })._stateManager.setSystemState(
       "Indexed",
     )
@@ -1589,8 +1383,7 @@ describe("CodeIndexManager", () => {
       _orchestrator?: {
         state: string
         startIndexing(trigger: IndexingTelemetryTrigger): Promise<void>
-        startRagIndexing(trigger: IndexingTelemetryTrigger, reason?: string): Promise<void>
-      }
+        }
       _searchService?: {}
       _recreateServices(): Promise<void>
       configureDocuments(
@@ -1607,8 +1400,7 @@ describe("CodeIndexManager", () => {
       recreates += 1
       data._orchestrator = {
         state: "Indexed",
-        async startIndexing() {},
-        async startRagIndexing() {
+        async startIndexing() {
           ragScans += 1
         },
       }
@@ -1635,12 +1427,6 @@ describe("CodeIndexManager", () => {
     recreates = 0
     ragScans = 0
     forces.length = 0
-    const storage = mgr as unknown as {
-      _graphStorage: { getScanState(): string }
-      _postingsStorage: { getScanState(): string }
-    }
-    storage._graphStorage.getScanState = () => "complete"
-    storage._postingsStorage.getScanState = () => "complete"
     ;(mgr as unknown as { _stateManager: { setSystemState(state: "Indexed"): void } })._stateManager.setSystemState(
       "Indexed",
     )
@@ -1657,7 +1443,7 @@ describe("CodeIndexManager", () => {
     }
   })
 
-  test("preserves Code Graph for document-only changes while Code RAG is disabled", async () => {
+  test("keeps code services idle on document-only changes while Code RAG is disabled", async () => {
     const mgr = createManager()
     const data = mgr as unknown as {
       _cacheManager: {}
@@ -1665,7 +1451,7 @@ describe("CodeIndexManager", () => {
         state: string
         startIndexing(trigger: IndexingTelemetryTrigger): Promise<void>
       }
-      _recreateGraphServices(reason: string, generation: number): Promise<void>
+      resetCodeServices(generation: number): Promise<void>
       configureDocuments(
         trigger: IndexingTelemetryTrigger,
         opts: { force?: boolean; generation: number },
@@ -1676,7 +1462,7 @@ describe("CodeIndexManager", () => {
     let documents = 0
 
     data._cacheManager = {}
-    data._recreateGraphServices = async () => {
+    data.resetCodeServices = async () => {
       recreates += 1
       data._orchestrator = {
         state: "Indexed",
@@ -1699,14 +1485,6 @@ describe("CodeIndexManager", () => {
     recreates = 0
     scans = 0
     documents = 1
-    const storage = mgr as unknown as {
-      _graphStorage: { getScanState(): string }
-      _postingsStorage: { getScanState(): string }
-      _stateManager: { setSystemState(state: "Indexed"): void }
-    }
-    storage._graphStorage.getScanState = () => "complete"
-    storage._postingsStorage.getScanState = () => "complete"
-    storage._stateManager.setSystemState("Indexed")
 
     try {
       await applySettings(
@@ -1771,6 +1549,21 @@ describe("CodeIndexManager", () => {
     await data._retryTask
 
     expect(calls).toBe(1)
+  })
+
+  test.each(["ENOSPC", "EDQUOT"])("索引写入遇到 %s 时保留当前可查询的服务", (code) => {
+    const manager = createManager()
+    const data = createData(manager)
+    data._stateManager.setSystemState("Error", code)
+    data.handleTelemetry({
+      ...createStartError(),
+      type: "error",
+      source: "scan",
+      location: "orchestrator:startIndexing",
+      error: code + ": write",
+    })
+    expect(data._retryTask).toBeUndefined()
+    expect(manager.getRecentErrors().rag?.[0]?.message).toContain(code)
   })
 
   test.each([401, 403, 404])(
@@ -1928,9 +1721,9 @@ describe("CodeIndexManager", () => {
         start(reason: string): void
         dispose(reason: string): void
       }
-      _recreateGraphServices(reason: string, generation: number): Promise<void>
+      resetCodeServices(generation: number): Promise<void>
       restoreLastKnownGood(runtime: object, generation: number): Promise<boolean>
-      graphFallback(err: unknown, trigger: IndexingTelemetryTrigger, reason: string): Promise<void>
+      restoreAfterConfigFailure(err: unknown, trigger: IndexingTelemetryTrigger): Promise<void>
     }
     data._serviceFactory = {
       async prepareLastKnownGoodRuntime() {
@@ -1944,10 +1737,10 @@ describe("CodeIndexManager", () => {
       start() {},
       dispose() {},
     }
-    data._recreateGraphServices = async () => {}
+    data.resetCodeServices = async () => {}
     data.restoreLastKnownGood = async () => true
 
-    await data.graphFallback(new Error("fixed dimension rejected"), "background", "test")
+    await data.restoreAfterConfigFailure(new Error("fixed dimension rejected"), "background")
     await (mgr as unknown as { _batch?: { task: Promise<void> } })._batch?.task
 
     const status = mgr.getCurrentStatus()

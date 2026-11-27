@@ -1,10 +1,11 @@
+import { AiAudit, type AiOperation } from "./ai-audit.ts"
 import { diagnostics, type DiagnosticOperation } from "./diagnostics-repo.ts"
 import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import { DatabaseSync, type SQLInputValue } from "node:sqlite"
-import { gunzipSync } from "node:zlib"
-import { applySkillPatches, validateSkillArchive, type SkillSnapshot } from "@chipmate/skill-spec"
+import { applySkillPatches, readSkillArchive, type SkillSnapshot } from "@chipmate/skill-spec"
+import { validatePublicationArchive } from "./archives.ts"
 import { ExtensionRepo } from "./extension-repo.ts"
 import { administrators, changeAdministrator, hasIdentitySession, isAdministrator, revokeSubject } from "./admin-repo.ts"
 import type { AdminChange } from "./model.ts"
@@ -205,6 +206,8 @@ export class MarketRepo {
     this.extensions.repair()
   }
 
+  aiAudit(input: AiOperation) { return new AiAudit(this.db).execute(input) }
+
   diagnostics(input: DiagnosticOperation) { return diagnostics(this.db, input) }
 
   health(): MarketDbHealth {
@@ -382,10 +385,16 @@ export class MarketRepo {
 
   search(input: SearchInput = {}): SearchItem[] {
     const terms = tokens(input.q)
+    const query = input.q?.trim().slice(0, 256)
+    const substring = query && (/[\u3400-\u9fff]/u.test(query) || !terms)
     const values: SQLInputValue[] = []
     const where: string[] = ["s.status='published'"]
-    const join = terms ? "JOIN skill_search f ON f.id=s.id" : ""
-    if (terms) {
+    const join = terms && !substring ? "JOIN skill_search f ON f.id=s.id" : ""
+    if (substring) {
+      where.push("(s.id LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\' OR s.description LIKE ? ESCAPE '\\' OR s.tags_json LIKE ? ESCAPE '\\')")
+      const pattern = `%${query.replace(/[\\%_]/g, "\\$&")}%`
+      values.push(pattern, pattern, pattern, pattern)
+    } else if (terms) {
       where.push("skill_search MATCH ?")
       values.push(terms)
     }
@@ -407,7 +416,7 @@ export class MarketRepo {
       name: "s.name COLLATE NOCASE ASC",
       updated: "s.updated_at DESC",
     }[input.sort ?? "updated"]
-    const limit = Math.max(1, Math.min(100, input.limit ?? 20))
+    const limit = Math.max(1, Math.min(101, input.limit ?? 20))
     const offset = Math.max(0, input.offset ?? 0)
     values.push(limit, offset)
     const rows = this.db
@@ -469,7 +478,8 @@ export class MarketRepo {
 
   release(id: string, revision?: number) {
     const releases = this.releases(id)
-    return revision ? releases.find((release) => release.revision === revision) : releases[0]
+    const current = revision ?? (this.db.prepare("SELECT latest_revision FROM skills WHERE id=?").get(id) as { latest_revision?: number } | undefined)?.latest_revision
+    return releases.find((release) => release.revision === current)
   }
 
   categories(): CategoryItem[] {
@@ -884,7 +894,15 @@ export class MarketRepo {
       .run(now, hash).changes > 0
   }
 
+  inspectRefreshToken(input: AccessTokenLookup): RefreshTokenResult {
+    return this.refreshToken(input)
+  }
+
   rotateRefreshToken(input: RefreshTokenRotation): RefreshTokenResult {
+    return this.refreshToken(input, input)
+  }
+
+  private refreshToken(input: AccessTokenLookup, rotation?: RefreshTokenRotation): RefreshTokenResult {
     this.db.exec("BEGIN IMMEDIATE")
     try {
       const row = this.db
@@ -903,17 +921,27 @@ export class MarketRepo {
       }
       if (row.revoked_at || row.current_revision !== row.auth_revision) return this.refreshDone("revoked")
       if (row.expires_at <= input.now || row.family_expires_at <= input.now) return this.refreshDone("expired")
+      const identity = this.db.prepare("SELECT user_id FROM external_identities WHERE source_id='ldap' AND subject=?").get(row.subject) as { user_id: string } | undefined
+      if (!identity || identity.user_id !== row.user_id) return this.refreshDone("revoked")
+      if (!rotation) {
+        this.db.exec("COMMIT")
+        return { state: "ok", token: mapAccessToken({ ...row, expires_at: row.expires_at }) }
+      }
+      if (rotation.subject !== row.subject || rotation.userId !== row.user_id || rotation.authRevision !== row.auth_revision)
+        return this.refreshDone("revoked")
+      const isAdmin = this.isAdministrator(row.subject)
+      this.db.prepare("UPDATE token_families SET is_admin=? WHERE id=?").run(isAdmin ? 1 : 0, row.family_id)
       this.db.prepare("UPDATE refresh_tokens SET consumed_at=? WHERE hash=?").run(input.now, input.hash)
       this.db
         .prepare("INSERT INTO access_tokens(hash,family_id,expires_at,created_at) VALUES(?,?,?,?)")
-        .run(input.nextAccessHash, row.family_id, input.nextAccessExpiresAt, input.now)
+        .run(rotation.nextAccessHash, row.family_id, rotation.nextAccessExpiresAt, input.now)
       this.db
         .prepare("INSERT INTO refresh_tokens(hash,family_id,expires_at,created_at) VALUES(?,?,?,?)")
-        .run(input.nextRefreshHash, row.family_id, input.nextRefreshExpiresAt, input.now)
+        .run(rotation.nextRefreshHash, row.family_id, rotation.nextRefreshExpiresAt, input.now)
       this.db.exec("COMMIT")
       return {
         state: "ok",
-        token: mapAccessToken({ ...row, expires_at: input.nextAccessExpiresAt }),
+        token: mapAccessToken({ ...row, is_admin: isAdmin ? 1 : 0, expires_at: rotation.nextAccessExpiresAt }),
       }
     } catch (err) {
       this.db.exec("ROLLBACK")
@@ -1107,7 +1135,7 @@ export class MarketRepo {
       return this.publicationItem(existing.run_id)!
     }
 
-    const snapshot = validateSkillArchive(bytes)
+    const snapshot = validatePublicationArchive(bytes)
     const now = new Date().toISOString()
     const reusable = snapshot.valid ? this.reusable(input.ownerId, snapshot) : undefined
     if (reusable) {
@@ -1182,12 +1210,12 @@ export class MarketRepo {
     return this.publicationItem(input.id)
   }
 
-  publications(ownerId: string) {
+  publications(ownerId: string, offset = 0, limit = 100) {
     const rows = this.db
-      .prepare("SELECT id FROM publication_runs WHERE owner_id=? ORDER BY created_at DESC,id DESC LIMIT 100")
-      .all(ownerId) as unknown as Array<{ id: string }>
+      .prepare("SELECT id FROM publication_runs WHERE owner_id=? ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?")
+      .all(ownerId, Math.max(1, Math.min(101, limit)), Math.max(0, offset)) as unknown as Array<{ id: string }>
     return rows.flatMap((row) => {
-      const item = this.publicationItem(row.id)
+      const item = this.publicationItem(row.id, true)
       return item ? [item] : []
     })
   }
@@ -1738,10 +1766,11 @@ export class MarketRepo {
     return row ? this.publicationItem(row.id) : undefined
   }
 
-  private publicationItem(id: string): PublicationItem | undefined {
+  private publicationItem(id: string, summary = false): PublicationItem | undefined {
+    const fields = summary ? "NULL AS report_json,'[]' AS patches_json" : "report_json,patches_json"
     const row = this.db
       .prepare(
-        `SELECT id,owner_id,skill_id,status,stage,report_json,patches_json,result_revision,created_at,updated_at,source_sha256,previous_status,previous_revision
+        `SELECT id,owner_id,skill_id,status,stage,${fields},result_revision,created_at,updated_at,source_sha256,previous_status,previous_revision
          FROM publication_runs WHERE id=?`,
       )
       .get(id) as unknown as PublicationRow | undefined
@@ -1973,53 +2002,7 @@ function mapAccessToken(row: AccessTokenRow): AccessTokenItem {
 }
 
 function entries(file: string | Buffer): TarEntry[] {
-  const raw = gunzipSync(typeof file === "string" ? readFileSync(file) : file)
-  const found: TarEntry[] = []
-  const state = { offset: 0, path: "" }
-  while (state.offset + 512 <= raw.length) {
-    const header = raw.subarray(state.offset, state.offset + 512)
-    if (header.every((value) => value === 0)) break
-    const name = field(header, 0, 100)
-    const prefix = field(header, 345, 155)
-    const size = Number.parseInt(field(header, 124, 12).trim() || "0", 8) || 0
-    const type = String.fromCharCode(header[156] ?? 0)
-    const start = state.offset + 512
-    const data = raw.subarray(start, start + size)
-    const path = state.path || [prefix, name].filter(Boolean).join("/")
-    state.path = ""
-    if (type === "x") state.path = pax(data)
-    if (type === "L") state.path = data.toString("utf8").replace(/\0.*$/s, "").trim()
-    if (type === "0" || type === "\0" || type === "") {
-      const safe = safePath(path)
-      if (safe) found.push({ path: safe, data: Buffer.from(data) })
-    }
-    state.offset = start + Math.ceil(size / 512) * 512
-  }
-  const roots = new Set(found.map((entry) => entry.path.split("/")[0]))
-  if (roots.size !== 1 || found.some((entry) => !entry.path.includes("/"))) return found
-  return found.map((entry) => ({ path: entry.path.slice(entry.path.indexOf("/") + 1), data: entry.data }))
-}
-
-function field(value: Buffer, start: number, size: number) {
-  return value
-    .subarray(start, start + size)
-    .toString("utf8")
-    .replace(/\0.*$/s, "")
-    .trim()
-}
-
-function pax(value: Buffer) {
-  const line = value
-    .toString("utf8")
-    .split("\n")
-    .find((item) => item.includes(" path="))
-  return line?.slice(line.indexOf(" path=") + 6) ?? ""
-}
-
-function safePath(value: string) {
-  const path = value.replaceAll("\\", "/").replace(/^\.\//, "")
-  if (!path || path.startsWith("/") || path.split("/").some((part) => part === "..")) return undefined
-  return path
+  return readSkillArchive(typeof file === "string" ? readFileSync(file) : file)
 }
 
 function fileItem(entry: TarEntry): FileItem {

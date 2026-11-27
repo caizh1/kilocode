@@ -1,3 +1,5 @@
+import { AiRequestsPage } from "./routes/ai-requests"
+import { localStore, sessionStore } from "./storage"
 import {
   ArrowRight,
   BookOpenText,
@@ -8,20 +10,14 @@ import {
   FunnelSimple,
   Heart,
   MagnifyingGlass,
-  Monitor,
-  Moon,
   Package,
   Pause,
   Play,
   ShieldCheck,
   Sparkle,
-  SquaresFour,
-  Sun,
-  UploadSimple,
   UserCircle,
   X,
   Wrench,
-  Key,
 } from "@phosphor-icons/react"
 import type { MarketCapabilities, MarketUser, SkillSummary } from "@chipmate/market-contracts"
 import {
@@ -33,7 +29,6 @@ import {
   useState,
   type FormEvent,
   type PointerEvent as Pointer,
-  type ReactNode,
 } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { compact, icon, InlineError, mutate, request, Skeleton, useApi } from "./shared"
@@ -41,8 +36,10 @@ import { image, repair } from "./icons"
 import { track } from "./analytics"
 import { adminChanged, useAdminAccess } from "./admin-access"
 import { RiskBadge } from "./risk"
-import { next, previous, query, type Theme } from "./state"
+import { previous, query, type Theme } from "./state"
+import { Header } from "./header"
 import "./styles.css"
+import "./header.css"
 
 declare global {
   interface Window {
@@ -94,12 +91,12 @@ collectVitals()
 
 function App() {
   const [theme, setTheme] = useState<Theme>(() => {
-    const saved = localStorage.getItem("chipmate-market-theme")
+    const saved = localStore.getItem("chipmate-market-theme")
     return saved === "light" || saved === "dark" ? saved : "system"
   })
   const [path, setPath] = useState(() => `${location.pathname}${location.search}`)
   const [user, setUser] = useState<MarketUser>()
-  const [csrf, setCsrf] = useState(() => sessionStorage.getItem("chipmate-market-csrf") ?? "")
+  const [csrf, setCsrf] = useState(() => sessionStore.getItem("chipmate-market-csrf") ?? "")
   const admin = useAdminAccess(user?.id, csrf, path)
   const [login, setLogin] = useState(() => location.pathname === "/login")
   const [catalogSync, setCatalogSync] = useState(0)
@@ -107,7 +104,35 @@ function App() {
   const [meSync, setMeSync] = useState(0)
   const [analyticsSync, setAnalyticsSync] = useState(0)
   const waiters = useRef<Array<(value: { user: MarketUser; csrf: string } | undefined) => void>>([])
+  const channel = useRef<BroadcastChannel | undefined>(undefined)
+  const identity = useRef(0)
   const capabilities = useApi<MarketCapabilities>("/api/v1/capabilities")
+
+  useEffect(() => {
+    const clear = () => {
+      identity.current++
+      sessionStore.removeItem("chipmate-market-csrf")
+      sessionStore.removeItem("chipmate-market-session-active")
+      setCsrf("")
+      setUser(undefined)
+    }
+    const invalid = () => { clear(); setLogin(true) }
+    addEventListener("chipmate-market-auth-invalid", invalid)
+    const current = typeof BroadcastChannel === "undefined" ? undefined : new BroadcastChannel("chipmate-market-auth")
+    channel.current = current
+    if (current) current.onmessage = (event: MessageEvent) => {
+      const data = event.data
+      if (data?.type === "signed-out") { clear(); return }
+      if (data?.type !== "signed-in" || typeof data.user?.id !== "string" || typeof data.csrf !== "string") return
+      identity.current++
+      sessionStore.setItem("chipmate-market-csrf", data.csrf)
+      sessionStore.setItem("chipmate-market-session-active", "1")
+      setCsrf(data.csrf)
+      setUser(data.user)
+      setMeSync((value) => value + 1)
+    }
+    return () => { current?.close(); removeEventListener("chipmate-market-auth-invalid", invalid) }
+  }, [])
 
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)")
@@ -121,8 +146,8 @@ function App() {
   }, [theme])
 
   useEffect(() => {
-    if (theme === "system") localStorage.removeItem("chipmate-market-theme")
-    else localStorage.setItem("chipmate-market-theme", theme)
+    if (theme === "system") localStore.removeItem("chipmate-market-theme")
+    else localStore.setItem("chipmate-market-theme", theme)
   }, [theme])
 
   useEffect(() => {
@@ -136,22 +161,29 @@ function App() {
   }, [csrf, user])
 
   useEffect(() => {
-    if (sessionStorage.getItem("chipmate-market-session-active") === "1") {
+    const current = identity.current
+    if (sessionStore.getItem("chipmate-market-session-active") === "1") {
       request<MarketUser>("/api/v1/auth/me")
-        .then(setUser)
+        .then((value) => { if (identity.current === current) setUser(value) })
         .catch(() => {
-          sessionStorage.removeItem("chipmate-market-session-active")
+          if (identity.current !== current) return
+          sessionStore.removeItem("chipmate-market-session-active")
           setUser(undefined)
         })
     }
-    const version = sessionStorage.getItem("chipmate-market-catalog-version") ?? ""
+    const version = sessionStore.getItem("chipmate-market-catalog-version") ?? ""
     const stream = new EventSource(
       `/api/v1/market/stream${version ? `?catalogVersion=${encodeURIComponent(version)}` : ""}`,
     )
+    stream.addEventListener("open", () => {
+      setCatalogSync((value) => value + 1)
+      setDetailSync((value) => value + 1)
+      setMeSync((value) => value + 1)
+    })
     stream.addEventListener("catalog.invalidated", (event) => {
       const data = JSON.parse((event as MessageEvent<string>).data) as { catalogVersion?: unknown }
       if (typeof data.catalogVersion === "string")
-        sessionStorage.setItem("chipmate-market-catalog-version", data.catalogVersion)
+        sessionStore.setItem("chipmate-market-catalog-version", data.catalogVersion)
       setCatalogSync((value) => value + 1)
       setDetailSync((value) => value + 1)
     })
@@ -167,8 +199,10 @@ function App() {
   }, [])
 
   const signedIn = (next: MarketUser, token: string) => {
-    sessionStorage.setItem("chipmate-market-csrf", token)
-    sessionStorage.setItem("chipmate-market-session-active", "1")
+    identity.current++
+    channel.current?.postMessage({ type: "signed-in", user: next, csrf: token })
+    sessionStore.setItem("chipmate-market-csrf", token)
+    sessionStore.setItem("chipmate-market-session-active", "1")
     setCsrf(token)
     setUser(next)
     setLogin(false)
@@ -186,10 +220,12 @@ function App() {
 
   const signOut = async () => {
     await mutate<{ ok: true }>("/api/v1/auth/session", "DELETE", undefined, csrf)
-    sessionStorage.removeItem("chipmate-market-csrf")
-    sessionStorage.removeItem("chipmate-market-session-active")
+    identity.current++
+    sessionStore.removeItem("chipmate-market-csrf")
+    sessionStore.removeItem("chipmate-market-session-active")
     setCsrf("")
     setUser(undefined)
+    channel.current?.postMessage({ type: "signed-out" })
     admin.clear()
     adminChanged()
   }
@@ -285,6 +321,8 @@ function App() {
     />
   ) : url.pathname === "/skills" ? (
     <Directory key={catalogSync} url={url} navigate={navigate} />
+  ) : url.pathname === "/ai-requests" ? (
+    <AiRequestsPage key={user?.id ?? "anonymous"} user={user} requestLogin={() => { void requestLogin("/ai-requests") }} />
   ) : url.pathname === "/status" ? (
     <StatusPage />
   ) : url.pathname === "/publish" ? (
@@ -299,7 +337,7 @@ function App() {
       signOut={() => void signOut()}
     />
   ) : url.pathname === "/analytics" ? (
-    <AnalyticsPage key={analyticsSync} user={user} requestLogin={() => requestLogin("/analytics")} />
+    <AnalyticsPage key={`${user?.id ?? "anonymous"}:${analyticsSync}`} user={user} requestLogin={() => requestLogin("/analytics")} />
   ) : (
     <Home key={catalogSync} navigate={navigate} />
   )
@@ -315,7 +353,6 @@ function App() {
         setTheme={setTheme}
         user={user}
         signIn={() => requestLogin(url.pathname === "/login" ? "/" : `${url.pathname}${url.search}`)}
-        signOut={() => void signOut()}
       />
       <div className="desktop-hint" role="note">
         建议使用宽度不低于 1024px 的桌面浏览器获得完整体验；当前仍可只读浏览。
@@ -334,96 +371,6 @@ function App() {
       <Footer navigate={navigate} />
       <LoginDialog open={login} close={closeLogin} signedIn={signedIn} />
     </div>
-  )
-}
-
-function Header(props: {
-  admin: boolean
-  path: string
-  extensions: boolean
-  navigate(path: string): void
-  theme: Theme
-  setTheme(value: Theme): void
-  user: MarketUser | undefined
-  signIn(): void
-  signOut(): void
-}) {
-  return (
-    <header className="topbar">
-      <button className="brand" onClick={() => props.navigate("/")} aria-label="返回首页">
-        <img src={icon} alt="" />
-        <span>
-          <strong>ChipMate Market</strong>
-          <small>团队可信赖的 AI 能力与开发工具市场</small>
-        </span>
-      </button>
-      <nav aria-label="主要导航">
-        <ThemeButton theme={props.theme} setTheme={props.setTheme} />
-        <NavButton
-          active={!props.path.startsWith("/extensions") && props.path !== "/status"}
-          onClick={() => props.navigate("/")}
-          icon={<SquaresFour />}
-        >
-          技能市场
-        </NavButton>
-        {props.extensions && (
-          <NavButton
-            active={props.path.startsWith("/extensions")}
-            onClick={() => props.navigate("/extensions")}
-            icon={<Code />}
-          >
-            VS Code 插件
-          </NavButton>
-        )}
-        <NavButton active={props.path === "/status"} onClick={() => props.navigate("/status")} icon={<ShieldCheck />}>
-          服务状态
-        </NavButton>
-        <NavButton active={props.path === "/diagnostics"} onClick={() => props.navigate("/diagnostics")} icon={<DownloadSimple />}>诊断日志</NavButton>
-        {props.admin && <NavButton active={props.path === "/admin/auth"} onClick={() => props.navigate("/admin/auth")} icon={<Key />}>
-          认证设置
-        </NavButton>}
-        {props.user && !props.path.startsWith("/extensions") && (
-          <NavButton
-            active={props.path === "/analytics"}
-            onClick={() => props.navigate("/analytics")}
-            icon={<FunnelSimple />}
-          >
-            分析
-          </NavButton>
-        )}
-        {props.extensions && props.path.startsWith("/extensions") && (
-          <NavButton
-            active={props.path === "/extensions/analytics"}
-            onClick={() => props.navigate("/extensions/analytics")}
-            icon={<FunnelSimple />}
-          >
-            分析
-          </NavButton>
-        )}
-        {props.user ? (
-          <button
-            className="glass-button account-button"
-            onClick={() => props.navigate(props.path.startsWith("/extensions") ? "/extensions/me" : "/me")}
-            title="打开个人工作台"
-          >
-            <UserCircle />
-            <span>{props.user.displayName}</span>
-          </button>
-        ) : (
-          <button className="glass-button account-button" onClick={props.signIn}>
-            <UserCircle />
-            <span>登录</span>
-          </button>
-        )}
-        <button
-          className="glass-button"
-          aria-label={props.path.startsWith("/extensions") ? "发布插件" : "发布技能"}
-          onClick={() => props.navigate(props.path.startsWith("/extensions") ? "/extensions/publish" : "/publish")}
-        >
-          <UploadSimple /> <span>{props.path.startsWith("/extensions") ? "发布插件" : "发布技能"}</span>
-        </button>
-      </nav>
-    </header>
   )
 }
 
@@ -511,30 +458,6 @@ function LoginDialog(props: { open: boolean; close(): void; signedIn(user: Marke
   )
 }
 
-function ThemeButton(props: { theme: Theme; setTheme(value: Theme): void }) {
-  const value = next(props.theme)
-  const label = props.theme === "system" ? "跟随系统" : props.theme === "dark" ? "深色" : "浅色"
-  return (
-    <button
-      className="theme-button"
-      onClick={() => props.setTheme(value)}
-      aria-label={`主题：${label}`}
-      title={`当前主题：${label}`}
-    >
-      {props.theme === "system" ? <Monitor /> : props.theme === "dark" ? <Moon /> : <Sun />}
-    </button>
-  )
-}
-
-function NavButton(props: { active: boolean; onClick(): void; icon: ReactNode; children: ReactNode }) {
-  return (
-    <button className={`nav-button ${props.active ? "active" : ""}`} onClick={props.onClick}>
-      {props.icon}
-      <span>{props.children}</span>
-    </button>
-  )
-}
-
 function Home(props: { navigate(path: string): void }) {
   const catalog = useApi<Catalog>("/api/v1/skills?sort=downloads&limit=10")
   const categories = useApi<Category[]>("/api/v1/categories")
@@ -558,6 +481,12 @@ function Home(props: { navigate(path: string): void }) {
             </h1>
             <p>从真实源码证据到高质量工程文档，让经过验证的技能成为团队可复用的能力。</p>
             <Search navigate={props.navigate} />
+            <div className="hero-browse">
+              <button className="browse-all-skills" onClick={() => props.navigate("/skills")}>
+                查看全部技能 <ArrowRight aria-hidden="true" />
+              </button>
+              <span>按分类浏览完整技能目录</span>
+            </div>
             <div className="quick-links" aria-label="热门搜索">
               <span>热门：</span>
               {["源码证据", "详细设计", "文档生成"].map((value) => (

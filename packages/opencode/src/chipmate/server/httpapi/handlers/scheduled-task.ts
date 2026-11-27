@@ -8,6 +8,7 @@ import { makeRuntime, TaskChanged } from "@/chipmate/scheduler/runtime"
 import { preview } from "@/chipmate/scheduler/time"
 import { Bus } from "@/bus"
 import type { SchedulerCommand } from "@opencode-ai/core/chipmate/scheduler/types"
+import { prepareCommand } from "@/chipmate/scheduler/binding"
 
 export const scheduledTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "scheduled-task", (handlers) =>
   Effect.gen(function* () {
@@ -38,6 +39,8 @@ export const scheduledTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "sche
           const client = clientFor(input.clientID, Instance.directory)
           // 活跃窗口通过每次检查延长自身的内存登记。
           client.expires = Date.now() + 30_000
+          const { HistoryMigrationMaintenance } = yield* Effect.promise(() => import("@/chipmate/history/maintenance"))
+          if (HistoryMigrationMaintenance.blocked()) return { state: yield* runtime.store.state(client.scope) }
           const claimed = yield* runtime.store.tick(client.scope, client.id)
           for (const value of claimed) yield* runtime.launch(client.scope, value)
           return { state: yield* runtime.store.state(client.scope) }
@@ -52,7 +55,12 @@ export const scheduledTaskHandlers = HttpApiBuilder.group(InstanceHttpApi, "sche
           const result = yield* Effect.gen(function* () {
             if (command.action === "preview") return { result: preview(command.definition!) }
             if (command.action === "list" || command.action === "runs") return {}
-            return { result: yield* runtime.store.command(client.scope, command) }
+            const previous =
+              command.action === "update"
+                ? (yield* runtime.store.tasks(client.scope)).find((task) => task.id === command.taskID)
+                : undefined
+            const prepared = yield* prepareCommand(client.scope, command, previous)
+            return { result: yield* runtime.store.command(client.scope, prepared) }
           }).pipe(Effect.catchCause((cause) => Effect.succeed({ error: String(cause) })))
           if (command.taskID)
             yield* Effect.promise(() => Bus.publish(Instance.current, TaskChanged, { taskID: command.taskID! }))

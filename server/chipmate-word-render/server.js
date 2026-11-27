@@ -1300,6 +1300,14 @@ async function handlePackageFile(request, response) {
     })
     return
   }
+  const removed = path.resolve(root, "runtimes/deepseek-harness")
+  if (target === removed || target.startsWith(`${removed}${path.sep}`)) {
+    sendJson(response, 404, {
+      ok: false,
+      issues: [{ severity: "error", code: "package-not-found", message: "Package file not found." }],
+    })
+    return
+  }
   const stat = await fsp.stat(target).catch(() => undefined)
   if (!stat || !stat.isFile()) {
     sendJson(response, 404, {

@@ -101,12 +101,8 @@ export function internalOfflineConfigContent(
         name: defaults.name,
         npm: defaults.npm,
         options: { baseURL: defaults.baseURL },
-        models: {
-          [defaults.modelID]: {
-            name: defaults.modelID,
-            reasoning: true,
-          },
-        },
+        // 模型在用户凭据对应的列表验证后保存；打包首选项不等于可用模型。
+        models: {},
       },
     },
   })

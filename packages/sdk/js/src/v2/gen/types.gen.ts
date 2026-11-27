@@ -94,13 +94,14 @@ export type Event =
   | EventServerConnected1
   | EventGlobalDisposed1
   | EventGlobalConfigUpdated1
+  | EventChipmateSkillRecoveryRequested
   | EventScheduledTaskChanged
   | EventScheduledRunChanged
   | EventServerInstanceDisposed
+  | EventSessionTurnChanges
   | EventSessionTurnOpen
   | EventSessionTurnClose
   | EventSessionQueueChanged
-  | EventSessionTurnChanges
   | EventSessionNetworkAsked
   | EventSessionNetworkReplied
   | EventSessionNetworkRejected
@@ -126,6 +127,7 @@ export type Event =
   | EventMemoryStatus1
   | EventMemoryUpdated1
   | EventMemoryError1
+  | EventPrAutopilotChanged1
   | EventDesignDocJobUpdated
   | EventIndexingStatus
   | EventIndexingWarning
@@ -264,6 +266,12 @@ export type InvalidRequestError = {
   message: string
   kind?: string
   field?: string
+}
+
+export type ConflictError = {
+  _tag: "ConflictError"
+  message: string
+  resource?: string
 }
 
 export type MoveSessionError = {
@@ -1236,6 +1244,31 @@ export type Prompt = {
   agents?: Array<PromptAgentAttachment>
 }
 
+export type AgentRequirementError = {
+  name: "AgentRequirementError"
+  data: {
+    message: string
+    agent: string
+    directory: string
+    state: "blocked" | "error"
+    skills: Array<{
+      name: string
+      status: "ready" | "missing" | "error"
+      reason?: "updating" | "incomplete" | "unavailable" | "recovery"
+      message?: string
+    }>
+    mcps: Array<{
+      name: string
+      status: "ready" | "missing" | "error"
+      message?: string
+    }>
+    vscode_extensions: Array<{
+      name: string
+      id: string
+    }>
+  }
+}
+
 export type Pty = {
   id: string
   title: string
@@ -1389,13 +1422,14 @@ export type GlobalEvent = {
   project?: string
   workspace?: string
   payload:
+    | EventChipmateSkillRecoveryRequested
     | EventScheduledTaskChanged
     | EventScheduledRunChanged
     | EventServerInstanceDisposed
+    | EventSessionTurnChanges
     | EventSessionTurnOpen
     | EventSessionTurnClose
     | EventSessionQueueChanged
-    | EventSessionTurnChanges
     | EventSessionNetworkAsked
     | EventSessionNetworkReplied
     | EventSessionNetworkRejected
@@ -1421,6 +1455,7 @@ export type GlobalEvent = {
     | EventMemoryStatus
     | EventMemoryUpdated
     | EventMemoryError
+    | EventPrAutopilotChanged
     | EventDesignDocJobUpdated
     | EventIndexingStatus
     | EventIndexingWarning
@@ -1996,6 +2031,7 @@ export type GlobalEvent = {
         type: "session.error"
         properties: {
           sessionID?: string
+          messageID?: string
           error?:
             | ProviderAuthError
             | UnknownError
@@ -2005,6 +2041,7 @@ export type GlobalEvent = {
             | ContextOverflowError
             | ContentFilterError
             | ApiError
+            | AgentRequirementError
         }
       }
     | {
@@ -3107,6 +3144,7 @@ export type Provider = {
 
 export type ExperimentalCapabilities = {
   backgroundSubagents: boolean
+  promptSubmissionStop?: true
 }
 
 export type ConsoleState = {
@@ -3838,12 +3876,6 @@ export type Session5 = {
   }
 }
 
-export type ConflictError = {
-  _tag: "ConflictError"
-  message: string
-  resource?: string
-}
-
 export type SessionBusyError = {
   _tag: "SessionBusyError"
   sessionID: string
@@ -3958,55 +3990,6 @@ export type Session7 = {
   }
 }
 
-export type TextPartInput = {
-  id?: string
-  type: "text"
-  text: string
-  synthetic?: boolean
-  ignored?: boolean
-  time?: {
-    start: number
-    end?: number
-  }
-  metadata?: {
-    [key: string]: unknown
-  }
-}
-
-export type FilePartInput = {
-  id?: string
-  type: "file"
-  mime: string
-  filename?: string
-  url: string
-  source?: FilePartSource
-}
-
-export type AgentPartInput = {
-  id?: string
-  type: "agent"
-  name: string
-  source?: {
-    value: string
-    start: number
-    end: number
-  }
-}
-
-export type SubtaskPartInput = {
-  id?: string
-  type: "subtask"
-  prompt: string
-  description: string
-  agent: string
-  model?: {
-    providerID: string
-    modelID: string
-  }
-  variant?: string
-  command?: string
-}
-
 export type Session8 = {
   id: string
   slug: string
@@ -4061,7 +4044,116 @@ export type Session8 = {
   }
 }
 
+export type TextPartInput = {
+  id?: string
+  type: "text"
+  text: string
+  synthetic?: boolean
+  ignored?: boolean
+  time?: {
+    start: number
+    end?: number
+  }
+  metadata?: {
+    [key: string]: unknown
+  }
+}
+
+export type FilePartInput = {
+  id?: string
+  type: "file"
+  mime: string
+  filename?: string
+  url: string
+  source?: FilePartSource
+}
+
+export type AgentPartInput = {
+  id?: string
+  type: "agent"
+  name: string
+  source?: {
+    value: string
+    start: number
+    end: number
+  }
+}
+
+export type SubtaskPartInput = {
+  id?: string
+  type: "subtask"
+  prompt: string
+  description: string
+  agent: string
+  model?: {
+    providerID: string
+    modelID: string
+  }
+  variant?: string
+  command?: string
+}
+
+export type CommandConflictError = {
+  _tag: "CommandConflictError"
+  code: "command_id_conflict" | "command_result_unknown"
+  message: string
+}
+
 export type Session9 = {
+  id: string
+  slug: string
+  projectID: string
+  workspaceID?: string
+  directory: string
+  path?: string
+  parentID?: string
+  summary?: {
+    additions: number
+    deletions: number
+    files: number
+    diffs?: Array<SnapshotSummaryFileDiff>
+  }
+  cost?: number
+  tokens?: {
+    input: number
+    output: number
+    reasoning: number
+    cache: {
+      read: number
+      write: number
+    }
+  }
+  share?: {
+    url: string
+  }
+  title: string
+  agent?: string
+  model?: {
+    id: string
+    providerID: string
+    variant?: string
+  }
+  version: string
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+    updated: number
+    compacting?: number
+    archived?: number
+  }
+  permission?: PermissionRuleset
+  revert?: {
+    messageID: string
+    partID?: string
+    snapshot?: string
+    diff?: string
+    workspace?: "restored" | "snapshots-disabled" | "unavailable"
+  }
+}
+
+export type Session10 = {
   id: string
   slug: string
   projectID: string
@@ -4794,6 +4886,7 @@ export type AgentRequirementResult = {
   skills: Array<{
     name: string
     status: "ready" | "missing" | "error"
+    reason?: "updating" | "incomplete" | "unavailable" | "recovery"
     message?: string
   }>
   mcps: Array<{
@@ -5481,6 +5574,16 @@ export type MoveSessionDestination = {
   directory: string
 }
 
+export type EventChipmateSkillRecoveryRequested = {
+  id: string
+  type: "chipmate.skill.recovery_requested"
+  properties: {
+    id: string
+    owner: string
+    scope: "project" | "global"
+  }
+}
+
 export type EventScheduledTaskChanged = {
   id: string
   type: "scheduled_task.changed"
@@ -5505,6 +5608,15 @@ export type EventServerInstanceDisposed = {
   }
 }
 
+export type EventSessionTurnChanges = {
+  id: string
+  type: "session.turn.changes"
+  properties: {
+    sessionID: string
+    messageID: string
+  }
+}
+
 export type EventSessionTurnOpen = {
   id: string
   type: "session.turn.open"
@@ -5520,6 +5632,7 @@ export type EventSessionTurnClose = {
     sessionID: string
     parentID?: string
     reason: "completed" | "error" | "interrupted" | "superseded"
+    sourceMessageID?: string
   }
 }
 
@@ -5529,15 +5642,8 @@ export type EventSessionQueueChanged = {
   properties: {
     sessionID: string
     queued: Array<string>
-  }
-}
-
-export type EventSessionTurnChanges = {
-  id: string
-  type: "session.turn.changes"
-  properties: {
-    sessionID: string
-    messageID: string
+    active?: string
+    revision?: number
   }
 }
 
@@ -5867,6 +5973,15 @@ export type EventMemoryError = {
       sources?: Array<string>
       files?: Array<string>
     }
+  }
+}
+
+export type EventPrAutopilotChanged = {
+  id: string
+  type: "pr_autopilot.changed"
+  properties: {
+    id: string
+    version: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
   }
 }
 
@@ -6520,6 +6635,7 @@ export type EventSessionError = {
   type: "session.error"
   properties: {
     sessionID?: string
+    messageID?: string
     error?:
       | ProviderAuthError
       | UnknownError
@@ -6529,6 +6645,7 @@ export type EventSessionError = {
       | ContextOverflowError
       | ContentFilterError
       | ApiError
+      | AgentRequirementError
   }
 }
 
@@ -9153,6 +9270,7 @@ export type SessionError = {
   location?: LocationRef
   data: {
     sessionID?: string
+    messageID?: string
     error?:
       | ProviderAuthError
       | UnknownError
@@ -9162,6 +9280,7 @@ export type SessionError = {
       | ContextOverflowError
       | ContentFilterError
       | ApiError
+      | AgentRequirementError
   }
 }
 
@@ -10497,6 +10616,7 @@ export type EventSessionError1 = {
   type: "session.error"
   properties: {
     sessionID?: string
+    messageID?: string
     error?:
       | ProviderAuthError
       | UnknownError
@@ -10506,6 +10626,7 @@ export type EventSessionError1 = {
       | ContextOverflowError
       | ContentFilterError
       | ApiError
+      | AgentRequirementError
   }
 }
 
@@ -11046,6 +11167,15 @@ export type EventMemoryError1 = {
   }
 }
 
+export type EventPrAutopilotChanged1 = {
+  id: string
+  type: "pr_autopilot.changed"
+  properties: {
+    id: string
+    version: number | "NaN" | "Infinity" | "-Infinity"
+  }
+}
+
 export type EventTuiToastShow22 = {
   id: string
   type: "tui.toast.show"
@@ -11113,6 +11243,10 @@ export type AuthRemoveErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type AuthRemoveError = AuthRemoveErrors[keyof AuthRemoveErrors]
@@ -11140,6 +11274,10 @@ export type AuthGetErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type AuthGetError = AuthGetErrors[keyof AuthGetErrors]
@@ -11167,6 +11305,10 @@ export type AuthSetErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type AuthSetError = AuthSetErrors[keyof AuthSetErrors]
@@ -11211,6 +11353,10 @@ export type AppLogErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type AppLogError = AppLogErrors[keyof AppLogErrors]
@@ -11240,6 +11386,10 @@ export type ExperimentalControlPlaneMoveSessionErrors = {
    * MoveSessionError | InvalidRequestError
    */
   400: MoveSessionError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalControlPlaneMoveSessionError =
@@ -11267,6 +11417,10 @@ export type GlobalHealthErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type GlobalHealthError = GlobalHealthErrors[keyof GlobalHealthErrors]
@@ -11295,6 +11449,10 @@ export type GlobalEventErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type GlobalEventError = GlobalEventErrors[keyof GlobalEventErrors]
@@ -11320,6 +11478,10 @@ export type GlobalConfigGetErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type GlobalConfigGetError = GlobalConfigGetErrors[keyof GlobalConfigGetErrors]
@@ -11345,6 +11507,10 @@ export type GlobalConfigUpdateErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type GlobalConfigUpdateError = GlobalConfigUpdateErrors[keyof GlobalConfigUpdateErrors]
@@ -11358,6 +11524,52 @@ export type GlobalConfigUpdateResponses = {
 
 export type GlobalConfigUpdateResponse = GlobalConfigUpdateResponses[keyof GlobalConfigUpdateResponses]
 
+export type GlobalProviderSaveData = {
+  body?: {
+    operation: string
+    providerID: string
+    config: Config
+    enable: boolean
+    credential:
+      | {
+          mode: "preserve"
+        }
+      | {
+          mode: "clear"
+        }
+      | {
+          mode: "set"
+          key: string
+          origin: string
+        }
+  }
+  path?: never
+  query?: never
+  url: "/global/provider"
+}
+
+export type GlobalProviderSaveErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type GlobalProviderSaveError = GlobalProviderSaveErrors[keyof GlobalProviderSaveErrors]
+
+export type GlobalProviderSaveResponses = {
+  /**
+   * Config
+   */
+  200: Config
+}
+
+export type GlobalProviderSaveResponse = GlobalProviderSaveResponses[keyof GlobalProviderSaveResponses]
+
 export type GlobalDisposeData = {
   body?: never
   path?: never
@@ -11370,6 +11582,10 @@ export type GlobalDisposeErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type GlobalDisposeError = GlobalDisposeErrors[keyof GlobalDisposeErrors]
@@ -11397,6 +11613,10 @@ export type GlobalUpgradeErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type GlobalUpgradeError = GlobalUpgradeErrors[keyof GlobalUpgradeErrors]
@@ -11428,6 +11648,15 @@ export type EventSubscribeData = {
   url: "/event"
 }
 
+export type EventSubscribeErrors = {
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type EventSubscribeError = EventSubscribeErrors[keyof EventSubscribeErrors]
+
 export type EventSubscribeResponses = {
   /**
    * Event stream
@@ -11452,6 +11681,10 @@ export type ConfigGetErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigGetError = ConfigGetErrors[keyof ConfigGetErrors]
@@ -11480,6 +11713,10 @@ export type ConfigUpdateErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigUpdateError = ConfigUpdateErrors[keyof ConfigUpdateErrors]
@@ -11508,6 +11745,10 @@ export type ConfigWarningsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigWarningsError = ConfigWarningsErrors[keyof ConfigWarningsErrors]
@@ -11540,6 +11781,10 @@ export type ConfigProvidersErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigProvidersError = ConfigProvidersErrors[keyof ConfigProvidersErrors]
@@ -11573,6 +11818,10 @@ export type ExperimentalCapabilitiesGetErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalCapabilitiesGetError =
@@ -11603,6 +11852,10 @@ export type ExperimentalConsoleGetErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
   /**
    * InternalServerError
    */
@@ -11635,6 +11888,10 @@ export type ExperimentalConsoleListOrgsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
   /**
    * InternalServerError
    */
@@ -11676,6 +11933,16 @@ export type ExperimentalConsoleSwitchOrgData = {
   url: "/experimental/console/switch"
 }
 
+export type ExperimentalConsoleSwitchOrgErrors = {
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type ExperimentalConsoleSwitchOrgError =
+  ExperimentalConsoleSwitchOrgErrors[keyof ExperimentalConsoleSwitchOrgErrors]
+
 export type ExperimentalConsoleSwitchOrgResponses = {
   /**
    * Switch success
@@ -11703,6 +11970,10 @@ export type ToolListErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ToolListError = ToolListErrors[keyof ToolListErrors]
@@ -11731,6 +12002,10 @@ export type ToolIdsErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ToolIdsError = ToolIdsErrors[keyof ToolIdsErrors]
@@ -11759,6 +12034,10 @@ export type WorktreeRemoveErrors = {
    * WorktreeError | InvalidRequestError
    */
   400: WorktreeError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type WorktreeRemoveError = WorktreeRemoveErrors[keyof WorktreeRemoveErrors]
@@ -11787,6 +12066,10 @@ export type WorktreeListErrors = {
    * WorktreeError | InvalidRequestError
    */
   400: WorktreeError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type WorktreeListError = WorktreeListErrors[keyof WorktreeListErrors]
@@ -11815,6 +12098,10 @@ export type WorktreeCreateErrors = {
    * WorktreeError | InvalidRequestError
    */
   400: WorktreeError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type WorktreeCreateError = WorktreeCreateErrors[keyof WorktreeCreateErrors]
@@ -11843,6 +12130,10 @@ export type WorktreeResetErrors = {
    * WorktreeError | InvalidRequestError
    */
   400: WorktreeError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type WorktreeResetError = WorktreeResetErrors[keyof WorktreeResetErrors]
@@ -11872,6 +12163,10 @@ export type WorktreeDiffErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type WorktreeDiffError = WorktreeDiffErrors[keyof WorktreeDiffErrors]
@@ -11901,6 +12196,10 @@ export type WorktreeDiffSummaryErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type WorktreeDiffSummaryError = WorktreeDiffSummaryErrors[keyof WorktreeDiffSummaryErrors]
@@ -11931,6 +12230,10 @@ export type WorktreeDiffFileErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type WorktreeDiffFileError = WorktreeDiffFileErrors[keyof WorktreeDiffFileErrors]
@@ -11953,6 +12256,7 @@ export type ExperimentalSessionListData = {
     projectID?: string
     worktrees?: boolean
     current?: "true" | "false"
+    cursorID?: string
     roots?: boolean | "true" | "false"
     start?: number
     cursor?: number
@@ -11968,6 +12272,10 @@ export type ExperimentalSessionListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalSessionListError = ExperimentalSessionListErrors[keyof ExperimentalSessionListErrors]
@@ -11998,6 +12306,10 @@ export type ExperimentalSessionBackgroundErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalSessionBackgroundError =
@@ -12028,6 +12340,10 @@ export type ExperimentalResourceListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalResourceListError = ExperimentalResourceListErrors[keyof ExperimentalResourceListErrors]
@@ -12060,6 +12376,10 @@ export type FindTextErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type FindTextError = FindTextErrors[keyof FindTextErrors]
@@ -12108,6 +12428,10 @@ export type FindFilesErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type FindFilesError = FindFilesErrors[keyof FindFilesErrors]
@@ -12137,6 +12461,10 @@ export type FindSymbolsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type FindSymbolsError = FindSymbolsErrors[keyof FindSymbolsErrors]
@@ -12166,6 +12494,10 @@ export type FileListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type FileListError = FileListErrors[keyof FileListErrors]
@@ -12195,6 +12527,10 @@ export type FileReadErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type FileReadError = FileReadErrors[keyof FileReadErrors]
@@ -12223,6 +12559,10 @@ export type FileStatusErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type FileStatusError = FileStatusErrors[keyof FileStatusErrors]
@@ -12251,6 +12591,10 @@ export type InstanceDisposeErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type InstanceDisposeError = InstanceDisposeErrors[keyof InstanceDisposeErrors]
@@ -12279,6 +12623,10 @@ export type PathGetErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PathGetError = PathGetErrors[keyof PathGetErrors]
@@ -12307,6 +12655,10 @@ export type VcsGetErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type VcsGetError = VcsGetErrors[keyof VcsGetErrors]
@@ -12335,6 +12687,10 @@ export type VcsStatusErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type VcsStatusError = VcsStatusErrors[keyof VcsStatusErrors]
@@ -12365,6 +12721,10 @@ export type VcsDiffErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type VcsDiffError = VcsDiffErrors[keyof VcsDiffErrors]
@@ -12393,6 +12753,10 @@ export type VcsDiffRawErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type VcsDiffRawError = VcsDiffRawErrors[keyof VcsDiffRawErrors]
@@ -12423,6 +12787,10 @@ export type VcsApplyErrors = {
    * VcsApplyError | InvalidRequestError
    */
   400: VcsApplyError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type VcsApplyError2 = VcsApplyErrors[keyof VcsApplyErrors]
@@ -12453,6 +12821,10 @@ export type CommandListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type CommandListError = CommandListErrors[keyof CommandListErrors]
@@ -12481,6 +12853,10 @@ export type AppAgentsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type AppAgentsError = AppAgentsErrors[keyof AppAgentsErrors]
@@ -12509,6 +12885,10 @@ export type AppSkillsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type AppSkillsError = AppSkillsErrors[keyof AppSkillsErrors]
@@ -12543,6 +12923,10 @@ export type LspStatusErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type LspStatusError = LspStatusErrors[keyof LspStatusErrors]
@@ -12571,6 +12955,10 @@ export type FormatterStatusErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type FormatterStatusError = FormatterStatusErrors[keyof FormatterStatusErrors]
@@ -12599,6 +12987,10 @@ export type McpStatusErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type McpStatusError = McpStatusErrors[keyof McpStatusErrors]
@@ -12632,6 +13024,10 @@ export type McpAddErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type McpAddError = McpAddErrors[keyof McpAddErrors]
@@ -12668,6 +13064,10 @@ export type McpAuthRemoveErrors = {
    * McpServerNotFoundError
    */
   404: McpServerNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type McpAuthRemoveError = McpAuthRemoveErrors[keyof McpAuthRemoveErrors]
@@ -12704,6 +13104,10 @@ export type McpAuthStartErrors = {
    * McpServerNotFoundError
    */
   404: McpServerNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type McpAuthStartError = McpAuthStartErrors[keyof McpAuthStartErrors]
@@ -12743,6 +13147,10 @@ export type McpAuthCallbackErrors = {
    * McpServerNotFoundError
    */
   404: McpServerNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type McpAuthCallbackError = McpAuthCallbackErrors[keyof McpAuthCallbackErrors]
@@ -12777,6 +13185,10 @@ export type McpAuthAuthenticateErrors = {
    * McpServerNotFoundError
    */
   404: McpServerNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type McpAuthAuthenticateError = McpAuthAuthenticateErrors[keyof McpAuthAuthenticateErrors]
@@ -12811,6 +13223,10 @@ export type McpConnectErrors = {
    * McpServerNotFoundError
    */
   404: McpServerNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type McpConnectError = McpConnectErrors[keyof McpConnectErrors]
@@ -12845,6 +13261,10 @@ export type McpDisconnectErrors = {
    * McpServerNotFoundError
    */
   404: McpServerNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type McpDisconnectError = McpDisconnectErrors[keyof McpDisconnectErrors]
@@ -12873,6 +13293,10 @@ export type ProjectListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ProjectListError = ProjectListErrors[keyof ProjectListErrors]
@@ -12901,6 +13325,10 @@ export type ProjectCurrentErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ProjectCurrentError = ProjectCurrentErrors[keyof ProjectCurrentErrors]
@@ -12929,6 +13357,10 @@ export type ProjectInitGitErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ProjectInitGitError = ProjectInitGitErrors[keyof ProjectInitGitErrors]
@@ -12967,6 +13399,10 @@ export type ProjectUpdateErrors = {
    * ProjectNotFoundError
    */
   404: ProjectNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ProjectUpdateError = ProjectUpdateErrors[keyof ProjectUpdateErrors]
@@ -12997,6 +13433,10 @@ export type ProjectDirectoriesErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ProjectDirectoriesError = ProjectDirectoriesErrors[keyof ProjectDirectoriesErrors]
@@ -13029,6 +13469,10 @@ export type ExperimentalProjectCopyGenerateNameErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalProjectCopyGenerateNameError =
@@ -13061,6 +13505,10 @@ export type PtyShellsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PtyShellsError = PtyShellsErrors[keyof PtyShellsErrors]
@@ -13093,6 +13541,10 @@ export type PtyListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PtyListError = PtyListErrors[keyof PtyListErrors]
@@ -13133,6 +13585,10 @@ export type PtyCreateErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PtyCreateError = PtyCreateErrors[keyof PtyCreateErrors]
@@ -13167,6 +13623,10 @@ export type PtyRemoveErrors = {
    * PtyNotFoundError
    */
   404: PtyNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PtyRemoveError = PtyRemoveErrors[keyof PtyRemoveErrors]
@@ -13201,6 +13661,10 @@ export type PtyGetErrors = {
    * PtyNotFoundError
    */
   404: PtyNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PtyGetError = PtyGetErrors[keyof PtyGetErrors]
@@ -13241,6 +13705,10 @@ export type PtyUpdateErrors = {
    * PtyNotFoundError
    */
   404: PtyNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PtyUpdateError = PtyUpdateErrors[keyof PtyUpdateErrors]
@@ -13279,6 +13747,10 @@ export type PtyConnectTokenErrors = {
    * PtyNotFoundError
    */
   404: PtyNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PtyConnectTokenError = PtyConnectTokenErrors[keyof PtyConnectTokenErrors]
@@ -13307,6 +13779,10 @@ export type QuestionListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type QuestionListError = QuestionListErrors[keyof QuestionListErrors]
@@ -13346,6 +13822,10 @@ export type QuestionReplyErrors = {
    * QuestionNotFoundError
    */
   404: QuestionNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type QuestionReplyError = QuestionReplyErrors[keyof QuestionReplyErrors]
@@ -13380,6 +13860,10 @@ export type QuestionRejectErrors = {
    * QuestionNotFoundError
    */
   404: QuestionNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type QuestionRejectError = QuestionRejectErrors[keyof QuestionRejectErrors]
@@ -13408,6 +13892,10 @@ export type PermissionListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PermissionListError = PermissionListErrors[keyof PermissionListErrors]
@@ -13446,6 +13934,10 @@ export type PermissionReplyErrors = {
    * PermissionNotFoundError
    */
   404: PermissionNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PermissionReplyError = PermissionReplyErrors[keyof PermissionReplyErrors]
@@ -13483,6 +13975,10 @@ export type PermissionSaveAlwaysRulesErrors = {
    * PermissionNotFoundError
    */
   404: PermissionNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PermissionSaveAlwaysRulesError = PermissionSaveAlwaysRulesErrors[keyof PermissionSaveAlwaysRulesErrors]
@@ -13520,6 +14016,10 @@ export type PermissionAllowEverythingErrors = {
    * PermissionNotFoundError
    */
   404: PermissionNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PermissionAllowEverythingError = PermissionAllowEverythingErrors[keyof PermissionAllowEverythingErrors]
@@ -13549,6 +14049,10 @@ export type ProviderListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ProviderListError = ProviderListErrors[keyof ProviderListErrors]
@@ -13584,6 +14088,10 @@ export type ProviderAuthErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ProviderAuthError2 = ProviderAuthErrors[keyof ProviderAuthErrors]
@@ -13624,6 +14132,10 @@ export type ProviderOauthAuthorizeErrors = {
    * ProviderAuthError | InvalidRequestError
    */
   400: ProviderAuthError1 | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ProviderOauthAuthorizeError = ProviderOauthAuthorizeErrors[keyof ProviderOauthAuthorizeErrors]
@@ -13660,6 +14172,10 @@ export type ProviderOauthCallbackErrors = {
    * ProviderAuthError | InvalidRequestError
    */
   400: ProviderAuthError1 | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ProviderOauthCallbackError = ProviderOauthCallbackErrors[keyof ProviderOauthCallbackErrors]
@@ -13694,6 +14210,10 @@ export type SessionListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionListError = SessionListErrors[keyof SessionListErrors]
@@ -13738,6 +14258,10 @@ export type SessionCreateErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionCreateError = SessionCreateErrors[keyof SessionCreateErrors]
@@ -13766,6 +14290,10 @@ export type SessionStatusErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionStatusError = SessionStatusErrors[keyof SessionStatusErrors]
@@ -13802,6 +14330,10 @@ export type SessionDeleteErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionDeleteError = SessionDeleteErrors[keyof SessionDeleteErrors]
@@ -13836,6 +14368,10 @@ export type SessionGetErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionGetError = SessionGetErrors[keyof SessionGetErrors]
@@ -13879,6 +14415,10 @@ export type SessionUpdateErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionUpdateError = SessionUpdateErrors[keyof SessionUpdateErrors]
@@ -13913,6 +14453,10 @@ export type SessionChildrenErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionChildrenError = SessionChildrenErrors[keyof SessionChildrenErrors]
@@ -13947,6 +14491,10 @@ export type SessionTodoErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionTodoError = SessionTodoErrors[keyof SessionTodoErrors]
@@ -13980,6 +14528,10 @@ export type SessionDiffErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionDiffError = SessionDiffErrors[keyof SessionDiffErrors]
@@ -13999,6 +14551,8 @@ export type SessionMessagesData = {
     sessionID: string
   }
   query?: {
+    ownOnly?: "true"
+    bodyLimit?: string
     directory?: string
     workspace?: string
     limit?: number
@@ -14016,6 +14570,10 @@ export type SessionMessagesErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionMessagesError = SessionMessagesErrors[keyof SessionMessagesErrors]
@@ -14077,6 +14635,10 @@ export type SessionPromptErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionPromptError = SessionPromptErrors[keyof SessionPromptErrors]
@@ -14092,6 +14654,54 @@ export type SessionPromptResponses = {
 }
 
 export type SessionPromptResponse = SessionPromptResponses[keyof SessionPromptResponses]
+
+export type SessionBodyChunkData = {
+  body?: never
+  path: {
+    sessionID: string
+    messageID: string
+    partID: string
+  }
+  query: {
+    directory?: string
+    workspace?: string
+    format?: "json" | "text" | "parts"
+    offset: string
+    limit: string
+  }
+  url: "/session/{sessionID}/message/{messageID}/part/{partID}/body"
+}
+
+export type SessionBodyChunkErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type SessionBodyChunkError = SessionBodyChunkErrors[keyof SessionBodyChunkErrors]
+
+export type SessionBodyChunkResponses = {
+  /**
+   * Success
+   */
+  200: {
+    text: string
+    total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    offset: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    next: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+  }
+}
+
+export type SessionBodyChunkResponse = SessionBodyChunkResponses[keyof SessionBodyChunkResponses]
 
 export type SessionDeleteMessageData = {
   body?: never
@@ -14116,9 +14726,9 @@ export type SessionDeleteMessageErrors = {
    */
   404: NotFoundError
   /**
-   * SessionBusyError
+   * SessionBusyError | ConflictError
    */
-  409: SessionBusyError
+  409: SessionBusyError | ConflictError
 }
 
 export type SessionDeleteMessageError = SessionDeleteMessageErrors[keyof SessionDeleteMessageErrors]
@@ -14154,6 +14764,10 @@ export type SessionMessageErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionMessageError = SessionMessageErrors[keyof SessionMessageErrors]
@@ -14212,6 +14826,46 @@ export type SessionForkResponses = {
 
 export type SessionForkResponse = SessionForkResponses[keyof SessionForkResponses]
 
+export type SessionSideChatData = {
+  body?: {
+    operationID?: string
+  }
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/side"
+}
+
+export type SessionSideChatErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type SessionSideChatError = SessionSideChatErrors[keyof SessionSideChatErrors]
+
+export type SessionSideChatResponses = {
+  /**
+   * 200
+   */
+  200: Session6
+}
+
+export type SessionSideChatResponse = SessionSideChatResponses[keyof SessionSideChatResponses]
+
 export type SessionAbortData = {
   body?: never
   path: {
@@ -14229,6 +14883,10 @@ export type SessionAbortErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionAbortError = SessionAbortErrors[keyof SessionAbortErrors]
@@ -14267,6 +14925,10 @@ export type SessionInitErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionInitError = SessionInitErrors[keyof SessionInitErrors]
@@ -14302,6 +14964,10 @@ export type SessionUnshareErrors = {
    */
   404: NotFoundError
   /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
    * InternalServerError
    */
   500: EffectHttpApiErrorInternalServerError
@@ -14313,7 +14979,7 @@ export type SessionUnshareResponses = {
   /**
    * Successfully unshared session
    */
-  200: Session7
+  200: Session8
 }
 
 export type SessionUnshareResponse = SessionUnshareResponses[keyof SessionUnshareResponses]
@@ -14340,6 +15006,10 @@ export type SessionShareErrors = {
    */
   404: NotFoundError
   /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
    * InternalServerError
    */
   500: EffectHttpApiErrorInternalServerError
@@ -14351,7 +15021,7 @@ export type SessionShareResponses = {
   /**
    * Successfully shared session
    */
-  200: Session6
+  200: Session7
 }
 
 export type SessionShareResponse = SessionShareResponses[keyof SessionShareResponses]
@@ -14381,6 +15051,10 @@ export type SessionSummarizeErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionSummarizeError = SessionSummarizeErrors[keyof SessionSummarizeErrors]
@@ -14439,6 +15113,10 @@ export type SessionPromptAsyncErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionPromptAsyncError = SessionPromptAsyncErrors[keyof SessionPromptAsyncErrors]
@@ -14451,6 +15129,96 @@ export type SessionPromptAsyncResponses = {
 }
 
 export type SessionPromptAsyncResponse = SessionPromptAsyncResponses[keyof SessionPromptAsyncResponses]
+
+export type SessionPromptSubmissionData = {
+  body?: never
+  path: {
+    sessionID: string
+    messageID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/prompt_async/{messageID}"
+}
+
+export type SessionPromptSubmissionErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type SessionPromptSubmissionError = SessionPromptSubmissionErrors[keyof SessionPromptSubmissionErrors]
+
+export type SessionPromptSubmissionResponses = {
+  /**
+   * Success
+   */
+  200: {
+    state: "missing" | "pending" | "saved" | "stopping" | "stopped" | "finished" | "failed" | "interrupted" | "conflict"
+    saved: boolean
+    stopBeforeIntake?: true
+    recoverable?: true
+  }
+}
+
+export type SessionPromptSubmissionResponse = SessionPromptSubmissionResponses[keyof SessionPromptSubmissionResponses]
+
+export type SessionStopPromptSubmissionData = {
+  body?: never
+  path: {
+    sessionID: string
+    messageID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/prompt_async/{messageID}/stop"
+}
+
+export type SessionStopPromptSubmissionErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type SessionStopPromptSubmissionError =
+  SessionStopPromptSubmissionErrors[keyof SessionStopPromptSubmissionErrors]
+
+export type SessionStopPromptSubmissionResponses = {
+  /**
+   * Success
+   */
+  200: {
+    state: "missing" | "pending" | "saved" | "stopping" | "stopped" | "finished" | "failed" | "interrupted" | "conflict"
+    saved: boolean
+    stopBeforeIntake?: true
+    recoverable?: true
+  }
+}
+
+export type SessionStopPromptSubmissionResponse =
+  SessionStopPromptSubmissionResponses[keyof SessionStopPromptSubmissionResponses]
 
 export type SessionCommandData = {
   body?: {
@@ -14489,6 +15257,10 @@ export type SessionCommandErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * CommandConflictError | ConflictError
+   */
+  409: CommandConflictError | ConflictError
 }
 
 export type SessionCommandError = SessionCommandErrors[keyof SessionCommandErrors]
@@ -14535,9 +15307,9 @@ export type SessionShellErrors = {
    */
   404: NotFoundError
   /**
-   * SessionBusyError
+   * SessionBusyError | ConflictError
    */
-  409: SessionBusyError
+  409: SessionBusyError | ConflictError
 }
 
 export type SessionShellError = SessionShellErrors[keyof SessionShellErrors]
@@ -14579,9 +15351,9 @@ export type SessionRevertErrors = {
    */
   404: NotFoundError
   /**
-   * SessionBusyError
+   * SessionBusyError | ConflictError
    */
-  409: SessionBusyError
+  409: SessionBusyError | ConflictError
 }
 
 export type SessionRevertError = SessionRevertErrors[keyof SessionRevertErrors]
@@ -14590,7 +15362,7 @@ export type SessionRevertResponses = {
   /**
    * Updated session
    */
-  200: Session8
+  200: Session9
 }
 
 export type SessionRevertResponse = SessionRevertResponses[keyof SessionRevertResponses]
@@ -14617,9 +15389,9 @@ export type SessionUnrevertErrors = {
    */
   404: NotFoundError
   /**
-   * SessionBusyError
+   * SessionBusyError | ConflictError
    */
-  409: SessionBusyError
+  409: SessionBusyError | ConflictError
 }
 
 export type SessionUnrevertError = SessionUnrevertErrors[keyof SessionUnrevertErrors]
@@ -14628,7 +15400,7 @@ export type SessionUnrevertResponses = {
   /**
    * Updated session
    */
-  200: Session9
+  200: Session10
 }
 
 export type SessionUnrevertResponse = SessionUnrevertResponses[keyof SessionUnrevertResponses]
@@ -14657,6 +15429,10 @@ export type PermissionRespondErrors = {
    * NotFoundError | PermissionNotFoundError
    */
   404: NotFoundError | PermissionNotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PermissionRespondError = PermissionRespondErrors[keyof PermissionRespondErrors]
@@ -14693,6 +15469,10 @@ export type PartDeleteErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PartDeleteError = PartDeleteErrors[keyof PartDeleteErrors]
@@ -14729,6 +15509,10 @@ export type PartUpdateErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PartUpdateError = PartUpdateErrors[keyof PartUpdateErrors]
@@ -14764,6 +15548,10 @@ export type SessionViewedErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SessionViewedError = SessionViewedErrors[keyof SessionViewedErrors]
@@ -14792,6 +15580,10 @@ export type SyncStartErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SyncStartError = SyncStartErrors[keyof SyncStartErrors]
@@ -14831,6 +15623,10 @@ export type SyncReplayErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SyncReplayError = SyncReplayErrors[keyof SyncReplayErrors]
@@ -14863,6 +15659,10 @@ export type SyncStealErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SyncStealError = SyncStealErrors[keyof SyncStealErrors]
@@ -14895,6 +15695,10 @@ export type SyncHistoryListErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SyncHistoryListError = SyncHistoryListErrors[keyof SyncHistoryListErrors]
@@ -14933,6 +15737,10 @@ export type TuiAppendPromptErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiAppendPromptError = TuiAppendPromptErrors[keyof TuiAppendPromptErrors]
@@ -14961,6 +15769,10 @@ export type TuiOpenHelpErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiOpenHelpError = TuiOpenHelpErrors[keyof TuiOpenHelpErrors]
@@ -14989,6 +15801,10 @@ export type TuiOpenSessionsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiOpenSessionsError = TuiOpenSessionsErrors[keyof TuiOpenSessionsErrors]
@@ -15017,6 +15833,10 @@ export type TuiOpenThemesErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiOpenThemesError = TuiOpenThemesErrors[keyof TuiOpenThemesErrors]
@@ -15045,6 +15865,10 @@ export type TuiOpenModelsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiOpenModelsError = TuiOpenModelsErrors[keyof TuiOpenModelsErrors]
@@ -15073,6 +15897,10 @@ export type TuiSubmitPromptErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiSubmitPromptError = TuiSubmitPromptErrors[keyof TuiSubmitPromptErrors]
@@ -15101,6 +15929,10 @@ export type TuiClearPromptErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiClearPromptError = TuiClearPromptErrors[keyof TuiClearPromptErrors]
@@ -15131,6 +15963,10 @@ export type TuiExecuteCommandErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiExecuteCommandError = TuiExecuteCommandErrors[keyof TuiExecuteCommandErrors]
@@ -15164,6 +16000,10 @@ export type TuiShowToastErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiShowToastError = TuiShowToastErrors[keyof TuiShowToastErrors]
@@ -15192,6 +16032,10 @@ export type TuiPublishErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiPublishError = TuiPublishErrors[keyof TuiPublishErrors]
@@ -15229,6 +16073,10 @@ export type TuiSelectSessionErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiSelectSessionError = TuiSelectSessionErrors[keyof TuiSelectSessionErrors]
@@ -15257,6 +16105,10 @@ export type TuiControlNextErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiControlNextError = TuiControlNextErrors[keyof TuiControlNextErrors]
@@ -15288,6 +16140,10 @@ export type TuiControlResponseErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiControlResponseError = TuiControlResponseErrors[keyof TuiControlResponseErrors]
@@ -15316,6 +16172,10 @@ export type ExperimentalWorkspaceAdapterListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalWorkspaceAdapterListError =
@@ -15350,6 +16210,10 @@ export type ExperimentalWorkspaceListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalWorkspaceListError = ExperimentalWorkspaceListErrors[keyof ExperimentalWorkspaceListErrors]
@@ -15384,6 +16248,10 @@ export type ExperimentalWorkspaceCreateErrors = {
    * WorkspaceCreateError | BadRequest | InvalidRequestError
    */
   400: WorkspaceCreateError | EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalWorkspaceCreateError =
@@ -15414,6 +16282,10 @@ export type ExperimentalWorkspaceSyncListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalWorkspaceSyncListError =
@@ -15444,6 +16316,10 @@ export type ExperimentalWorkspaceStatusErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalWorkspaceStatusError =
@@ -15476,6 +16352,10 @@ export type ExperimentalWorkspaceRemoveErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalWorkspaceRemoveError =
@@ -15514,6 +16394,10 @@ export type ExperimentalWorkspaceWarpErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ExperimentalWorkspaceWarpError = ExperimentalWorkspaceWarpErrors[keyof ExperimentalWorkspaceWarpErrors]
@@ -15556,6 +16440,10 @@ export type AgentBuilderPreviewErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type AgentBuilderPreviewError = AgentBuilderPreviewErrors[keyof AgentBuilderPreviewErrors]
@@ -15604,6 +16492,10 @@ export type AgentBuilderSaveErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type AgentBuilderSaveError = AgentBuilderSaveErrors[keyof AgentBuilderSaveErrors]
@@ -15637,6 +16529,10 @@ export type BackgroundProcessListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type BackgroundProcessListError = BackgroundProcessListErrors[keyof BackgroundProcessListErrors]
@@ -15671,6 +16567,10 @@ export type BackgroundProcessGetErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type BackgroundProcessGetError = BackgroundProcessGetErrors[keyof BackgroundProcessGetErrors]
@@ -15705,6 +16605,10 @@ export type BackgroundProcessLogsErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type BackgroundProcessLogsError = BackgroundProcessLogsErrors[keyof BackgroundProcessLogsErrors]
@@ -15739,6 +16643,10 @@ export type BackgroundProcessStopErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type BackgroundProcessStopError = BackgroundProcessStopErrors[keyof BackgroundProcessStopErrors]
@@ -15773,6 +16681,10 @@ export type BackgroundProcessRestartErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type BackgroundProcessRestartError = BackgroundProcessRestartErrors[keyof BackgroundProcessRestartErrors]
@@ -15804,6 +16716,10 @@ export type BackgroundProcessStopSessionErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type BackgroundProcessStopSessionError =
@@ -15840,6 +16756,10 @@ export type BranchNameGenerateErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type BranchNameGenerateError = BranchNameGenerateErrors[keyof BranchNameGenerateErrors]
@@ -15873,6 +16793,10 @@ export type TurnChangesGetErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TurnChangesGetError = TurnChangesGetErrors[keyof TurnChangesGetErrors]
@@ -15947,6 +16871,10 @@ export type TurnChangesMutateErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TurnChangesMutateError = TurnChangesMutateErrors[keyof TurnChangesMutateErrors]
@@ -16016,6 +16944,10 @@ export type TurnChangesDetailErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TurnChangesDetailError = TurnChangesDetailErrors[keyof TurnChangesDetailErrors]
@@ -16083,6 +17015,10 @@ export type TurnChangesExternalErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TurnChangesExternalError = TurnChangesExternalErrors[keyof TurnChangesExternalErrors]
@@ -16152,6 +17088,10 @@ export type ScheduledTaskRegisterErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ScheduledTaskRegisterError = ScheduledTaskRegisterErrors[keyof ScheduledTaskRegisterErrors]
@@ -16192,7 +17132,12 @@ export type ScheduledTaskRegisterResponses = {
           modelID: string
         }
         variant?: string
+        sessionMode?: "bound" | "new"
         sessionID?: string
+        resources?: {
+          files?: Array<string>
+          skills?: Array<string>
+        }
         timeoutMinutes: number
         id: string
         directory: string
@@ -16200,6 +17145,11 @@ export type ScheduledTaskRegisterResponses = {
         status: "enabled" | "paused" | "finished" | "deleted"
         nextAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
         createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        source?: {
+          sessionID: string
+          messageID: string
+        }
+        pauseReason?: string
       }>
       runs: Array<{
         directory: string
@@ -16245,8 +17195,17 @@ export type ScheduledTaskRegisterResponses = {
             modelID: string
           }
           variant?: string
+          sessionMode?: "bound" | "new"
           sessionID?: string
+          resources?: {
+            files?: Array<string>
+            skills?: Array<string>
+          }
           timeoutMinutes: number
+        }
+        source?: {
+          sessionID: string
+          messageID: string
         }
         missedCount?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
         missedThrough?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -16277,6 +17236,10 @@ export type ScheduledTaskTickErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ScheduledTaskTickError = ScheduledTaskTickErrors[keyof ScheduledTaskTickErrors]
@@ -16317,7 +17280,12 @@ export type ScheduledTaskTickResponses = {
           modelID: string
         }
         variant?: string
+        sessionMode?: "bound" | "new"
         sessionID?: string
+        resources?: {
+          files?: Array<string>
+          skills?: Array<string>
+        }
         timeoutMinutes: number
         id: string
         directory: string
@@ -16325,6 +17293,11 @@ export type ScheduledTaskTickResponses = {
         status: "enabled" | "paused" | "finished" | "deleted"
         nextAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
         createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        source?: {
+          sessionID: string
+          messageID: string
+        }
+        pauseReason?: string
       }>
       runs: Array<{
         directory: string
@@ -16370,8 +17343,17 @@ export type ScheduledTaskTickResponses = {
             modelID: string
           }
           variant?: string
+          sessionMode?: "bound" | "new"
           sessionID?: string
+          resources?: {
+            files?: Array<string>
+            skills?: Array<string>
+          }
           timeoutMinutes: number
+        }
+        source?: {
+          sessionID: string
+          messageID: string
         }
         missedCount?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
         missedThrough?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -16436,7 +17418,12 @@ export type ScheduledTaskCommandData = {
           modelID: string
         }
         variant?: string
+        sessionMode?: "bound" | "new"
         sessionID?: string
+        resources?: {
+          files?: Array<string>
+          skills?: Array<string>
+        }
         timeoutMinutes: number
       }
     }
@@ -16454,6 +17441,10 @@ export type ScheduledTaskCommandErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ScheduledTaskCommandError = ScheduledTaskCommandErrors[keyof ScheduledTaskCommandErrors]
@@ -16494,7 +17485,12 @@ export type ScheduledTaskCommandResponses = {
           modelID: string
         }
         variant?: string
+        sessionMode?: "bound" | "new"
         sessionID?: string
+        resources?: {
+          files?: Array<string>
+          skills?: Array<string>
+        }
         timeoutMinutes: number
         id: string
         directory: string
@@ -16502,6 +17498,11 @@ export type ScheduledTaskCommandResponses = {
         status: "enabled" | "paused" | "finished" | "deleted"
         nextAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
         createdAt: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+        source?: {
+          sessionID: string
+          messageID: string
+        }
+        pauseReason?: string
       }>
       runs: Array<{
         directory: string
@@ -16547,8 +17548,17 @@ export type ScheduledTaskCommandResponses = {
             modelID: string
           }
           variant?: string
+          sessionMode?: "bound" | "new"
           sessionID?: string
+          resources?: {
+            files?: Array<string>
+            skills?: Array<string>
+          }
           timeoutMinutes: number
+        }
+        source?: {
+          sessionID: string
+          messageID: string
         }
         missedCount?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
         missedThrough?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
@@ -16561,6 +17571,70 @@ export type ScheduledTaskCommandResponses = {
 }
 
 export type ScheduledTaskCommandResponse = ScheduledTaskCommandResponses[keyof ScheduledTaskCommandResponses]
+
+export type PrAutopilotCommandData = {
+  body?: {
+    op: string
+    autonomous?: boolean
+    connection?: string
+    client: string
+    device: string
+    profile: string
+    key?: string
+    id?: string
+    version?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    url?: string
+    token?: string
+    tokens?: {
+      [key: string]: string
+    }
+    policy?: unknown
+    run?: string
+    answer?: string
+    offset?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    source?: unknown
+    create?: unknown
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/pr-autopilot/command"
+}
+
+export type PrAutopilotCommandErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type PrAutopilotCommandError = PrAutopilotCommandErrors[keyof PrAutopilotCommandErrors]
+
+export type PrAutopilotCommandResponses = {
+  /**
+   * Success
+   */
+  200: {
+    bindings: Array<unknown>
+    preview?: unknown
+    account?: unknown
+    patch?: string
+    encoding?: string
+    offset?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    size?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    commit?: string
+    selected?: string
+    error?: string
+  }
+}
+
+export type PrAutopilotCommandResponse = PrAutopilotCommandResponses[keyof PrAutopilotCommandResponses]
 
 export type CommitMessageGenerateData = {
   body?: {
@@ -16585,6 +17659,10 @@ export type CommitMessageGenerateErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
   /**
    * CommitMessageNoChangesError
    */
@@ -16620,6 +17698,10 @@ export type ConfigOverlayErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigOverlayError = ConfigOverlayErrors[keyof ConfigOverlayErrors]
@@ -16659,9 +17741,9 @@ export type ConfigOverlayUpdateErrors = {
    */
   400: BadRequestError
   /**
-   * ConfigOverlayConflictError
+   * ConfigOverlayConflictError | ConflictError
    */
-  409: ConfigOverlayConflictError
+  409: ConfigOverlayConflictError | ConflictError
 }
 
 export type ConfigOverlayUpdateError = ConfigOverlayUpdateErrors[keyof ConfigOverlayUpdateErrors]
@@ -16690,6 +17772,10 @@ export type ConfigSourcesErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigSourcesError = ConfigSourcesErrors[keyof ConfigSourcesErrors]
@@ -16718,6 +17804,10 @@ export type ConfigEffectiveErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigEffectiveError = ConfigEffectiveErrors[keyof ConfigEffectiveErrors]
@@ -16747,6 +17837,10 @@ export type ConfigRulesErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigRulesError = ConfigRulesErrors[keyof ConfigRulesErrors]
@@ -16778,6 +17872,10 @@ export type ConfigRulesUpdateErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigRulesUpdateError = ConfigRulesUpdateErrors[keyof ConfigRulesUpdateErrors]
@@ -16806,6 +17904,10 @@ export type ConfigModelStateErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigModelStateError = ConfigModelStateErrors[keyof ConfigModelStateErrors]
@@ -16839,6 +17941,10 @@ export type ConfigModelStateUpdateErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ConfigModelStateUpdateError = ConfigModelStateUpdateErrors[keyof ConfigModelStateUpdateErrors]
@@ -16867,6 +17973,10 @@ export type TuiConfigGetErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiConfigGetError = TuiConfigGetErrors[keyof TuiConfigGetErrors]
@@ -16930,6 +18040,10 @@ export type TuiConfigUpdateErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiConfigUpdateError = TuiConfigUpdateErrors[keyof TuiConfigUpdateErrors]
@@ -16958,6 +18072,10 @@ export type TuiKeybindListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TuiKeybindListError = TuiKeybindListErrors[keyof TuiKeybindListErrors]
@@ -16991,9 +18109,9 @@ export type DesignDocListErrors = {
    */
   404: DesignDocNotFoundError
   /**
-   * DesignDocConflictError
+   * DesignDocConflictError | ConflictError
    */
-  409: DesignDocConflictError
+  409: DesignDocConflictError | ConflictError
 }
 
 export type DesignDocListError = DesignDocListErrors[keyof DesignDocListErrors]
@@ -17027,9 +18145,9 @@ export type DesignDocCreateErrors = {
    */
   404: DesignDocNotFoundError
   /**
-   * DesignDocConflictError
+   * DesignDocConflictError | ConflictError
    */
-  409: DesignDocConflictError
+  409: DesignDocConflictError | ConflictError
 }
 
 export type DesignDocCreateError = DesignDocCreateErrors[keyof DesignDocCreateErrors]
@@ -17065,9 +18183,9 @@ export type DesignDocGetErrors = {
    */
   404: DesignDocNotFoundError
   /**
-   * DesignDocConflictError
+   * DesignDocConflictError | ConflictError
    */
-  409: DesignDocConflictError
+  409: DesignDocConflictError | ConflictError
 }
 
 export type DesignDocGetError = DesignDocGetErrors[keyof DesignDocGetErrors]
@@ -17103,9 +18221,9 @@ export type DesignDocArtifactsErrors = {
    */
   404: DesignDocNotFoundError
   /**
-   * DesignDocConflictError
+   * DesignDocConflictError | ConflictError
    */
-  409: DesignDocConflictError
+  409: DesignDocConflictError | ConflictError
 }
 
 export type DesignDocArtifactsError = DesignDocArtifactsErrors[keyof DesignDocArtifactsErrors]
@@ -17142,9 +18260,9 @@ export type DesignDocArtifactErrors = {
    */
   404: DesignDocNotFoundError
   /**
-   * DesignDocConflictError
+   * DesignDocConflictError | ConflictError
    */
-  409: DesignDocConflictError
+  409: DesignDocConflictError | ConflictError
 }
 
 export type DesignDocArtifactError = DesignDocArtifactErrors[keyof DesignDocArtifactErrors]
@@ -17180,9 +18298,9 @@ export type DesignDocPauseErrors = {
    */
   404: DesignDocNotFoundError
   /**
-   * DesignDocConflictError
+   * DesignDocConflictError | ConflictError
    */
-  409: DesignDocConflictError
+  409: DesignDocConflictError | ConflictError
 }
 
 export type DesignDocPauseError = DesignDocPauseErrors[keyof DesignDocPauseErrors]
@@ -17218,9 +18336,9 @@ export type DesignDocResumeErrors = {
    */
   404: DesignDocNotFoundError
   /**
-   * DesignDocConflictError
+   * DesignDocConflictError | ConflictError
    */
-  409: DesignDocConflictError
+  409: DesignDocConflictError | ConflictError
 }
 
 export type DesignDocResumeError = DesignDocResumeErrors[keyof DesignDocResumeErrors]
@@ -17256,9 +18374,9 @@ export type DesignDocCancelErrors = {
    */
   404: DesignDocNotFoundError
   /**
-   * DesignDocConflictError
+   * DesignDocConflictError | ConflictError
    */
-  409: DesignDocConflictError
+  409: DesignDocConflictError | ConflictError
 }
 
 export type DesignDocCancelError = DesignDocCancelErrors[keyof DesignDocCancelErrors]
@@ -17295,9 +18413,9 @@ export type DesignDocRetryErrors = {
    */
   404: DesignDocNotFoundError
   /**
-   * DesignDocConflictError
+   * DesignDocConflictError | ConflictError
    */
-  409: DesignDocConflictError
+  409: DesignDocConflictError | ConflictError
 }
 
 export type DesignDocRetryError = DesignDocRetryErrors[keyof DesignDocRetryErrors]
@@ -17331,6 +18449,10 @@ export type EnhancePromptEnhanceErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type EnhancePromptEnhanceError = EnhancePromptEnhanceErrors[keyof EnhancePromptEnhanceErrors]
@@ -17345,6 +18467,59 @@ export type EnhancePromptEnhanceResponses = {
 }
 
 export type EnhancePromptEnhanceResponse = EnhancePromptEnhanceResponses[keyof EnhancePromptEnhanceResponses]
+
+export type PromptPredictionPredictData = {
+  body?: {
+    sessionID: string
+    sourceMessageID: string
+    model: {
+      providerID: string
+      modelID: string
+    }
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/prompt-prediction"
+}
+
+export type PromptPredictionPredictErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type PromptPredictionPredictError = PromptPredictionPredictErrors[keyof PromptPredictionPredictErrors]
+
+export type PromptPredictionPredictResponses = {
+  /**
+   * Success
+   */
+  200: {
+    sessionID: string
+    sourceMessageID: string
+    text: string
+    failure?: "stale" | "failed"
+    metrics?: {
+      contextMs: number
+      modelMs: number
+      firstTokenMs?: number
+      inputTokens?: number
+      outputTokens?: number
+      cachedInputTokens?: number
+      finishReason: string
+    }
+  }
+}
+
+export type PromptPredictionPredictResponse = PromptPredictionPredictResponses[keyof PromptPredictionPredictResponses]
 
 export type IndexingStatusData = {
   body?: never
@@ -17361,6 +18536,10 @@ export type IndexingStatusErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type IndexingStatusError = IndexingStatusErrors[keyof IndexingStatusErrors]
@@ -17389,6 +18568,10 @@ export type IndexingWarningsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type IndexingWarningsError = IndexingWarningsErrors[keyof IndexingWarningsErrors]
@@ -17423,6 +18606,10 @@ export type IndexingDocumentsDiagnosticsErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type IndexingDocumentsDiagnosticsError =
@@ -17453,6 +18640,10 @@ export type IndexingModelsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type IndexingModelsError = IndexingModelsErrors[keyof IndexingModelsErrors]
@@ -17481,6 +18672,10 @@ export type IndexingDocumentsRebuildErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type IndexingDocumentsRebuildError = IndexingDocumentsRebuildErrors[keyof IndexingDocumentsRebuildErrors]
@@ -17494,6 +18689,106 @@ export type IndexingDocumentsRebuildResponses = {
 
 export type IndexingDocumentsRebuildResponse =
   IndexingDocumentsRebuildResponses[keyof IndexingDocumentsRebuildResponses]
+
+export type IndexingStorageListData = {
+  body?: never
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/indexing/storage"
+}
+
+export type IndexingStorageListErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type IndexingStorageListError = IndexingStorageListErrors[keyof IndexingStorageListErrors]
+
+export type IndexingStorageListResponses = {
+  /**
+   * Success
+   */
+  200: {
+    projects: Array<{
+      workspace: string
+      home: string
+      root: string
+      custom?: string
+      phase: "ready" | "legacy" | "copying" | "verifying" | "waiting" | "blocked" | "cancelled" | "release" | "paused"
+      message?: string
+      copied: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      total: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      code: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      documents: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      released: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      releasedFrom?: string
+      crossVolume?: boolean
+      availableChange?: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      pendingDeletion?: boolean
+      used: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      revision: number
+      vectorDirectory?: string
+      remoteVectors?: boolean
+    }>
+    backup?: {
+      directory: string
+      bytes: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+    }
+  }
+}
+
+export type IndexingStorageListResponse = IndexingStorageListResponses[keyof IndexingStorageListResponses]
+
+export type IndexingStorageActionData = {
+  body?: {
+    action: "retry" | "cancel" | "delete" | "enable" | "location" | "project"
+    revision: number
+    location?: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/indexing/storage"
+}
+
+export type IndexingStorageActionErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type IndexingStorageActionError = IndexingStorageActionErrors[keyof IndexingStorageActionErrors]
+
+export type IndexingStorageActionResponses = {
+  /**
+   * Success
+   */
+  200:
+    | {
+        ok: true
+      }
+    | {
+        error: string
+      }
+}
+
+export type IndexingStorageActionResponse = IndexingStorageActionResponses[keyof IndexingStorageActionResponses]
 
 export type InstanceReloadData = {
   body?: never
@@ -17542,6 +18837,10 @@ export type InteractiveTerminalListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type InteractiveTerminalListError = InteractiveTerminalListErrors[keyof InteractiveTerminalListErrors]
@@ -17576,6 +18875,10 @@ export type InteractiveTerminalGetErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type InteractiveTerminalGetError = InteractiveTerminalGetErrors[keyof InteractiveTerminalGetErrors]
@@ -17610,6 +18913,10 @@ export type InteractiveTerminalWriteErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type InteractiveTerminalWriteError = InteractiveTerminalWriteErrors[keyof InteractiveTerminalWriteErrors]
@@ -17645,6 +18952,10 @@ export type InteractiveTerminalResizeErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type InteractiveTerminalResizeError = InteractiveTerminalResizeErrors[keyof InteractiveTerminalResizeErrors]
@@ -17680,6 +18991,10 @@ export type InteractiveTerminalCloseErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type InteractiveTerminalCloseError = InteractiveTerminalCloseErrors[keyof InteractiveTerminalCloseErrors]
@@ -17709,6 +19024,10 @@ export type ChipmateProfileErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateProfileError = ChipmateProfileErrors[keyof ChipmateProfileErrors]
@@ -17759,6 +19078,10 @@ export type ChipmateAuthStatusErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateAuthStatusError = ChipmateAuthStatusErrors[keyof ChipmateAuthStatusErrors]
@@ -17790,6 +19113,10 @@ export type ChipmateModesErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateModesError = ChipmateModesErrors[keyof ChipmateModesErrors]
@@ -17851,6 +19178,10 @@ export type ChipmateFimErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateFimError = ChipmateFimErrors[keyof ChipmateFimErrors]
@@ -17899,6 +19230,10 @@ export type ChipmateQwenFimErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateQwenFimError = ChipmateQwenFimErrors[keyof ChipmateQwenFimErrors]
@@ -17944,6 +19279,10 @@ export type ChipmateEditErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateEditError = ChipmateEditErrors[keyof ChipmateEditErrors]
@@ -17987,6 +19326,10 @@ export type ChipmateAudioTranscriptionsErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateAudioTranscriptionsError =
@@ -18020,6 +19363,10 @@ export type ChipmateModelsImagesErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateModelsImagesError = ChipmateModelsImagesErrors[keyof ChipmateModelsImagesErrors]
@@ -18052,6 +19399,10 @@ export type ChipmateModelsTranscriptionsErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateModelsTranscriptionsError =
@@ -18085,6 +19436,10 @@ export type ChipmateNotificationsErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateNotificationsError = ChipmateNotificationsErrors[keyof ChipmateNotificationsErrors]
@@ -18125,6 +19480,10 @@ export type ChipmateOrganizationSetErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateOrganizationSetError = ChipmateOrganizationSetErrors[keyof ChipmateOrganizationSetErrors]
@@ -18153,6 +19512,10 @@ export type ChipmateClawStatusErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
   /**
    * ServiceUnavailable
    */
@@ -18209,6 +19572,10 @@ export type ChipmateClawChatCredentialsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateClawChatCredentialsError =
@@ -18247,6 +19614,10 @@ export type ChipmateCloudSessionsErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateCloudSessionsError = ChipmateCloudSessionsErrors[keyof ChipmateCloudSessionsErrors]
@@ -18290,6 +19661,10 @@ export type ChipmateCloudSessionGetErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateCloudSessionGetError = ChipmateCloudSessionGetErrors[keyof ChipmateCloudSessionGetErrors]
@@ -18351,6 +19726,10 @@ export type ChipmateCloudSessionImportErrors = {
    */
   404: NotFoundError
   /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
    * CloudSessionImportError
    */
   500: CloudSessionImportError
@@ -18390,6 +19769,10 @@ export type ChipmateHeapSnapshotErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateHeapSnapshotError = ChipmateHeapSnapshotErrors[keyof ChipmateHeapSnapshotErrors]
@@ -18419,6 +19802,10 @@ export type ChipmateAgentRequirementsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateAgentRequirementsError = ChipmateAgentRequirementsErrors[keyof ChipmateAgentRequirementsErrors]
@@ -18448,6 +19835,10 @@ export type ChipmateCommandFilesErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateCommandFilesError = ChipmateCommandFilesErrors[keyof ChipmateCommandFilesErrors]
@@ -18478,6 +19869,10 @@ export type ChipmateRemoveCommandErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateRemoveCommandError = ChipmateRemoveCommandErrors[keyof ChipmateRemoveCommandErrors]
@@ -18495,6 +19890,10 @@ export type ChipmateRemoveSkillData = {
   body?: {
     location: string
     scope?: "project" | "global"
+    expected?: {
+      token?: string
+      digest: string
+    }
   }
   path?: never
   query?: {
@@ -18509,6 +19908,10 @@ export type ChipmateRemoveSkillErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateRemoveSkillError = ChipmateRemoveSkillErrors[keyof ChipmateRemoveSkillErrors]
@@ -18539,6 +19942,10 @@ export type ChipmateRefreshSkillsErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateRefreshSkillsError = ChipmateRefreshSkillsErrors[keyof ChipmateRefreshSkillsErrors]
@@ -18569,6 +19976,10 @@ export type ChipmateRemoveAgentErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateRemoveAgentError = ChipmateRemoveAgentErrors[keyof ChipmateRemoveAgentErrors]
@@ -18597,6 +20008,10 @@ export type ChipmateNotebookListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateNotebookListError = ChipmateNotebookListErrors[keyof ChipmateNotebookListErrors]
@@ -18633,6 +20048,10 @@ export type ChipmateNotebookReplyErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateNotebookReplyError = ChipmateNotebookReplyErrors[keyof ChipmateNotebookReplyErrors]
@@ -18669,6 +20088,10 @@ export type ChipmateNotebookRejectErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateNotebookRejectError = ChipmateNotebookRejectErrors[keyof ChipmateNotebookRejectErrors]
@@ -18697,6 +20120,10 @@ export type ChipmateAgentManagerListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateAgentManagerListError = ChipmateAgentManagerListErrors[keyof ChipmateAgentManagerListErrors]
@@ -18734,6 +20161,10 @@ export type ChipmateAgentManagerReplyErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateAgentManagerReplyError = ChipmateAgentManagerReplyErrors[keyof ChipmateAgentManagerReplyErrors]
@@ -18771,6 +20202,10 @@ export type ChipmateAgentManagerRejectErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateAgentManagerRejectError = ChipmateAgentManagerRejectErrors[keyof ChipmateAgentManagerRejectErrors]
@@ -18800,6 +20235,10 @@ export type ChipmateSkillMarketListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateSkillMarketListError = ChipmateSkillMarketListErrors[keyof ChipmateSkillMarketListErrors]
@@ -18836,6 +20275,10 @@ export type ChipmateSkillMarketReplyErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateSkillMarketReplyError = ChipmateSkillMarketReplyErrors[keyof ChipmateSkillMarketReplyErrors]
@@ -18873,6 +20316,10 @@ export type ChipmateSkillMarketRejectErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateSkillMarketRejectError = ChipmateSkillMarketRejectErrors[keyof ChipmateSkillMarketRejectErrors]
@@ -18908,6 +20355,10 @@ export type ChipmateSessionModelUsageErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateSessionModelUsageError = ChipmateSessionModelUsageErrors[keyof ChipmateSessionModelUsageErrors]
@@ -18976,6 +20427,182 @@ export type ChipmateSessionModelUsageResponses = {
 export type ChipmateSessionModelUsageResponse =
   ChipmateSessionModelUsageResponses[keyof ChipmateSessionModelUsageResponses]
 
+export type ChipmateColleagueSnapshotData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/chipmate/session/{sessionID}/colleague-share"
+}
+
+export type ChipmateColleagueSnapshotErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+  /**
+   * SessionExportBusyError | ConflictError
+   */
+  409: SessionExportBusyError | ConflictError
+}
+
+export type ChipmateColleagueSnapshotError = ChipmateColleagueSnapshotErrors[keyof ChipmateColleagueSnapshotErrors]
+
+export type ChipmateColleagueSnapshotResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
+export type ChipmateColleagueImportData = {
+  body?: {
+    key: string
+    snapshot: unknown
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/chipmate/session/colleague-import"
+}
+
+export type ChipmateColleagueImportErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type ChipmateColleagueImportError = ChipmateColleagueImportErrors[keyof ChipmateColleagueImportErrors]
+
+export type ChipmateColleagueImportResponses = {
+  /**
+   * Session
+   */
+  200: Session1
+}
+
+export type ChipmateColleagueImportResponse = ChipmateColleagueImportResponses[keyof ChipmateColleagueImportResponses]
+
+export type ChipmateColleagueArchiveData = {
+  body?:
+    | {
+        action: "prepare"
+        owner: string
+        sessionID: string
+      }
+    | {
+        action: "prepare-start"
+        owner: string
+        id: string
+        sessionID: string
+      }
+    | {
+        action: "prepare-status" | "prepare-cancel" | "prepare-ack"
+        owner: string
+        id: string
+      }
+    | {
+        action: "receive"
+        owner: string
+        key: string
+        manifest: {
+          title: string
+          bytes: number
+          chunks: number
+          digest: string
+        }
+        consumer?: string
+      }
+    | {
+        action: "append"
+        owner: string
+        id: string
+        index: number
+        data: string
+      }
+    | {
+        action: "chunk"
+        owner: string
+        id: string
+        index: number
+        volume?: number
+      }
+    | {
+        action: "volume"
+        owner: string
+        id: string
+        index: number
+      }
+    | {
+        action: "page"
+        owner: string
+        id: string
+        cursor: {
+          offset: number
+          skip: number
+        }
+        mode?: "sections" | "last"
+      }
+    | {
+        action:
+          | "seal"
+          | "import"
+          | "import-start"
+          | "import-status"
+          | "import-cancel"
+          | "import-commit"
+          | "drop"
+          | "detach"
+        owner: string
+        id: string
+      }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/chipmate/colleague-archive"
+}
+
+export type ChipmateColleagueArchiveErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * Not found
+   */
+  404: NotFoundError
+  /**
+   * SessionExportBusyError | ConflictError
+   */
+  409: SessionExportBusyError | ConflictError
+}
+
+export type ChipmateColleagueArchiveError = ChipmateColleagueArchiveErrors[keyof ChipmateColleagueArchiveErrors]
+
+export type ChipmateColleagueArchiveResponses = {
+  /**
+   * Success
+   */
+  200: unknown
+}
+
 export type ChipmateSessionExportData = {
   body?: never
   path: {
@@ -18998,9 +20625,9 @@ export type ChipmateSessionExportErrors = {
    */
   404: NotFoundError
   /**
-   * SessionExportBusyError
+   * SessionExportBusyError | ConflictError
    */
-  409: SessionExportBusyError
+  409: SessionExportBusyError | ConflictError
 }
 
 export type ChipmateSessionExportError = ChipmateSessionExportErrors[keyof ChipmateSessionExportErrors]
@@ -19029,6 +20656,10 @@ export type ChipmateHistoryMigrationPrepareErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateHistoryMigrationPrepareError =
@@ -19073,6 +20704,10 @@ export type ChipmateHistoryMigrationReleaseErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateHistoryMigrationReleaseError =
@@ -19087,6 +20722,42 @@ export type ChipmateHistoryMigrationReleaseResponses = {
 
 export type ChipmateHistoryMigrationReleaseResponse =
   ChipmateHistoryMigrationReleaseResponses[keyof ChipmateHistoryMigrationReleaseResponses]
+
+export type ChipmateHistoryMigrationRenewData = {
+  body?: {
+    token: string
+  }
+  path?: never
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/chipmate/history-migration/renew"
+}
+
+export type ChipmateHistoryMigrationRenewErrors = {
+  /**
+   * Bad request
+   */
+  400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type ChipmateHistoryMigrationRenewError =
+  ChipmateHistoryMigrationRenewErrors[keyof ChipmateHistoryMigrationRenewErrors]
+
+export type ChipmateHistoryMigrationRenewResponses = {
+  /**
+   * 维护门禁续期结果
+   */
+  200: boolean
+}
+
+export type ChipmateHistoryMigrationRenewResponse =
+  ChipmateHistoryMigrationRenewResponses[keyof ChipmateHistoryMigrationRenewResponses]
 
 export type AnacondaDesktopStatusData = {
   body?: never
@@ -19103,6 +20774,10 @@ export type AnacondaDesktopStatusErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type AnacondaDesktopStatusError = AnacondaDesktopStatusErrors[keyof AnacondaDesktopStatusErrors]
@@ -19132,9 +20807,9 @@ export type AnacondaDesktopOpenErrors = {
    */
   400: BadRequestError
   /**
-   * AnacondaDesktopConflictError
+   * AnacondaDesktopConflictError | ConflictError
    */
-  409: AnacondaDesktopConflictError
+  409: AnacondaDesktopConflictError | ConflictError
   /**
    * AnacondaDesktopOperationError
    */
@@ -19170,9 +20845,9 @@ export type AnacondaDesktopSyncErrors = {
    */
   400: BadRequestError
   /**
-   * AnacondaDesktopConflictError
+   * AnacondaDesktopConflictError | ConflictError
    */
-  409: AnacondaDesktopConflictError
+  409: AnacondaDesktopConflictError | ConflictError
   /**
    * AnacondaDesktopOperationError
    */
@@ -19215,6 +20890,10 @@ export type NetworkListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type NetworkListError = NetworkListErrors[keyof NetworkListErrors]
@@ -19249,6 +20928,10 @@ export type NetworkReplyErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type NetworkReplyError = NetworkReplyErrors[keyof NetworkReplyErrors]
@@ -19283,6 +20966,10 @@ export type NetworkRejectErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type NetworkRejectError = NetworkRejectErrors[keyof NetworkRejectErrors]
@@ -19311,6 +20998,10 @@ export type PatentRadarListErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarListError = PatentRadarListErrors[keyof PatentRadarListErrors]
@@ -19356,6 +21047,10 @@ export type PatentRadarScanErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarScanError = PatentRadarScanErrors[keyof PatentRadarScanErrors]
@@ -19392,6 +21087,10 @@ export type PatentRadarPreviewScopeErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarPreviewScopeError = PatentRadarPreviewScopeErrors[keyof PatentRadarPreviewScopeErrors]
@@ -19418,6 +21117,10 @@ export type PatentRadarListModulesErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarListModulesError = PatentRadarListModulesErrors[keyof PatentRadarListModulesErrors]
@@ -19450,6 +21153,10 @@ export type PatentRadarSaveModuleErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarSaveModuleError = PatentRadarSaveModuleErrors[keyof PatentRadarSaveModuleErrors]
@@ -19478,6 +21185,10 @@ export type PatentRadarDeleteModuleErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarDeleteModuleError = PatentRadarDeleteModuleErrors[keyof PatentRadarDeleteModuleErrors]
@@ -19506,6 +21217,10 @@ export type PatentRadarGetErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarGetError = PatentRadarGetErrors[keyof PatentRadarGetErrors]
@@ -19536,6 +21251,10 @@ export type PatentRadarEvidenceErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarEvidenceError = PatentRadarEvidenceErrors[keyof PatentRadarEvidenceErrors]
@@ -19564,6 +21283,10 @@ export type PatentRadarCancelErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarCancelError = PatentRadarCancelErrors[keyof PatentRadarCancelErrors]
@@ -19592,6 +21315,10 @@ export type PatentRadarResumeErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarResumeError = PatentRadarResumeErrors[keyof PatentRadarResumeErrors]
@@ -19623,6 +21350,10 @@ export type PatentRadarResearchErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarResearchError = PatentRadarResearchErrors[keyof PatentRadarResearchErrors]
@@ -19656,6 +21387,10 @@ export type PatentRadarReviewErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarReviewError = PatentRadarReviewErrors[keyof PatentRadarReviewErrors]
@@ -19695,6 +21430,10 @@ export type PatentRadarImportReviewsErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarImportReviewsError = PatentRadarImportReviewsErrors[keyof PatentRadarImportReviewsErrors]
@@ -19723,6 +21462,10 @@ export type PatentRadarExportErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type PatentRadarExportError = PatentRadarExportErrors[keyof PatentRadarExportErrors]
@@ -19749,6 +21492,10 @@ export type RemoteEnableErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type RemoteEnableError = RemoteEnableErrors[keyof RemoteEnableErrors]
@@ -19780,6 +21527,10 @@ export type RemoteDisableErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type RemoteDisableError = RemoteDisableErrors[keyof RemoteDisableErrors]
@@ -19811,6 +21562,10 @@ export type RemoteStatusErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type RemoteStatusError = RemoteStatusErrors[keyof RemoteStatusErrors]
@@ -19842,6 +21597,10 @@ export type SandboxSupportErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SandboxSupportError = SandboxSupportErrors[keyof SandboxSupportErrors]
@@ -19879,6 +21638,10 @@ export type SandboxStatusErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SandboxStatusError = SandboxStatusErrors[keyof SandboxStatusErrors]
@@ -19919,6 +21682,10 @@ export type SandboxToggleErrors = {
    * NotFoundError
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SandboxToggleError = SandboxToggleErrors[keyof SandboxToggleErrors]
@@ -19967,6 +21734,10 @@ export type ChipmateSessionImportProjectErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateSessionImportProjectError =
@@ -20030,6 +21801,10 @@ export type ChipmateSessionImportSessionErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateSessionImportSessionError =
@@ -20110,6 +21885,10 @@ export type ChipmateSessionImportMessageErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateSessionImportMessageError =
@@ -20229,6 +22008,10 @@ export type ChipmateSessionImportPartErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type ChipmateSessionImportPartError = ChipmateSessionImportPartErrors[keyof ChipmateSessionImportPartErrors]
@@ -20258,6 +22041,10 @@ export type SuggestionListErrors = {
    * Bad request
    */
   400: BadRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SuggestionListError = SuggestionListErrors[keyof SuggestionListErrors]
@@ -20297,6 +22084,10 @@ export type SuggestionAcceptErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SuggestionAcceptError = SuggestionAcceptErrors[keyof SuggestionAcceptErrors]
@@ -20331,6 +22122,10 @@ export type SuggestionDismissErrors = {
    * Not found
    */
   404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type SuggestionDismissError = SuggestionDismissErrors[keyof SuggestionDismissErrors]
@@ -20367,6 +22162,10 @@ export type TelemetryCaptureErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TelemetryCaptureError = TelemetryCaptureErrors[keyof TelemetryCaptureErrors]
@@ -20397,6 +22196,10 @@ export type TelemetrySetEnabledErrors = {
    * BadRequest | InvalidRequestError
    */
   400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
 }
 
 export type TelemetrySetEnabledError = TelemetrySetEnabledErrors[keyof TelemetrySetEnabledErrors]
@@ -20425,6 +22228,10 @@ export type MemoryStatusErrors = {
    * MemoryApiClientError | InvalidRequestError
    */
   400: MemoryApiClientError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
   /**
    * MemoryApiServerError
    */
@@ -20507,6 +22314,10 @@ export type MemoryShowErrors = {
    */
   400: MemoryApiClientError | InvalidRequestError
   /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
    * MemoryApiServerError
    */
   503: MemoryApiServerError
@@ -20588,6 +22399,10 @@ export type MemoryEnableErrors = {
    */
   400: MemoryApiClientError | InvalidRequestError
   /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
    * MemoryApiServerError
    */
   503: MemoryApiServerError
@@ -20666,6 +22481,10 @@ export type MemoryDisableErrors = {
    */
   400: MemoryApiClientError | InvalidRequestError
   /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
    * MemoryApiServerError
    */
   503: MemoryApiServerError
@@ -20741,6 +22560,10 @@ export type MemoryConfigureErrors = {
    */
   400: MemoryApiClientError | InvalidRequestError
   /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
    * MemoryApiServerError
    */
   503: MemoryApiServerError
@@ -20812,6 +22635,10 @@ export type MemoryRebuildErrors = {
    * MemoryApiClientError | InvalidRequestError
    */
   400: MemoryApiClientError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
   /**
    * MemoryApiServerError
    */
@@ -20897,6 +22724,10 @@ export type MemoryRememberErrors = {
    */
   400: MemoryApiClientError | InvalidRequestError
   /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
    * MemoryApiServerError
    */
   503: MemoryApiServerError
@@ -20947,6 +22778,10 @@ export type MemoryCorrectErrors = {
    */
   400: MemoryApiClientError | InvalidRequestError
   /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
    * MemoryApiServerError
    */
   503: MemoryApiServerError
@@ -20996,6 +22831,10 @@ export type MemoryForgetErrors = {
    */
   400: MemoryApiClientError | InvalidRequestError
   /**
+   * ConflictError
+   */
+  409: ConflictError
+  /**
    * MemoryApiServerError
    */
   503: MemoryApiServerError
@@ -21043,6 +22882,10 @@ export type MemoryPurgeErrors = {
    * MemoryApiClientError | InvalidRequestError
    */
   400: MemoryApiClientError | InvalidRequestError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
   /**
    * MemoryApiServerError
    */

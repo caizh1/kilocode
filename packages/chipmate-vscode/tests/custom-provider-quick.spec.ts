@@ -39,6 +39,51 @@ async function respond(page: Page, models: Array<{ id: string; name: string }>) 
 }
 
 for (const width of [420, 300]) {
+  test(`V4.1 model supports saving Max reasoning at ${width}px`, async ({ page }) => {
+    page.setDefaultTimeout(10_000)
+    const id = "Deepseek -v4.1-flash"
+    await load(page, "settings--custom-provider-public", width)
+    await page.getByLabel("提供商 ID").fill("deepseek-test")
+    await page.getByLabel("显示名称").fill("DeepSeek 测试")
+    await page.getByLabel("基础 URL").fill("https://example.com/v1")
+    await page.getByLabel("API 密钥").fill("sk-test")
+    await respond(page, [{ id, name: "DeepSeek V4.1 Flash" }])
+    await page.getByRole("checkbox", { name: id, exact: true }).check()
+    await page.getByRole("button", { name: "添加 1 个模型", exact: true }).click()
+    await expect(page.getByRole("checkbox", { name: "推理", exact: true })).toBeChecked()
+    await page.getByRole("button", { name: "添加变体", exact: true }).click()
+    await page.getByPlaceholder("例如 thinking").fill("max")
+    const effort = page
+      .locator("label")
+      .filter({ hasText: /^推理强度$/ })
+      .locator("..")
+      .getByRole("button")
+    await effort.click()
+    await page.locator('[role="option"][data-key="max"]').click()
+    await expect(effort).toHaveText("max")
+    await effort.focus()
+    await expect(effort).toBeFocused()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await page.getByRole("button", { name: "提交", exact: true }).click()
+    await expect
+      .poll(() =>
+        page.evaluate((model) => {
+          const scope = window as unknown as {
+            __chipmateMessages: Array<{ type?: string; config?: { models?: Record<string, unknown> } }>
+          }
+          return scope.__chipmateMessages.findLast((message) => message.type === "saveCustomProvider")?.config
+            ?.models?.[model]
+        }, id),
+      )
+      .toEqual({
+        name: "DeepSeek V4.1 Flash",
+        reasoning: true,
+        variants: { max: { reasoningEffort: "max" } },
+      })
+  })
+}
+
+for (const width of [420, 300]) {
   test(`key-only custom provider remains usable at ${width}px`, async ({ page }) => {
     await load(page, `settings--custom-provider-quick-${width}`, width)
 

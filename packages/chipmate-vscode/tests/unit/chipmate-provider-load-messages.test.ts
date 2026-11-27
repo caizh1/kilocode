@@ -1,5 +1,7 @@
 import { describe, it, expect, spyOn } from "bun:test"
 import * as vscode from "vscode"
+import { createChipMateClient } from "@chipmate/sdk/v2/client"
+import { SessionSurfaceCoordinator } from "../../src/services/session-surface/coordinator"
 import type { PartUpdate } from "../../src/shared/stream-messages"
 
 // vscode mock is provided by the shared preload (tests/setup/vscode-mock.ts)
@@ -216,6 +218,7 @@ function createConnection(client: ReturnType<typeof createClient>) {
 }
 
 type ProviderInternals = {
+  openSideChat: (message: { sessionID: string }) => Promise<void>
   connectionState: State
   webview: { postMessage: (message: unknown) => Promise<unknown> } | null
   currentSession: { id: string; directory?: string; cost?: number; revert?: { messageID: string } } | null
@@ -247,9 +250,14 @@ type ProviderInternals = {
   rejectSurfaceSubmission: (message: Record<string, unknown>) => void
 }
 
-function makeProvider(client: ReturnType<typeof createClient>) {
+function makeProvider(client: ReturnType<typeof createClient>, coordinator?: SessionSurfaceCoordinator) {
   const connection = createConnection(client)
-  const provider = new ChipMateProvider({} as never, connection as never)
+  const provider = new ChipMateProvider(
+    {} as never,
+    connection as never,
+    undefined,
+    coordinator ? { surface: { id: "sidebar", kind: "sidebar", coordinator } } : undefined,
+  )
   const internal = provider as unknown as ProviderInternals
   internal.connectionState = "connected"
   const sent: unknown[] = []
@@ -264,6 +272,90 @@ function makeProvider(client: ReturnType<typeof createClient>) {
 function mockMaxCost(internal: ProviderInternals, value: number) {
   internal.setMaxCost(value)
 }
+
+describe("侧边对话", () => {
+  it("后端确认创建后立即关页，再点新建应获得独立侧聊", async () => {
+    const parent = { ...mkSession(), id: "ses_parent", directory: "/remote/project" }
+    const sessions = new Map<string, string>()
+    const sdk = createChipMateClient({
+      baseUrl: "http://localhost",
+      fetch: async (request) => {
+        const { operationID } = await request.json()
+        if (!sessions.has(operationID)) sessions.set(operationID, `ses_side_${sessions.size + 1}`)
+        return Response.json({ ...parent, id: sessions.get(operationID), metadata: {
+          "chipmate.sideChat": { sourceSessionID: parent.id, boundaryID: "msg_boundary", boundaryTime: 1 },
+        } })
+      },
+    })
+    const client = createClient()
+    Object.assign(client.session, { sideChat: sdk.session.sideChat.bind(sdk.session) })
+    const coordinator = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: "/repo" } } as never)
+    const { provider, internal } = makeProvider(client, coordinator)
+    provider.registerSession(parent as never, true)
+    const children: string[] = []
+    const open = spyOn(vscode.commands, "executeCommand").mockImplementation(async (_command, arg) => {
+      const pending = arg as { prepare: () => Promise<{ id: string }> }
+      children.push((await pending.prepare()).id)
+      // 用户在正式面板绑定前关闭标签，命令返回时没有已绑定的面板。
+      return undefined as never
+    })
+    try {
+      await internal.openSideChat({ sessionID: parent.id })
+      await internal.openSideChat({ sessionID: parent.id })
+      expect(children).toEqual(["ses_side_1", "ses_side_2"])
+    } finally {
+      open.mockRestore()
+      provider.dispose()
+      coordinator.dispose()
+    }
+  })
+
+  it.each([1, 3])("丢失 %i 次响应后使用同一操作标识恢复侧聊", async (failures) => {
+    const parent = { ...mkSession(), id: "ses_parent", directory: "/remote/project" }
+    const side = { ...parent, id: "ses_side", metadata: {
+      "chipmate.sideChat": { sourceSessionID: parent.id, boundaryID: "msg_boundary", boundaryTime: 1 },
+    } }
+    const operations: string[] = []
+    const sdk = createChipMateClient({
+      baseUrl: "http://localhost",
+      fetch: async (request) => {
+        expect(new URL(request.url).searchParams.get("directory")).toBe(parent.directory)
+        operations.push((await request.json()).operationID)
+        if (operations.length <= failures) throw new TypeError("fetch failed")
+        return Response.json(side)
+      },
+    })
+    const client = createClient()
+    Object.assign(client.session, { sideChat: sdk.session.sideChat.bind(sdk.session) })
+    const coordinator = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: "/repo" } } as never)
+    const { provider, internal, sent } = makeProvider(client, coordinator)
+    provider.registerSession(parent as never, true)
+    const open = spyOn(vscode.commands, "executeCommand").mockImplementation(async (command, arg) => {
+      expect(command).toBe("chipmate.v2.openPendingSideChat")
+      const request = arg as { parent: string; operationID: string; prepare: () => Promise<unknown> }
+      expect(request.parent).toBe(parent.id)
+      expect(request.operationID).toBe(operations[0] ?? request.operationID)
+      if (!operations.length) expect(sent.some(({ type }) => type === "sideChat.opened")).toBe(false)
+      return request.prepare() as never
+    })
+    try {
+      await internal.openSideChat({ sessionID: parent.id })
+      if (failures === 3) {
+        expect(sent.at(-1)).toMatchObject({ type: "sideChat.failed", sessionID: parent.id })
+        await internal.openSideChat({ sessionID: parent.id })
+      }
+      expect(operations).toHaveLength(failures + 1)
+      expect(operations[0]).toBeTruthy()
+      expect(new Set(operations).size).toBe(1)
+      expect(open).toHaveBeenCalledTimes(failures === 3 ? 2 : 1)
+      expect(sent.at(-1)).toMatchObject({ type: "sideChat.opened", sessionID: parent.id })
+    } finally {
+      open.mockRestore()
+      provider.dispose()
+      coordinator.dispose()
+    }
+  })
+})
 
 describe("ChipMateProvider.handleAbort", () => {
   it("aborts the original owner after a running session moves to a worktree", async () => {
@@ -376,6 +468,32 @@ describe("ChipMateProvider.handleAbort", () => {
     expect(await internal.resolveSession(undefined, "pending:1", "local")).toBeDefined()
     expect(client.deleted).toEqual([])
   })
+
+  for (const reverse of [false, true]) {
+    it(`使用选区所在的同名工作区根（根顺序反转：${reverse}）`, async () => {
+      const selected = "/work/second/qemu"
+      const folders = ["/work/first/qemu", selected].map((directory, index) => ({
+        name: "qemu", uri: vscode.Uri.file(directory), index,
+      }))
+      const original = Object.getOwnPropertyDescriptor(vscode.workspace, "workspaceFolders")!
+      Object.defineProperty(vscode.workspace, "workspaceFolders", { ...original, value: reverse ? folders.toReversed() : folders })
+      const coordinator = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: "/repo" } } as never)
+      const snapshot = spyOn(coordinator, "draftSnapshot").mockImplementation(async (key) => ({
+        schemaVersion: 1, key, revision: 1, updatedAt: 1,
+        content: { text: "选区草稿", images: [], workspaceFolders: [selected] },
+      }))
+      const client = createClient()
+      const { internal } = makeProvider(client, coordinator)
+      try {
+        expect(await internal.resolveSession(undefined, "file-selection", "local")).toBeDefined()
+        expect(client.created).toEqual([expect.objectContaining({ directory: selected })])
+      } finally {
+        snapshot.mockRestore()
+        coordinator.dispose()
+        Object.defineProperty(vscode.workspace, "workspaceFolders", original)
+      }
+    })
+  }
 
   it("does not submit a prompt when its pending tab closes after creation", async () => {
     const context = defer<Record<string, never>>()
@@ -791,7 +909,9 @@ describe("ChipMateProvider revert ordering", () => {
     await Promise.resolve()
 
     expect(internal.currentSession?.revert).toBeUndefined()
-    expect(sent.at(-1)).toMatchObject({ type: "sessionUpdated", session: { id: "s1", revert: null } })
+    expect(sent).toContainEqual(
+      expect.objectContaining({ type: "sessionUpdated", session: expect.objectContaining({ id: "s1", revert: null }) }),
+    )
   })
 
   it("retries a focused session refresh after a concurrent session update", async () => {
@@ -870,6 +990,50 @@ describe("ChipMateProvider revert ordering", () => {
 })
 
 describe("ChipMateProvider.handleLoadMessages / focus mode freshness", () => {
+  it("后台会话更新在新标签加载前后都不会抢回草稿写入权", async () => {
+    const details = defer<{ data: unknown }>()
+    const client = createClient({ sessionGet: () => details.promise })
+    const coordinator = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: "/repo" } } as never)
+    const { provider, internal, sent } = makeProvider(client, coordinator)
+    const current = mkSession()
+    const next = { ...current, id: "s2" }
+    const key = { kind: "session", id: next.id } as const
+    const title = "后台会话的新标题"
+    const update = (seq: number) =>
+      unwrapSyncEvent({
+        type: "sync",
+        id: `evt_${seq}`,
+        syncEvent: {
+          type: "session.updated.1",
+          id: `evt_${seq}`,
+          seq,
+          aggregateID: current.id,
+          data: { sessionID: current.id, info: { ...current, title } },
+        },
+      })
+
+    provider.registerSession(current as never, true)
+    await coordinator.handleMessage("sidebar", { type: "sessionSurface.active", key })
+    const token = coordinator.stateForSurface("sidebar")?.token
+    expect(token).toBeDefined()
+
+    // Webview 先发送 active，再请求加载历史。两个请求之间也可能收到后台事件。
+    internal.handleEvent(update(1))
+    expect(coordinator.keyForSurface("sidebar")).toEqual(key)
+    const load = internal.handleLoadMessages(next.id)
+    internal.handleEvent(update(2))
+    details.resolve({ data: next })
+    await load
+
+    expect(internal.contextSessionID).toBe(next.id)
+    expect(internal.currentSession?.id).toBe(next.id)
+    expect(sent).toContainEqual(
+      expect.objectContaining({ type: "sessionUpdated", session: expect.objectContaining({ id: current.id, title }) }),
+    )
+    await coordinator.handleMessage("sidebar", { type: "sessionSurface.draft.flush", key, clientSeq: 0, token })
+    expect(sent).toContainEqual({ type: "sessionSurface.draft.ack", key, clientSeq: 0, revision: 0, draftKind: "barrier" })
+  })
+
   it("stops background processes for the previous session when switching sessions", async () => {
     const client = createClient({
       sessionData: { id: "s2", directory: "/repo/worktree", time: { created: 1, updated: 1 } },

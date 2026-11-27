@@ -8,8 +8,12 @@
 
 body:has(.chat-view[data-ui="qa-shell"]),
 body:has(.settings-shell),
+.colleague-chat,
+.colleague-compact-title,
+body:has(.colleague-dialog),
 .chat-view[data-ui="qa-shell"],
-.settings-shell {
+.settings-shell,
+body:has([data-component="scheduled-tasks"], [data-component="pr-autopilot"]) {
   --titanium-deep: #0d141b;
   --titanium-canvas: #101920;
   --titanium-panel: #171e25;
@@ -2545,8 +2549,11 @@ body:has(.chat-view[data-ui="qa-shell"]) .thinking-selector-item-state .codicon 
 
 :where(:root:not([data-chipmate-skin="night-city"])) body.vscode-light:has(.chat-view[data-ui="qa-shell"]),
 :where(:root:not([data-chipmate-skin="night-city"])) body.vscode-light:has(.settings-shell),
+:where(:root:not([data-chipmate-skin="night-city"])) .vscode-light :is(.colleague-chat, .colleague-compact-title),
+:where(:root:not([data-chipmate-skin="night-city"])) body.vscode-light:has(.colleague-dialog),
 :where(:root:not([data-chipmate-skin="night-city"])) .vscode-light .chat-view[data-ui="qa-shell"],
-:where(:root:not([data-chipmate-skin="night-city"])) .vscode-light .settings-shell {
+:where(:root:not([data-chipmate-skin="night-city"])) .vscode-light .settings-shell,
+:where(:root:not([data-chipmate-skin="night-city"])) body.vscode-light:has([data-component="scheduled-tasks"], [data-component="pr-autopilot"]) {
   --titanium-deep: #fbfcfe;
   --titanium-canvas: #ffffff;
   --titanium-panel: #f8fafc;
@@ -3151,7 +3158,9 @@ body.vscode-high-contrast-light:has(.settings-shell),
 .vscode-high-contrast .chat-view[data-ui="qa-shell"],
 .vscode-high-contrast-light .chat-view[data-ui="qa-shell"],
 .vscode-high-contrast .settings-shell,
-.vscode-high-contrast-light .settings-shell {
+.vscode-high-contrast-light .settings-shell,
+body.vscode-high-contrast:has([data-component="scheduled-tasks"], [data-component="pr-autopilot"]),
+body.vscode-high-contrast-light:has([data-component="scheduled-tasks"], [data-component="pr-autopilot"]) {
   --titanium-deep: var(--vscode-editor-background);
   --titanium-canvas: var(--vscode-editor-background);
   --titanium-panel: var(--vscode-editor-background);
@@ -3645,4 +3654,267 @@ body.vscode-high-contrast-light:has(.settings-shell) [data-setting-search-title]
   border-color: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder)) !important;
   background: var(--vscode-list-activeSelectionBackground);
   box-shadow: none;
+}
+
+.settings-nav-check {
+  display: none;
+}
+
+.settings-model-groups {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.settings-model-modes-title {
+  margin: 12px 0 0;
+}
+
+:where(:root:not([data-chipmate-skin="night-city"])) body.vscode-dark:not(.vscode-high-contrast, .vscode-high-contrast-light) {
+  :is(.settings-shell, .settings-nav-popup[data-component="popover-content"]),
+  &:has(.settings-shell) [data-slot="dialog-content"],
+  &:has(.marketplace-view, [data-component="scheduled-tasks"]) {
+    --chipmate-indigo-canvas: #0c141b;
+    --chipmate-indigo-card: #161b26;
+    --chipmate-indigo-hover: #212a34;
+    --chipmate-indigo-selection: #292b40;
+    --chipmate-indigo-accent: #c4a5f5;
+    --titanium-inset: #11191f;
+    --titanium-line: #31394a;
+    --titanium-line-strong: #4d586a;
+    --titanium-text: #e5e7ed;
+    --titanium-muted: #aeb5c2;
+    --titanium-focus: var(--chipmate-indigo-accent);
+    --titanium-focus-ring: rgb(196 165 245 / 28%);
+  }
+
+  :is(.settings-shell, .settings-nav-popup[data-component="popover-content"]) {
+    --titanium-panel: var(--chipmate-indigo-canvas);
+    --titanium-glass: var(--chipmate-indigo-card);
+    --titanium-raised: var(--chipmate-indigo-card);
+    --titanium-active: var(--chipmate-indigo-hover);
+    --titanium-faint: #969eae;
+    --titanium-highlight: transparent;
+    --titanium-blur: none;
+    --titanium-card-shadow: none;
+    --titanium-control-shadow: none;
+    --titanium-radius-card: 6px;
+    --titanium-radius-control: 6px;
+    --settings-active-fill: var(--chipmate-indigo-selection);
+    --settings-active-border: var(--titanium-line);
+  }
+
+  .settings-shell {
+    background: var(--chipmate-indigo-canvas);
+
+    .settings-navigation,
+    .settings-tabs[data-variant="settings"] [data-slot="tabs-content"] {
+      border-color: transparent;
+      background: transparent;
+      box-shadow: none;
+    }
+
+    .settings-tabs[data-variant="settings"] [data-slot="tabs-content"] {
+      padding-inline: clamp(12px, 2cqi, 24px);
+      padding-block: 16px;
+    }
+
+    .settings-page-header h3 {
+      margin-block: 0;
+    }
+
+    .settings-tabs[data-variant="settings"] .settings-page-groups [data-component="card"] {
+      border-color: transparent;
+      background: var(--chipmate-indigo-card);
+      box-shadow: none;
+    }
+
+    .settings-tabs[data-variant="settings"] .settings-model-groups [data-component="card"] {
+      padding-block: 4px;
+    }
+
+    .settings-model-groups {
+      [data-slot="settings-row"] {
+        min-height: 54px;
+        margin: 0;
+        padding-block: 8px;
+        border-bottom-color: var(--titanium-line);
+      }
+
+      [data-component="button"].prompt-selector-trigger {
+        border: 1px solid var(--titanium-line-strong);
+        border-radius: var(--titanium-radius-control);
+        background: var(--titanium-inset);
+
+        &:hover:not(:disabled) {
+          background: var(--chipmate-indigo-hover);
+        }
+      }
+    }
+
+    .settings-tabs[data-variant="settings"] .settings-nav-list {
+      [data-slot="tabs-trigger-wrapper"] {
+        border-radius: 6px;
+      }
+
+      [data-slot="tabs-trigger-wrapper"]:has([data-selected]) {
+        border-color: transparent;
+        background: var(--chipmate-indigo-selection);
+        box-shadow: none;
+      }
+
+      [data-slot="tabs-trigger"] {
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .label {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    }
+  }
+
+  .settings-shell .settings-nav-heading,
+  .settings-nav-popup .settings-mobile-heading,
+  .settings-shell .settings-nav-check,
+  .settings-nav-popup .settings-mobile-option.selected .codicon-check {
+    color: var(--chipmate-indigo-accent);
+  }
+
+  .settings-shell .settings-nav-check {
+    display: inline-flex;
+    flex: 0 0 16px;
+    align-items: center;
+    justify-content: center;
+  }
+
+  :is(.settings-shell .settings-nav-search, .settings-nav-popup .settings-mobile-search) {
+    background: transparent;
+    box-shadow: none;
+
+    [data-slot="input-input"] {
+      background: transparent;
+      box-shadow: none;
+    }
+  }
+
+  .settings-nav-popup[data-component="popover-content"] {
+    border-radius: 8px;
+
+    .settings-mobile-option {
+      border-radius: 6px;
+
+      > span {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      &.selected {
+        border-color: transparent;
+        background: var(--chipmate-indigo-selection);
+        box-shadow: none;
+      }
+    }
+  }
+
+  .settings-shell :is([data-ui="settings-nav-item"], .settings-mobile-trigger, .settings-search-option,
+    .settings-model-groups .prompt-selector-trigger):focus-visible,
+  .settings-nav-popup :is(.settings-mobile-option, .settings-search-option):focus-visible {
+    outline: 2px solid var(--chipmate-indigo-accent);
+    outline-offset: -2px;
+  }
+
+  :is(.settings-shell, .marketplace-view, [data-component="scheduled-tasks"]),
+  &:has(.settings-shell) [data-slot="dialog-content"],
+  &:has(.marketplace-view) [data-slot="dialog-content"]:has(
+    .local-skill-import, .install-modal-body, .install-modal-result, .dialog-confirm-body
+  ) {
+    [data-component="button"]:is([data-variant="primary"], [data-variant="secondary"]):not(
+      :where([role="tab"], [aria-current="page"], [data-slot="select-select-trigger"], .prompt-selector-trigger)
+    ) {
+      --indigo-button-fill: #18222d;
+      --indigo-button-hover: #24303c;
+      --indigo-button-pressed: var(--indigo-button-fill);
+      --indigo-button-border: #455266;
+      --indigo-button-text: var(--titanium-text);
+      --indigo-button-focus: var(--titanium-focus);
+      color: var(--indigo-button-text);
+      border: 1px solid var(--indigo-button-border);
+      background: var(--indigo-button-fill);
+      box-shadow: none;
+
+      &[data-variant="primary"]:not(
+        .danger-btn,
+        [aria-pressed="true"],
+        :where(.marketplace-view:has(.aligned-skill-detail, .marketplace-batch-toolbar) .marketplace-local-header > *)
+      ) {
+        --indigo-button-fill: #ddb5d8;
+        --indigo-button-hover: #e8c2e3;
+        --indigo-button-pressed: #caa2c7;
+        --indigo-button-border: var(--indigo-button-fill);
+        --indigo-button-text: #241b28;
+        --indigo-button-focus: #e8c2e3;
+      }
+
+      &[data-variant="primary"][aria-pressed="true"] {
+        --indigo-button-fill: var(--chipmate-indigo-selection);
+        --indigo-button-hover: var(--indigo-button-fill);
+        --indigo-button-border: var(--titanium-line-strong);
+        --indigo-button-text: var(--chipmate-indigo-accent);
+      }
+
+      &[data-variant="secondary"]:where(.marketplace-card-actions *) {
+        --indigo-button-fill: #30273a;
+        --indigo-button-hover: #3b3047;
+        --indigo-button-pressed: #281f32;
+        --indigo-button-border: #58465f;
+        --indigo-button-text: #e3cce4;
+      }
+
+      &.danger-btn {
+        --indigo-button-fill: #492c37;
+        --indigo-button-hover: #5c3643;
+        --indigo-button-pressed: #3b222c;
+        --indigo-button-border: #a96e7d;
+        --indigo-button-text: #f9e5e9;
+        --text-on-critical-base: var(--indigo-button-text);
+        --border-critical-base: var(--indigo-button-border);
+      }
+
+      [data-slot="icon-svg"] {
+        color: inherit;
+      }
+
+      &:hover:not(:disabled) {
+        color: var(--indigo-button-text);
+        border-color: var(--indigo-button-border);
+        background: var(--indigo-button-hover);
+        filter: none;
+      }
+
+      &:active:not(:disabled) {
+        background: var(--indigo-button-pressed);
+        opacity: 1;
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--indigo-button-focus);
+        outline-offset: 2px;
+      }
+
+      &:disabled {
+        --indigo-button-border: #343e4b;
+        --indigo-button-text: #8c95a6;
+        color: var(--indigo-button-text);
+        border-color: var(--indigo-button-border);
+        background: #202630;
+        opacity: 1;
+      }
+    }
+  }
 }

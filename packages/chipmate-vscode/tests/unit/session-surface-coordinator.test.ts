@@ -1,10 +1,15 @@
-import { afterEach, describe, expect, it } from "bun:test"
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
+import { afterEach, describe, expect, it, spyOn } from "bun:test"
+import * as fs from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { SessionSurfaceCoordinator } from "../../src/services/session-surface/coordinator"
+import { draftFile } from "../../src/services/session-surface/legacy-drafts"
+import { withDraftStorage } from "../../src/services/session-surface/draft-storage"
+import { createHash } from "node:crypto"
 import {
   isSessionSurfaceMutation,
+  sameSubmissionDraft,
   type SessionSurfaceDraftContent,
   type SessionSurfaceExtensionMessage,
   type SessionSurfaceKey,
@@ -54,6 +59,256 @@ function content(text: string, image = false): SessionSurfaceDraftContent {
 }
 
 describe("SessionSurfaceCoordinator", () => {
+  it("升级时忽略无归属草稿及既有迁移副本，切号和重载后仍保留账号新稿", async () => {
+    const { value, directory } = await coordinator()
+    const sidebar = surface("sidebar", "sidebar")
+    const write = (coordinator: SessionSurfaceCoordinator, sequence: number, text: string) =>
+      coordinator.handleMessage("sidebar", {
+        type: "sessionSurface.draft.update", key, clientSeq: sequence, token: token(sidebar.messages),
+        content: content(text, true),
+      })
+    value.registerSurface(sidebar.registration)
+    value.bindSurface("sidebar", key)
+    await write(value, 1, "旧版无归属图文")
+    value.dispose()
+
+    const root = join(directory, "session-surface-drafts")
+    const source = draftFile(root, key)
+    const old = await readFile(source)
+    const account = (name: string) => join(root, "accounts", createHash("sha256").update(name).digest("hex"))
+    const recorded = account("账号乙")
+    const target = draftFile(recorded, key)
+    const marker = join(recorded, "legacy-migration")
+    await mkdir(marker, { recursive: true })
+    await cp(join(root, "blobs"), join(recorded, "blobs"), { recursive: true })
+    await writeFile(target, old)
+    await writeFile(`${target}.previous`, old)
+    await writeFile(join(marker, basename(target)), JSON.stringify({ key }))
+    // 已复制主文件但尚未来得及写迁移标记。
+    await mkdir(account("账号丙"), { recursive: true })
+    await cp(join(root, "blobs"), join(account("账号丙"), "blobs"), { recursive: true })
+    await writeFile(draftFile(account("账号丙"), key), old)
+    const upgraded = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: directory } } as never)
+    upgraded.registerSurface(sidebar.registration)
+    for (const name of ["账号乙", "账号丙", "账号甲"]) {
+      upgraded.setAccount(name)
+      expect(await upgraded.draftSnapshot(key)).toMatchObject({ legacyUnowned: true, content: { text: "", images: [] } })
+    }
+    upgraded.setAccount("账号乙")
+    upgraded.bindSurface("sidebar", key)
+    await write(upgraded, 1, "新版本确认归属的新稿")
+    upgraded.dispose()
+
+    const reopened = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: directory } } as never)
+    reopened.registerSurface(sidebar.registration)
+    reopened.setAccount("账号乙")
+    expect((await reopened.draftSnapshot(key)).content).toMatchObject({
+      text: "新版本确认归属的新稿", images: [{ dataUrl: "data:image/png;base64,aGVsbG8=" }],
+    })
+    reopened.bindSurface("sidebar", key)
+    await reopened.handleMessage("sidebar", {
+      type: "sessionSurface.draft.update", key, clientSeq: 2, token: token(sidebar.messages),
+      content: { ...content(""), references: [] },
+    })
+    const empty = await reopened.draftSnapshot(key)
+    expect(empty.content.text).toBe("")
+    const retry = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: directory } } as never)
+    retry.registerSurface(sidebar.registration)
+    retry.setAccount("账号乙")
+    expect(await retry.draftSnapshot(key)).toMatchObject({
+      legacyUnowned: true, revision: empty.revision, content: { text: "", images: [] },
+    })
+    retry.bindSurface("sidebar", key)
+    await retry.handleMessage("sidebar", {
+      type: "sessionSurface.draft.update", key, clientSeq: 1, token: token(sidebar.messages),
+      content: { ...empty.content, inputScrollTop: 0 },
+    })
+    expect((await retry.draftSnapshot(key)).legacyUnowned).toBe(true)
+    expect(JSON.parse(await readFile(target, "utf8")).draft.legacyUnowned).toBeUndefined()
+    retry.dispose()
+    reopened.setAccount("账号甲")
+    expect((await reopened.draftSnapshot(key)).content.text).toBe("")
+    expect(await readFile(source)).toEqual(old)
+    reopened.dispose()
+  })
+
+  it.each([false, true])("扫描附件期间确认的新稿重启后仍有图文（独立宿主 %s）", async (separate) => {
+    const { value, directory } = await coordinator()
+    const sidebar = surface("sidebar", "sidebar")
+    const next = { kind: "draft", id: "main-pending:写入" } as const
+    const account = "测试账号"
+    const storage = join(directory, "session-surface-drafts", "accounts", createHash("sha256").update(account).digest("hex"))
+    value.setAccount(account)
+    value.registerSurface(sidebar.registration)
+    const save = (draft: SessionSurfaceKey, text: string, image = false) =>
+      value.handleMessage("sidebar", { type: "sessionSurface.draft.update", key: draft, clientSeq: 1,
+        token: token(sidebar.messages), content: content(text, image) })
+    value.bindSurface("sidebar", key)
+    await save(key, "删除这一份")
+    value.bindSurface("sidebar", next)
+    await value.draftSnapshot(next)
+    const listed = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const read = fs.readdir
+    let armed = true
+    const pause = spyOn(fs, "readdir").mockImplementation(async (folder, ...args) => {
+      const entries = await read(folder, ...args)
+      if (folder === storage && armed) {
+        armed = false
+        listed.resolve()
+        await resume.promise
+      }
+      return entries
+    })
+    try {
+      value.delete(key)
+      await listed.promise
+      if (separate) {
+        const child = Bun.spawn([process.execPath, "--preload", resolve(import.meta.dir, "../setup/vscode-mock.ts"),
+          resolve(import.meta.dir, "../fixtures/draft-storage-writer.ts"), directory, account, next.id],
+          { stdout: "pipe", stderr: "inherit" })
+        expect(await new Response(child.stdout).text()).toBe("已确认保存\n")
+        expect(await child.exited).toBe(0)
+      } else {
+        await save(next, "保留另一份", true)
+        expect(sidebar.messages.some((m) => m.type === "sessionSurface.draft.ack" && m.key.id === next.id)).toBe(true)
+      }
+      resume.resolve()
+      await Bun.sleep(100)
+      const reloaded = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: directory } } as never)
+      reloaded.setAccount(account)
+      expect((await reloaded.draftSnapshot(next)).content).toMatchObject({
+        text: "保留另一份", images: [{ dataUrl: "data:image/png;base64,aGVsbG8=" }],
+      })
+      reloaded.dispose()
+    } finally {
+      resume.resolve()
+      pause.mockRestore()
+      value.dispose()
+    }
+  })
+
+  it("持锁宿主退出后，新进程不等心跳超时即可继续写入", async () => {
+    const { directory, value } = await coordinator()
+    const child = Bun.spawn([process.execPath, "--preload", resolve(import.meta.dir, "../setup/vscode-mock.ts"),
+      resolve(import.meta.dir, "../fixtures/draft-storage-writer.ts"), directory, "测试账号", "草稿", "hold"],
+      { stdout: "pipe", stderr: "inherit" })
+    try {
+      const packet = await child.stdout.getReader().read()
+      expect(new TextDecoder().decode(packet.value)).toBe("已持锁\n")
+      child.kill("SIGKILL")
+      await child.exited
+      expect(await withDraftStorage(directory, async () => "可以继续保存")).toBe("可以继续保存")
+    } finally {
+      if (child.exitCode === null) child.kill("SIGKILL")
+      await child.exited
+      value.dispose()
+    }
+  })
+
+  it("只缺附件时保留原快照并恢复正文", async () => {
+    const { value, directory } = await coordinator()
+    const sidebar = surface("sidebar", "sidebar")
+    value.registerSurface(sidebar.registration)
+    value.bindSurface("sidebar", key)
+    await value.handleMessage("sidebar", { type: "sessionSurface.draft.update", key, clientSeq: 1,
+      token: token(sidebar.messages), content: content("只剩正文", true) })
+    value.dispose()
+    const root = join(directory, "session-surface-drafts")
+    const original = await readFile(draftFile(root, key), "utf8")
+    await rm(join(root, "blobs"), { recursive: true })
+    const reopened = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: directory } } as never)
+    expect(await reopened.draftSnapshot(key)).toMatchObject({ missingAttachments: true, content: { text: "只剩正文", images: [] } })
+    expect(await readFile(`${draftFile(root, key)}.damaged`, "utf8")).toBe(original)
+    reopened.dispose()
+  })
+
+  it("切号关闭旧面板并隔离草稿和附件，切回原账号仍可读取", async () => {
+    const { value } = await coordinator()
+    value.setAccount("账号甲")
+    const sidebar = surface("sidebar", "sidebar")
+    value.registerSurface(sidebar.registration)
+    value.bindSurface("sidebar", key)
+    const ownership = token(sidebar.messages)
+    await value.handleMessage("sidebar", {
+      type: "sessionSurface.draft.update", key, clientSeq: 1, token: ownership,
+      content: content("甲的未发送原稿", true),
+    })
+    let closed = 0
+    value.registerPanel(key, { dispose: () => { closed++ } } as never, "editor")
+    const generation = value.generation
+    value.setAccount("账号甲")
+    expect(value.generation).toBe(generation)
+    expect(closed).toBe(0)
+
+    value.setAccount("账号乙")
+    expect(closed).toBe(1)
+    expect(value.keyForSurface("sidebar")).toBeUndefined()
+    value.bindSurface("sidebar", key)
+    await value.handleMessage("sidebar", {
+      type: "sessionSurface.draft.update", key, clientSeq: 2, token: ownership,
+      content: content("甲的迟到原稿"),
+    })
+    const draft = await value.draftSnapshot(key)
+    expect(draft.content.text).toBe("")
+    expect(draft.content.images).toHaveLength(0)
+    value.setAccount("账号甲")
+    expect((await value.draftSnapshot(key)).content.text).toBe("甲的未发送原稿")
+    expect((await value.draftSnapshot(key)).content.images).toHaveLength(1)
+    value.dispose()
+  })
+
+  it("迁移重载前冻结业务提交并通过正式草稿协议保存最后输入，释放后恢复编辑", async () => {
+    const { value } = await coordinator()
+    const sidebar = surface("sidebar", "sidebar")
+    const post = sidebar.registration.post
+    sidebar.registration.post = (message) => {
+      post(message)
+      if (message.type !== "sessionSurface.draft.flushRequested") return
+      void (async () => {
+        await value.handleMessage("sidebar", {
+          type: "sessionSurface.draft.update", key, clientSeq: 1,
+          token: token(sidebar.messages), content: content("尚未发送的最后输入", true),
+        })
+        await value.handleMessage("sidebar", {
+          type: "sessionSurface.draft.flush", key, clientSeq: 1, token: token(sidebar.messages),
+        })
+      })()
+    }
+    value.registerSurface(sidebar.registration)
+    value.bindSurface("sidebar", key)
+    await value.handleMessage("sidebar", { type: "sessionSurface.ready", key, draftRevision: 0, ownershipEpoch: token(sidebar.messages)?.epoch })
+    const release = await value.pauseForStorageMigration()
+    expect(value.stateForSurface("sidebar")?.storageMaintenance).toBeTrue()
+    expect(value.authorize("sidebar", {
+      type: "sendMessage", sessionID: key.id, sessionSurfaceToken: token(sidebar.messages),
+    })).toBeFalse()
+    const draft = await value.draftSnapshot(key)
+    expect(draft.content.text).toBe("尚未发送的最后输入")
+    expect(draft.content.images[0]?.dataUrl).toBe("data:image/png;base64,aGVsbG8=")
+    release()
+    expect(value.stateForSurface("sidebar")?.storageMaintenance).toBeUndefined()
+    expect(value.authorize("sidebar", {
+      type: "sendMessage", sessionID: key.id, sessionSurfaceToken: token(sidebar.messages),
+    })).toBeTrue()
+  })
+
+  it("草稿保存失败时不允许迁移重载并恢复原编辑状态", async () => {
+    const { value } = await coordinator()
+    const sidebar = surface("sidebar", "sidebar")
+    const post = sidebar.registration.post
+    sidebar.registration.post = (message) => {
+      post(message)
+      if (message.type === "sessionSurface.draft.flushRequested")
+        void value.handleMessage("sidebar", { type: "sessionSurface.draft.flushFailed", key })
+    }
+    value.registerSurface(sidebar.registration)
+    value.bindSurface("sidebar", key)
+    await value.handleMessage("sidebar", { type: "sessionSurface.ready", key, draftRevision: 0, ownershipEpoch: token(sidebar.messages)?.epoch })
+    await expect(value.pauseForStorageMigration()).rejects.toThrow("草稿未能保存")
+    expect(value.stateForSurface("sidebar")?.storageMaintenance).toBeUndefined()
+  })
+
   it("在主区交接、原生关闭和旧消息到达时始终只有一个有效 owner", async () => {
     const { value } = await coordinator()
     const sidebar = surface("sidebar", "sidebar")
@@ -107,6 +362,47 @@ describe("SessionSurfaceCoordinator", () => {
       value.unregisterSurface(id)
       expect(value.stateForSurface("sidebar")?.token).toBeDefined()
     }
+  })
+
+  it.each([false, true])("切换后丢弃旧会话就绪通知，同时保留当前会话的写入权（草稿升级 %s）", async (promoted) => {
+    const { value } = await coordinator()
+    const sidebar = surface("sidebar", "sidebar")
+    value.registerSurface(sidebar.registration)
+    const previous = promoted ? { kind: "draft", id: "main-pending:old" } as const : key
+    const next = { kind: "session", id: "session-b" } as const
+
+    await value.handleMessage("sidebar", { type: "sessionSurface.ready", key: previous, draftRevision: 0 })
+    expect(value.keyForSurface("sidebar")).toEqual(previous)
+    const epoch = token(sidebar.messages)?.epoch
+    if (promoted) value.promote(previous, key)
+    await value.handleMessage("sidebar", { type: "sessionSurface.active", key: next })
+    const current = token(sidebar.messages)
+    expect(epoch).toBeDefined()
+    expect(current).toBeDefined()
+    sidebar.messages.length = 0
+
+    await value.handleMessage("sidebar", {
+      type: "sessionSurface.ready",
+      key: previous,
+      draftRevision: 0,
+      ownershipEpoch: epoch,
+    })
+
+    expect(value.keyForSurface("sidebar")).toEqual(next)
+    expect(sidebar.messages.some((message) => message.type === "sessionSurface.select")).toBeFalse()
+    await value.handleMessage("sidebar", {
+      type: "sessionSurface.draft.flush",
+      key: next,
+      clientSeq: 0,
+      token: current,
+    })
+    expect(sidebar.messages).toContainEqual({
+      type: "sessionSurface.draft.ack",
+      draftKind: "barrier",
+      key: next,
+      clientSeq: 0,
+      revision: 0,
+    })
   })
 
   it("交接后必须等新 owner 确认当前 epoch，旧 ready 不能提前结束切换", async () => {
@@ -303,6 +599,125 @@ describe("SessionSurfaceCoordinator", () => {
       content: content("不应写入"),
     })
     expect((await value.draftSnapshot(other)).revision).toBe(0)
+  })
+
+  it("重开同名面板接受新序号，并拒绝旧面板的 token 和迟到注销", async () => {
+    const { value } = await coordinator()
+    const first = surface("sidebar", "sidebar")
+    const previous = value.registerSurface(first.registration)
+    value.bindSurface("sidebar", key)
+    const owner = token(first.messages)
+    await value.handleMessage("sidebar", { type: "sessionSurface.draft.update", key, clientSeq: 99, token: owner, content: content("旧稿") })
+    const second = surface("sidebar", "sidebar")
+    value.registerSurface(second.registration)
+    value.bindSurface("sidebar", key)
+    previous.dispose()
+    await value.handleMessage("sidebar", { type: "sessionSurface.draft.update", key, clientSeq: 1, token: token(second.messages), content: content("重开后的稿") })
+    await value.handleMessage("sidebar", { type: "sessionSurface.draft.update", key, clientSeq: 100, token: owner, content: content("迟到的旧稿") })
+    expect((await value.draftSnapshot(key)).content.text).toBe("重开后的稿")
+    expect(second.messages).toContainEqual(expect.objectContaining({ type: "sessionSurface.draft.rejected", clientSeq: 100 }))
+    value.dispose()
+  })
+
+  it("草稿比较忽略对象字段顺序和滚动，逐张核对图片实际内容", () => {
+    const before = { ...content(" 继续写 ", true), selection: { providerID: "a", modelID: "b" } }
+    const image = before.images[0]!
+    const after = { ...before, selection: { modelID: "b", providerID: "a" }, inputScrollTop: 23,
+      images: [{ filename: image.filename, sha256: "digest", dataUrl: image.dataUrl, id: image.id, mime: image.mime }] }
+    expect(sameSubmissionDraft(before, after)).toBeTrue()
+    expect(sameSubmissionDraft(before, { ...after, text: before.text.trim() })).toBeFalse()
+    expect(sameSubmissionDraft(after, { ...after, images: [{ ...after.images[0]!, dataUrl: "data:image/png;base64,YQ==" }] })).toBeFalse()
+  })
+
+  it("临时草稿转为正式会话后，重启宿主仍可取回带图的原提交", async () => {
+    const { directory, value } = await coordinator()
+    const from = { kind: "draft", id: "main-pending:recover" } as const
+    const sidebar = surface("sidebar", "sidebar")
+    value.registerSurface(sidebar.registration)
+    value.bindSurface("sidebar", from)
+    const messageID = "msg_pending_recovery"
+    await value.handleMessage("sidebar", { type: "sessionSurface.draft.update", key: from, clientSeq: 1,
+      token: token(sidebar.messages), submissionId: messageID, operationId: "发送", content: content("转正前的图文", true) })
+    await value.submissions.stop({ key: from, messageID, operationId: "停止" }, null)
+    value.promote(from, key)
+    value.bindSurface("sidebar", key)
+    await value.submissions.dispatch({ key, messageID, revision: 1, target: { sessionID: key.id, directory } })
+    await value.submissions.settle(messageID)
+    const owner = token(sidebar.messages)
+    await value.handleMessage("sidebar", { type: "sessionSurface.draft.update", key, clientSeq: 2,
+      token: owner, content: content("转正后继续写") })
+    value.dispose()
+
+    const reopened = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: directory } } as never)
+    const next = surface("sidebar", "sidebar")
+    reopened.registerSurface(next.registration)
+    reopened.bindSurface("sidebar", key)
+    const before = await reopened.draftSnapshot(key)
+    expect(before.content.text).toBe("转正后继续写")
+    await reopened.handleMessage("sidebar", { type: "sessionSurface.submission.restore", key, messageID,
+      revision: before.revision, operationId: "取回", token: token(next.messages) })
+    const after = await reopened.draftSnapshot(key)
+    expect(after.content.text).toBe("转正前的图文")
+    expect(after.content.images).toHaveLength(1)
+    reopened.dispose()
+  })
+
+  it("取回已写入后宿主退出，重开仍可找回暂存稿且不会重复取回", async () => {
+    const { directory, value } = await coordinator()
+    const sidebar = surface("sidebar", "sidebar")
+    value.registerSurface(sidebar.registration)
+    value.bindSurface("sidebar", key)
+    const owner = token(sidebar.messages)
+    const messageID = "msg_stopped"
+    await value.handleMessage("sidebar", { type: "sessionSurface.draft.update", key, clientSeq: 1, token: owner,
+      operationId: "发送", submissionId: messageID, content: content("带图片的原稿", true) })
+    await value.submissions.stop({ key, messageID, operationId: "停止" }, null)
+    await value.handleMessage("sidebar", { type: "sessionSurface.draft.update", key, clientSeq: 2, token: owner, content: content("下一份草稿") })
+    const folder = join(directory, "session-surface-drafts")
+    const name = (await readdir(folder)).find((file) => file.startsWith("submission-") && file.endsWith(".json"))!
+    const file = join(folder, name)
+    const original = await readFile(file)
+    const request = { type: "sessionSurface.submission.restore" as const, key, messageID }
+    await value.handleMessage("sidebar", { ...request, operationId: "过期", revision: 1, token: owner })
+    expect((await value.draftSnapshot(key)).content.text).toBe("下一份草稿")
+    await value.handleMessage("sidebar", { ...request, operationId: "取回", revision: 2, token: owner })
+    expect((await value.draftSnapshot(key)).content.images).toHaveLength(1)
+    value.dispose()
+    // 模拟草稿已原子替换、旧提交记录尚未来得及更新时退出。
+    await writeFile(file, original)
+    const reopened = new SessionSurfaceCoordinator({ globalStorageUri: { fsPath: directory } } as never)
+    const visible = Promise.withResolvers<string[]>()
+    const next = surface("sidebar", "sidebar")
+    reopened.registerSurface({ ...next.registration, post(message) {
+      next.registration.post(message)
+      if (message.type === "sessionSurface.submissions") {
+        visible.resolve(message.entries.filter((entry) => entry.canRestore).map((entry) => entry.messageID))
+      }
+    } })
+    reopened.bindSurface("sidebar", key)
+    const [parked, ...duplicates] = await visible.promise
+    expect(parked).toStartWith("parked:")
+    expect(duplicates).toHaveLength(0)
+    const draft = await reopened.draftSnapshot(key)
+    expect(draft.content.text).toBe("带图片的原稿")
+    const nextOwner = token(next.messages)
+    await reopened.handleMessage("sidebar", { ...request, operationId: "重复取回", revision: draft.revision, token: nextOwner })
+    expect((await reopened.draftSnapshot(key)).revision).toBe(draft.revision)
+    await reopened.handleMessage("sidebar", { ...request, messageID: parked!, operationId: "恢复暂存",
+      revision: draft.revision, token: nextOwner })
+    expect((await reopened.draftSnapshot(key)).content.text).toBe("下一份草稿")
+    // 页面还没消费到取回的快照，旧页面的后续编辑先到达宿主。
+    await reopened.handleMessage("sidebar", { type: "sessionSurface.draft.update", key, clientSeq: 1,
+      token: nextOwner, content: content("迟到的新编辑") })
+    const current = await reopened.draftSnapshot(key)
+    expect(current.content.text).toBe("迟到的新编辑")
+    const offered = next.messages.findLast((message) => message.type === "sessionSurface.submissions")
+    if (offered?.type !== "sessionSurface.submissions") throw new Error("没有草稿恢复列表")
+    expect(offered.entries.filter((entry) => entry.state === "parked")).toHaveLength(2)
+    await reopened.handleMessage("sidebar", { ...request, messageID: offered.entries.at(-1)!.messageID, operationId: "重新取回",
+      revision: current.revision, token: nextOwner })
+    expect((await reopened.draftSnapshot(key)).content.text).toBe("下一份草稿")
+    reopened.dispose()
   })
 
   it("空草稿已是 revision 1 时，立即更新并切换不会让 active 越过草稿队列", async () => {
@@ -543,71 +958,5 @@ describe("SessionSurfaceCoordinator", () => {
     expect(value.stateForSurface("sidebar")?.token).toBeDefined()
   })
 
-  it("官方 DSH 全局只保留一个 lease，并校验 taskId 后才接受 projection", async () => {
-    const { value } = await coordinator()
-    const sidebar = surface("sidebar", "sidebar")
-    value.registerSurface(sidebar.registration)
-    value.bindSurface("sidebar", key)
-    const sidebarToken = token(sidebar.messages)
-    expect(
-      value.authorize("sidebar", {
-        type: "chipmateDeepSeekHarness.activate",
-        taskId: "task-a",
-        sessionSurfaceToken: sidebarToken,
-      }),
-    ).toBeTrue()
-    expect(value.canUseDshTransport("sidebar")).toBeTrue()
 
-    const detached = value.detachDshOwner(key)
-    expect(sidebar.messages.findLast((message) => message.type === "sessionSurface.dsh.detachRequested")).toEqual({
-      type: "sessionSurface.dsh.detachRequested",
-      key,
-      taskId: "task-a",
-    })
-    expect(
-      value.authorize("sidebar", {
-        type: "chipmateDeepSeekHarness.detached",
-        taskId: "task-a",
-        sessionSurfaceToken: sidebarToken,
-      }),
-    ).toBeTrue()
-    await detached
-    expect(value.canUseDshTransport("sidebar")).toBeTrue()
-
-    const projection = value.waitForDshProjection("sidebar", key)
-    expect(
-      value.authorize("sidebar", {
-        type: "chipmateDeepSeekHarness.projectionReady",
-        taskId: "wrong-task",
-        sessionId: "official-a",
-        connectionGeneration: 1,
-        sessionSurfaceToken: sidebarToken,
-      }),
-    ).toBeFalse()
-    expect(
-      value.authorize("sidebar", {
-        type: "chipmateDeepSeekHarness.projectionReady",
-        taskId: "task-a",
-        sessionId: "official-a",
-        connectionGeneration: 1,
-        sessionSurfaceToken: sidebarToken,
-      }),
-    ).toBeTrue()
-    await projection
-
-    const other: SessionSurfaceKey = { kind: "session", id: "session-b" }
-    const main = surface("main:b", "main-editor", other)
-    value.registerSurface(main.registration)
-    value.claimMain(other, "main:b")
-    const mainToken = token(main.messages)
-    expect(
-      value.authorize("main:b", {
-        type: "chipmateDeepSeekHarness.activate",
-        taskId: "task-b",
-        sessionSurfaceToken: mainToken,
-      }),
-    ).toBeTrue()
-    expect(value.canUseDshTransport("main:b")).toBeTrue()
-    expect(value.canUseDshTransport("sidebar")).toBeFalse()
-  })
 })

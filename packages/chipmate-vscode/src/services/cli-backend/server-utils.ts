@@ -8,3 +8,14 @@ export function parseServerPort(output: string): number | null {
   if (!match) return null
   return parseInt(match[1]!, 10)
 }
+
+export class ServerStartupError extends Error {
+  readonly userMessage: string
+  readonly userDetails: string
+  constructor(userMessage: string, userDetails: string) {
+    super(userDetails)
+    this.name = "ServerStartupError"
+    this.userMessage = userMessage
+    this.userDetails = userDetails
+  }
+}

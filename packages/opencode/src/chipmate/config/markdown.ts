@@ -13,6 +13,7 @@ export namespace ChipMateMarkdown {
 
   export type Options = {
     trusted: boolean
+    skillReference?: (file: string) => void
     fileScope?: ConfigVariable.FileScope
     sourceScope?: ConfigVariable.FileScope | readonly ConfigVariable.FileScope[]
   }
@@ -39,7 +40,8 @@ export namespace ChipMateMarkdown {
       text,
       type: "path",
       path: item,
-      missing: "empty",
+      missing: options.skillReference ? "error" : "empty",
+      onFile: options.skillReference,
       escapeJson: false,
       trusted: options.trusted,
       fileScope: options.fileScope,

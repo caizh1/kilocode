@@ -16,11 +16,8 @@ import type { AgentInfo } from "../../types/messages"
 import { isEnterKeyCommitNotIme } from "../../utils/ime-enter"
 import { UltraModeDialog } from "./UltraModeDialog"
 import { DocumentModeDialog } from "./DocumentModeDialog"
-import { DeepSeekHarnessDialog } from "./DeepSeekHarnessDialog"
 import { useIndexing } from "../../context/indexing"
 import { useVSCode } from "../../context/vscode"
-import { useDeepSeekHarness } from "../../context/deepseek-harness"
-import { DEEPSEEK_HARNESS_AGENT } from "../../../../src/shared/deepseek-harness"
 
 /** Format an agent for display. Uses displayName if available, otherwise title-cases the slug. */
 function formatAgentLabel(agent: AgentInfo): string {
@@ -37,7 +34,6 @@ const icons = {
   build: "code",
   code: "code",
   debug: "debug-alt",
-  "deepseek-harness": "hubot",
   document: "book",
   plan: "checklist",
   ultra: "sparkle",
@@ -259,17 +255,15 @@ export const ModeSwitcher: Component<ModeSwitcherProps> = (props) => {
   const indexing = useIndexing()
   const vscode = useVSCode()
   const language = useLanguage()
-  const dsh = useDeepSeekHarness()
   const id = () => props.sessionID?.()
   const [pending, setPending] = createSignal<
-    { sessionID: string; agent: "document" | "ultra" | typeof DEEPSEEK_HARNESS_AGENT } | undefined
+    { sessionID: string; agent: "document" | "ultra" } | undefined
   >()
 
   createEffect(
     on(id, (next) => {
       const origin = pending()
       if (origin === undefined || origin.sessionID === next) return
-      if (origin.agent === DEEPSEEK_HARNESS_AGENT && !origin.sessionID && next) return
       setPending(undefined)
     }),
   )
@@ -279,15 +273,6 @@ export const ModeSwitcher: Component<ModeSwitcherProps> = (props) => {
   }
 
   const select = (name: string) => {
-    if (name === DEEPSEEK_HARNESS_AGENT) {
-      if (dsh.active()) {
-        focus()
-        return
-      }
-      setPending({ sessionID: id() ?? "", agent: DEEPSEEK_HARNESS_AGENT })
-      return
-    }
-    if (dsh.active()) dsh.deactivate()
     const current = session.selectedAgent(id())
     const target = session.agents().find((agent) => agent.name === name)
     if (
@@ -322,20 +307,11 @@ export const ModeSwitcher: Component<ModeSwitcherProps> = (props) => {
     return language.t("documentAgent.unavailable")
   }
 
-  const confirm = (agent: "document" | "ultra" | typeof DEEPSEEK_HARNESS_AGENT) => {
+  const confirm = (agent: "document" | "ultra") => {
     const origin = pending()
     if (origin === undefined || origin.agent !== agent) return
     const sid = id() ?? ""
     setPending(undefined)
-    if (agent === DEEPSEEK_HARNESS_AGENT) {
-      if (origin.sessionID && sid && origin.sessionID !== sid) {
-        focus()
-        return
-      }
-      dsh.activate(session.selected(id()))
-      focus()
-      return
-    }
     const target = session.agents().find((item) => item.name === agent)
     if (origin.sessionID !== sid || target?.native !== true) {
       focus()
@@ -349,17 +325,13 @@ export const ModeSwitcher: Component<ModeSwitcherProps> = (props) => {
     <>
       <ModeSwitcherBase
         agents={session.agents()}
-        value={dsh.active() ? DEEPSEEK_HARNESS_AGENT : session.selectedAgent(id())}
+        value={session.selectedAgent(id())}
         onSelect={select}
         disabledReason={disabledReason}
         onDisabledSelect={() => vscode.postMessage({ type: "openSettingsTab", tab: "indexing" })}
       />
       <UltraModeDialog open={pending()?.agent === "ultra"} onConfirm={() => confirm("ultra")} />
       <DocumentModeDialog open={pending()?.agent === "document"} onConfirm={() => confirm("document")} />
-      <DeepSeekHarnessDialog
-        open={pending()?.agent === DEEPSEEK_HARNESS_AGENT}
-        onConfirm={() => confirm(DEEPSEEK_HARNESS_AGENT)}
-      />
     </>
   )
 }

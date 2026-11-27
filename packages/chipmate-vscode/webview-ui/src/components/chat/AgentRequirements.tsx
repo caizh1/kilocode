@@ -21,7 +21,7 @@ export const AgentRequirements: Component = () => {
   const extensions = () => result()?.vscode_extensions ?? []
   const total = () => skills().length + mcps().length + extensions().length
   const marketplace = () =>
-    skills().some((item) => item.status !== "ready") || mcps().some((item) => item.status !== "ready")
+    skills().some((item) => item.status === "missing") || mcps().some((item) => item.status !== "ready")
   const tools = () => {
     if (skills().length && mcps().length) {
       return `${language.t("agentRequirements.group.skills")} / ${language.t("agentRequirements.group.mcps")}`

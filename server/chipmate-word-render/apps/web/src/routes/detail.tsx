@@ -15,7 +15,7 @@ import type {
   SkillDetail,
   SkillSummary,
 } from "@chipmate/market-contracts"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { bytes, compact, date, InlineError, mutate, request, Skeleton, useApi } from "../shared"
 import { image, repair } from "../icons"
 import { track } from "../analytics"
@@ -42,7 +42,18 @@ export function Detail(props: {
   const [favorite, setFavorite] = useState(false)
   const [installation, setInstallation] = useState<InstallationState>()
   const [busy, setBusy] = useState<"favorite" | "install">()
-  const [pending, setPending] = useState<"install" | "archive">()
+  const [pending, setPending] = useState<{ action: "install" | "archive"; revision: number }>()
+  const previewRequest = useRef<AbortController | undefined>(undefined)
+  const files = useApi<SkillDetail["files"]>(revision ? `/api/v1/skills/${encodeURIComponent(props.id)}/files?revision=${revision}` : undefined)
+  const document = useApi<FilePreview>(revision ? `/api/v1/skills/${encodeURIComponent(props.id)}/files/SKILL.md?revision=${revision}` : undefined)
+
+  useEffect(() => { detail.refresh() }, [props.id, props.sync, detail.refresh])
+  useEffect(() => { setRevision(""); setFavorite(false); setInstallation(undefined) }, [props.id])
+  useEffect(() => {
+    setPreview(undefined)
+    setPending(undefined)
+    return () => { previewRequest.current?.abort() }
+  }, [props.id, revision])
 
   useEffect(() => {
     track("skill_open", { skillId: props.id })
@@ -60,6 +71,7 @@ export function Detail(props: {
       request<InstallationState[]>("/api/v1/me/installations", abort.signal),
     ])
       .then(([favorites, installations]) => {
+        if (abort.signal.aborted) return
         setFavorite(favorites.some((item) => item.id === props.id))
         setInstallation(installations.find((item) => item.skillId === props.id && item.status !== "removed"))
       })
@@ -70,16 +82,21 @@ export function Detail(props: {
   }, [props.id, props.sync, props.user])
 
   const open = async (path: string) => {
+    previewRequest.current?.abort()
+    const controller = new AbortController()
+    previewRequest.current = controller
     setError("")
     const params = revision ? `?revision=${revision}` : ""
     try {
-      setPreview(
-        await request<FilePreview>(
+      const result = await request<FilePreview>(
           `/api/v1/skills/${encodeURIComponent(props.id)}/files/${path.split("/").map(encodeURIComponent).join("/")}${params}`,
-        ),
-      )
+          controller.signal,
+        )
+      if (controller.signal.aborted) return
+      setPreview(result)
       track("skill_file_preview", { skillId: props.id, ...(revision ? { revision: Number(revision) } : {}) })
     } catch (err) {
+      if (controller.signal.aborted) return
       setError(err instanceof Error ? err.message : String(err))
     }
   }
@@ -133,7 +150,7 @@ export function Detail(props: {
     const item = selected()
     if (!item) return
     if (riskOf(item.report).level !== "none") {
-      setPending(action)
+      setPending({ action, revision: item.revision })
       return
     }
     if (action === "install") void performInstall()
@@ -141,8 +158,8 @@ export function Detail(props: {
   }
 
   const confirm = () => {
-    const action = pending
-    const item = selected()
+    const action = pending?.action
+    const item = detail.data?.releases.find((entry) => entry.revision === pending?.revision)
     setPending(undefined)
     if (!action || !item) return
     if (action === "install") void performInstall()
@@ -250,7 +267,7 @@ export function Detail(props: {
             <BookOpenText />
             <h2>技能说明</h2>
           </div>
-          <pre>{item.markdown || "此技能尚未提供 SKILL.md 说明。"}</pre>
+          <pre>{(revision ? document.data?.text : item.markdown) || "此技能尚未提供 SKILL.md 说明。"}</pre>
         </article>
         <aside className="detail-sidebar">
           <section className="glass-panel file-panel">
@@ -277,7 +294,7 @@ export function Detail(props: {
               </select>
             </label>
             <div className="file-list">
-              {item.files.map((file) => (
+              {(revision ? files.data ?? [] : item.files).map((file) => (
                 <button key={file.path} disabled={!file.previewable} onClick={() => void open(file.path)}>
                   <FileCode />
                   <span>
@@ -319,8 +336,8 @@ export function Detail(props: {
       )}
       {pending && (
         <RiskDialog
-          report={active.report}
-          action={pending === "install" ? "安装" : "下载"}
+          report={item.releases.find((entry) => entry.revision === pending.revision)?.report ?? active.report}
+          action={pending.action === "install" ? "安装" : "下载"}
           close={() => setPending(undefined)}
           confirm={confirm}
         />

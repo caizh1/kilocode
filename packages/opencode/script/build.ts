@@ -399,6 +399,7 @@ for (const item of targets) {
   const rootPath = path.resolve(dir, "../../node_modules/@opentui/core/parser.worker.js") // chipmate_change
   const parserWorker = fs.realpathSync(fs.existsSync(localPath) ? localPath : rootPath)
   const workerPath = "./src/cli/tui/worker.ts"
+  const colleagueWorkerPath = "./src/chipmate/session/colleague-snapshot-worker.ts" // chipmate_change
   const sessionExportWorkerPath = "./src/chipmate/session-export/worker.ts" // chipmate_change
   const indexingProcessName = item.os === "win32" ? "chipmate-indexer.exe" : "chipmate-indexer" // chipmate_change
   const codeGraphParserWorkerPath = "codegraph-parser-worker.mjs" // chipmate_change
@@ -419,14 +420,8 @@ for (const item of targets) {
     // chipmate_change end
     format: "esm",
     minify: true,
-    // chipmate_change start - disable code-splitting to avoid a Bun 1.3.14 codegen bug.
-    // With splitting:true Bun emits cross-chunk re-exports like `import{vn as G9}` whose
-    // binding isn't top-level, so the compiled binary crashes at startup on the baseline
-    // target: "SyntaxError: Exported binding 'G9' needs to refer to a top-level declared
-    // variable." (Bun oven-sh/bun#25621, #5344, #7265; also opencode#23349). Fixed upstream
-    // in Bun#26089, post-1.3.14. Splitting only deduped shared code between the entrypoints;
-    // turning it off inlines per entrypoint and produces a valid binary.
-    splitting: false,
+    // chipmate_change start - 仓库固定新版 Bun；共用模块只嵌入一次，按入口加载。
+    splitting: true,
     // chipmate_change end
     compile: {
       autoloadBunfig: false,
@@ -435,12 +430,12 @@ for (const item of targets) {
       autoloadPackageJson: true,
       target: compileTarget,
       outfile: `dist/${name}/bin/chipmate`, // chipmate_change
-      execArgv: [`--user-agent=chipmate/${Script.version}`, "--use-system-ca", "--"], // chipmate_change
+      execArgv: [`--user-agent=chipmate/${Script.version}`, "--use-system-ca", "--smol", "--"], // chipmate_change
       windows: {},
     },
     // chipmate_change start - packages/app was removed; no embedded web UI
     files: {},
-    entrypoints: ["./src/index.ts", parserWorker, workerPath, sessionExportWorkerPath],
+    entrypoints: ["./src/index.ts", parserWorker, workerPath, sessionExportWorkerPath, colleagueWorkerPath],
     // chipmate_change end
     define: {
       FFF_LIBC: JSON.stringify(item.abi === "musl" ? "musl" : "gnu"),
@@ -448,6 +443,7 @@ for (const item of targets) {
       CHIPMATE_MODELS_DEV: generated.modelsData,
       OTUI_TREE_SITTER_WORKER_PATH: bunfsRoot + workerRelativePath,
       CHIPMATE_WORKER_PATH: workerPath,
+      CHIPMATE_COLLEAGUE_WORKER_PATH: colleagueWorkerPath, // chipmate_change
       CHIPMATE_SESSION_EXPORT_WORKER_PATH: sessionExportWorkerPath, // chipmate_change
       CHIPMATE_INDEXING_PROCESS_PATH: `'${indexingProcessName}'`, // chipmate_change
       CHIPMATE_CODEGRAPH_WORKER_PATH: codeGraphParserWorkerPath, // chipmate_change
@@ -484,7 +480,7 @@ for (const item of targets) {
       autoloadPackageJson: true,
       target: compileTarget,
       outfile: `dist/${name}/bin/${indexingProcessName}`,
-      execArgv: [`--user-agent=chipmate/${Script.version}`, "--use-system-ca", "--"],
+      execArgv: [`--user-agent=chipmate/${Script.version}`, "--use-system-ca", "--smol", "--"],
       windows: {},
     },
     entrypoints: ["./src/chipmate/indexing-process.ts"],

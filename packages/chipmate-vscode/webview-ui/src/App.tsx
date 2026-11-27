@@ -1,6 +1,12 @@
-import { Component, createSignal, createMemo, Switch, Match, onMount, onCleanup } from "solid-js"
+import { ColleagueChat } from "./components/chat/ColleagueChat"
+import { ColleagueShareDialog } from "./components/chat/ColleagueShareDialog"
+import { createColleagueClient } from "./components/chat/colleague-client"
+import { useEnterprise } from "./context/enterprise"
+import { EnterpriseLogin } from "./components/EnterpriseLogin"
+import { Component, createEffect, createSignal, createMemo, ErrorBoundary, Show, Switch, Match, onMount, onCleanup, lazy } from "solid-js"
+import { Button } from "@chipmate/chipmate-ui/button"
 import { ThemeProvider } from "@chipmate/chipmate-ui/theme"
-import { DialogProvider } from "@chipmate/chipmate-ui/context/dialog"
+import { DialogProvider, useDialog } from "@chipmate/chipmate-ui/context/dialog"
 import { MarkedProvider } from "@chipmate/chipmate-ui/context/marked"
 import { CodeComponentProvider } from "@chipmate/chipmate-ui/context/code"
 import { DiffComponentProvider } from "@chipmate/chipmate-ui/context/diff"
@@ -10,8 +16,6 @@ import { Diff } from "@chipmate/chipmate-ui/diff"
 import { File } from "@chipmate/chipmate-ui/file"
 import { DataProvider } from "@chipmate/chipmate-ui/context/data"
 import { Toast } from "@chipmate/chipmate-ui/toast"
-import Settings from "./components/settings/Settings"
-import ProfileView from "./components/profile/ProfileView"
 import { VSCodeProvider, useVSCode } from "./context/vscode"
 import { ServerProvider, useServer } from "./context/server"
 import { ProviderProvider, useProvider } from "./context/provider"
@@ -29,11 +33,11 @@ import { LanguageBridge } from "./context/language-bridge"
 import { TurnChangesProvider } from "./context/turn-changes"
 import { ChatView } from "./components/chat"
 import { SidebarEmptyState } from "./components/chat/SidebarEmptyState"
+import HistoryView from "./components/history/HistoryView"
 import { registerExpandedTaskTool } from "./components/chat/TaskToolExpanded"
 import { registerVscodeToolOverrides } from "./components/chat/VscodeToolOverrides"
 import { registerUfsReviewTool } from "./components/chat/UfsReviewToolCard"
 import { SpeechToTextPrewarm } from "./components/speech-to-text/SpeechToTextPrewarm"
-import { DeepSeekHarnessProvider, useDeepSeekHarness } from "./context/deepseek-harness"
 import { requestAgentSelection } from "./components/shared/ModeSwitcher"
 
 // Override the upstream "task" tool renderer with the fully-expanded version
@@ -42,7 +46,6 @@ registerExpandedTaskTool()
 registerUfsReviewTool()
 // Apply VS Code sidebar preferences to other tools (e.g. bash expanded by default).
 registerVscodeToolOverrides()
-import HistoryView from "./components/history/HistoryView"
 import { NotificationsProvider } from "./context/notifications"
 import { FeedbackProvider } from "./context/feedback"
 import { ChipMateEmbeddingModelsProvider } from "./context/chipmate-embedding-models"
@@ -51,7 +54,11 @@ import type { Message as SDKMessage, Part as SDKPart } from "@chipmate/sdk/v2"
 import { gatewayTarget } from "./utils/internal-offline-ui"
 import "./styles/chat.css"
 
-type ViewType = "newTask" | "history" | "profile" | "settings" | "subAgentViewer"
+// 设置和个人资料仍按需加载。历史入口随侧栏加载，避免首击依赖远端分块。
+const Settings = lazy(() => import("./components/settings/Settings"))
+const ProfileView = lazy(() => import("./components/profile/ProfileView"))
+
+type ViewType = "newTask" | "history" | "profile" | "settings" | "subAgentViewer" | "colleague"
 const VALID_VIEWS = new Set<string>(["newTask", "history", "profile", "settings", "subAgentViewer"])
 
 /**
@@ -77,7 +84,6 @@ export const DataBridge: Component<{ children: any }> = (props) => {
   const prov = useProvider()
   const server = useServer()
   const surface = useSessionSurface()
-  const harness = useDeepSeekHarness()
 
   // Memos for fields that change infrequently (not per-token) — cheap and
   // avoids allocating a fresh array/object on every consumer read.
@@ -222,7 +228,7 @@ export const DataBridge: Component<{ children: any }> = (props) => {
         session.selectSession(id)
       }}
     >
-      <TurnChangesProvider enabled={!harness.active()}>{props.children}</TurnChangesProvider>
+      <TurnChangesProvider>{props.children}</TurnChangesProvider>
     </DataProvider>
   )
 }
@@ -275,14 +281,28 @@ export const PlantUmlBridge: Component = () => {
 
 // Inner app component that uses the contexts
 const AppContent: Component = () => {
-  const [currentView, setCurrentView] = createSignal<ViewType>("newTask")
-  const [settingsTab, setSettingsTab] = createSignal<string | undefined>()
+  const initial = (window as Window & { CHIPMATE_INITIAL_PANEL?: { view: "settings" | "profile"; tab?: string } })
+    .CHIPMATE_INITIAL_PANEL
+  const target = initial?.view === "profile" ? gatewayTarget() : initial
+  const [currentView, setCurrentView] = createSignal<ViewType>(target?.view ?? "newTask")
+  const [settingsTab, setSettingsTab] = createSignal<string | undefined>(target?.tab)
   const session = useSession()
   const tabs = useLocalTabs()
   const server = useServer()
   const vscode = useVSCode()
-  const dsh = useDeepSeekHarness()
   const surface = useSessionSurface()
+
+  const enterprise = useEnterprise()
+  const dialog = useDialog()
+  const account = createMemo(() => enterprise().authenticated ? enterprise().accountScope : undefined)
+  const colleague = createColleagueClient(account)
+  const colleagueEvents = vscode.onMessage((message) => {
+    if (message.type === "colleagueOpen") {
+      setCurrentView("colleague")
+      session.loadSessions()
+    }
+  })
+  onCleanup(colleagueEvents)
 
   const handleViewAction = (action: string) => {
     switch (action) {
@@ -330,7 +350,7 @@ const AppContent: Component = () => {
   const cycleAgent = (direction: 1 | -1) => {
     const available = session.agents().filter((a) => a.mode !== "subagent" && !a.hidden)
     if (available.length <= 1) return
-    const current = dsh.active() ? "deepseek-harness" : session.selectedAgent()
+    const current = session.selectedAgent()
     const idx = available.findIndex((a) => a.name === current)
     const raw = idx + direction
     const next = raw < 0 ? available.length - 1 : raw >= available.length ? 0 : raw
@@ -431,6 +451,7 @@ const AppContent: Component = () => {
       <Switch
         fallback={
           <ChatView
+            answerSelection
             continueInWorktree
             onForkMessage={handleForkMessage}
             forkState={forkState()}
@@ -439,18 +460,39 @@ const AppContent: Component = () => {
           />
         }
       >
-        <Match when={currentView() === "newTask"}>
-          <ChatView
-            onSelectSession={handleSelectSession}
-            onForkMessage={handleForkMessage}
-            forkState={forkState()}
-            continueInWorktree
-            promptBoxId="sidebar:new-task"
-            emptyState={emptyState}
-          />
-        </Match>
-        <Match when={currentView() === "history"}>
-          <HistoryView onSelectSession={handleSelectSession} onBack={() => setCurrentView("newTask")} />
+        <Match when={currentView() === "newTask" || currentView() === "history" || currentView() === "colleague"}>
+          <div class="sidebar-chat-pane" hidden={currentView() !== "newTask"}>
+            <ChatView
+              active={currentView() === "newTask"}
+              answerSelection
+              onSelectSession={handleSelectSession}
+              onForkMessage={handleForkMessage}
+              forkState={forkState()}
+              continueInWorktree
+              promptBoxId="sidebar:new-task"
+              emptyState={emptyState}
+            />
+          </div>
+          <Show when={currentView() === "history"}>
+            <ErrorBoundary fallback={(_, reset) => (
+              <div role="alert">
+                <p>历史会话暂时无法显示</p>
+                <Button onClick={reset}>重试</Button>
+                <Button onClick={() => setCurrentView("newTask")}>返回聊天</Button>
+              </div>
+            )}>
+              <HistoryView onSelectSession={handleSelectSession} onBack={() => setCurrentView("newTask")}
+                onShare={colleague.ready() ? (id) => dialog.show(() => <ColleagueShareDialog client={colleague} sessionID={id} />) : undefined} />
+            </ErrorBoundary>
+          </Show>
+          <div class="sidebar-chat-pane" hidden={currentView() !== "colleague"}>
+            <Show when={colleague.account()} keyed>
+              <ColleagueChat client={colleague} sessions={session.sessions}
+                active={currentView() === "colleague"}
+                onExit={() => setCurrentView("newTask")}
+                onImport={(id) => { session.loadSessions(); handleSelectSession(id) }} />
+            </Show>
+          </div>
         </Match>
         <Match when={currentView() === "profile"}>
           <ProfileView
@@ -480,6 +522,7 @@ const App: Component = () => {
     <ThemeProvider defaultTheme="chipmate-vscode">
       <DialogProvider>
         <VSCodeProvider>
+          <EnterpriseLogin>
           <SessionSurfaceProvider>
             <MermaidDownloadBridge />
             <PlantUmlBridge />
@@ -490,38 +533,37 @@ const App: Component = () => {
                     <CodeComponentProvider component={Code}>
                       <FileComponentProvider component={File}>
                         <ProviderProvider>
-                          <DeepSeekHarnessProvider>
-                            <ConfigProvider>
-                              <SpeechToTextPrewarm />
-                              <DisplayProvider>
-                                <WorkStyleProvider>
-                                  <IndexingProvider>
-                                    <ChipMateEmbeddingModelsProvider>
-                                      <ImageModelsProvider>
-                                        <NotificationsProvider>
-                                          <SessionProvider>
-                                            <ManualCompactionProvider>
-                                              <LocalTabsProvider>
-                                                <AgentRequirementsProvider>
-                                                  <MemoryProvider>
-                                                    <FeedbackProvider>
-                                                      <DataBridge>
-                                                        <AppContent />
-                                                      </DataBridge>
-                                                    </FeedbackProvider>
-                                                  </MemoryProvider>
-                                                </AgentRequirementsProvider>
-                                              </LocalTabsProvider>
-                                            </ManualCompactionProvider>
-                                          </SessionProvider>
-                                        </NotificationsProvider>
-                                      </ImageModelsProvider>
-                                    </ChipMateEmbeddingModelsProvider>
-                                  </IndexingProvider>
-                                </WorkStyleProvider>
-                              </DisplayProvider>
-                            </ConfigProvider>
-                          </DeepSeekHarnessProvider>
+                          <ConfigProvider>
+                            <SpeechToTextPrewarm />
+                            <DisplayProvider>
+                              <WorkStyleProvider>
+                                <IndexingProvider onDemand={(window as Window & { CHIPMATE_INITIAL_PANEL?: { view: string } })
+                                  .CHIPMATE_INITIAL_PANEL?.view === "settings"}>
+                                  <ChipMateEmbeddingModelsProvider>
+                                    <ImageModelsProvider>
+                                      <NotificationsProvider>
+                                        <SessionProvider>
+                                          <ManualCompactionProvider>
+                                            <LocalTabsProvider>
+                                              <AgentRequirementsProvider>
+                                                <MemoryProvider>
+                                                  <FeedbackProvider>
+                                                    <DataBridge>
+                                                      <AppContent />
+                                                    </DataBridge>
+                                                  </FeedbackProvider>
+                                                </MemoryProvider>
+                                              </AgentRequirementsProvider>
+                                            </LocalTabsProvider>
+                                          </ManualCompactionProvider>
+                                        </SessionProvider>
+                                      </NotificationsProvider>
+                                    </ImageModelsProvider>
+                                  </ChipMateEmbeddingModelsProvider>
+                                </IndexingProvider>
+                              </WorkStyleProvider>
+                            </DisplayProvider>
+                          </ConfigProvider>
                         </ProviderProvider>
                       </FileComponentProvider>
                     </CodeComponentProvider>
@@ -530,6 +572,7 @@ const App: Component = () => {
               </LanguageBridge>
             </ServerProvider>
           </SessionSurfaceProvider>
+          </EnterpriseLogin>
         </VSCodeProvider>
         <Toast.Region />
       </DialogProvider>

@@ -79,6 +79,7 @@ const AgentBehaviourTab: Component = () => {
 
   // Fetch skills whenever the skills subtab becomes active
   createEffect(() => {
+    if (activeSubtab() === "mcpServers") session.refreshMcpStatus()
     if (activeSubtab() === "skills") {
       session.refreshSkills()
     }

@@ -24,6 +24,8 @@ const layer = Layer.effect(
       get: (id) => InstanceState.useEffect(state, (jobs) => jobs.get(id)),
       start: (input) => InstanceState.useEffect(state, (jobs) => jobs.start(input)),
       extend: (input) => InstanceState.useEffect(state, (jobs) => jobs.extend(input)),
+      startRun: (input) => InstanceState.useEffect(state, (jobs) => jobs.startRun(input)), // chipmate_change
+      extendRun: (input) => InstanceState.useEffect(state, (jobs) => jobs.extendRun(input)), // chipmate_change
       wait: (input) => InstanceState.useEffect(state, (jobs) => jobs.wait(input)),
       waitForPromotion: (id) => InstanceState.useEffect(state, (jobs) => jobs.waitForPromotion(id)),
       promote: (id) => InstanceState.useEffect(state, (jobs) => jobs.promote(id)),

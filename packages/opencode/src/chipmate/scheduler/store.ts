@@ -10,6 +10,7 @@ import type {
   SchedulerCommand,
 } from "@opencode-ai/core/chipmate/scheduler/types"
 import { nextTime, validate } from "./time"
+import { normalizeDefinition } from "@opencode-ai/core/chipmate/scheduler/session"
 
 export type Scope = { key: string; directory: string }
 type TaskRow = {
@@ -24,6 +25,7 @@ type TaskRow = {
 type RunRow = { data: string; cancel_requested: number }
 const task = (row: TaskRow): ScheduledTask => ({
   ...JSON.parse(row.definition),
+  ...normalizeDefinition(JSON.parse(row.definition)),
   id: row.id,
   directory: row.directory,
   version: row.version,
@@ -70,27 +72,39 @@ export function makeStore(db: Database.Interface["db"]) {
     messageID: MessageID.ascending(),
     owner: "",
     snapshot: value,
+    ...(value.source ? { source: value.source } : {}),
   })
+  const checkBinding = (tx: Pick<typeof db, "get">, scope: Scope, definition: TaskDefinition) =>
+    Effect.gen(function* () {
+      if (!definition.sessionID) return
+      const other = yield* tx.get(
+        sql`SELECT id FROM chipmate_scheduled_task WHERE scope!=${scope.key} AND json_extract(definition,'$.sessionID')=${definition.sessionID} LIMIT 1`,
+      )
+      if (other) throw new Error("目标会话已绑定其他账号或配置范围")
+    })
 
-  const command = (scope: Scope, input: SchedulerCommand, now = Date.now()) =>
+  const command = (scope: Scope, input: SchedulerCommand, now = Date.now(), source?: ScheduledTask["source"]) =>
     db.transaction(
       (tx) =>
         Effect.gen(function* () {
           if (input.action === "create") {
             if (!input.definition || !input.key) throw new Error("缺少任务配置或请求标识")
-            validate(input.definition)
+            const definition = normalizeDefinition(input.definition)
+            validate(definition)
             const previous = yield* tx.get<TaskRow>(
               sql`SELECT * FROM chipmate_scheduled_task WHERE scope=${scope.key} AND request_key=${input.key}`,
             )
             if (previous) return task(previous)
-            const next = nextTime(input.definition.schedule, input.definition.timezone, now)
+            yield* checkBinding(tx, scope, definition)
+            const next = nextTime(definition.schedule, definition.timezone, now)
             if (next === null) throw new Error("执行时间必须晚于当前时间")
             const id = `schedule_${randomUUID()}`
             yield* tx.run(
-              sql`INSERT INTO chipmate_scheduled_task(id,scope,directory,version,status,definition,next_at,created_at,request_key) VALUES(${id},${scope.key},${scope.directory},1,'enabled',${JSON.stringify(input.definition)},${next},${now},${input.key})`,
+              sql`INSERT INTO chipmate_scheduled_task(id,scope,directory,version,status,definition,next_at,created_at,request_key) VALUES(${id},${scope.key},${scope.directory},1,'enabled',${JSON.stringify({ ...definition, source })},${next},${now},${input.key})`,
             )
             return {
-              ...input.definition,
+              ...definition,
+              ...(source ? { source } : {}),
               id,
               directory: scope.directory,
               version: 1,
@@ -142,11 +156,18 @@ export function makeStore(db: Database.Interface["db"]) {
           if (input.version !== value.version) throw new Error("任务已修改，请刷新后重试")
           if (input.action === "update") {
             if (!input.definition) throw new Error("缺少任务配置")
-            validate(input.definition)
-            Object.assign(value, input.definition)
+            const definition = normalizeDefinition(input.definition, value)
+            validate(definition)
+            yield* checkBinding(tx, scope, definition)
+            Object.assign(value, definition)
+            if (definition.sessionMode === "new") delete value.sessionID
+            delete value.pauseReason
           }
           if (input.action === "pause") value.status = "paused"
-          if (input.action === "resume") value.status = "enabled"
+          if (input.action === "resume") {
+            value.status = "enabled"
+            delete value.pauseReason
+          }
           if (input.action === "delete") value.status = "deleted"
           value.version++
           value.nextAt = value.status === "enabled" ? nextTime(value.schedule, value.timezone, now) : null
@@ -243,7 +264,7 @@ export function makeStore(db: Database.Interface["db"]) {
               sql`SELECT id FROM chipmate_scheduled_run WHERE scope=${scope.key} AND directory=${scope.directory} AND status IN ('running','waiting')`,
             )
             const total = yield* tx.get<{ count: number }>(
-              sql`SELECT count(*) AS count FROM chipmate_scheduled_run WHERE scope=${scope.key} AND status IN ('running','waiting')`,
+              sql`SELECT (SELECT count(*) FROM chipmate_scheduled_run WHERE scope=${scope.key} AND status IN ('running','waiting')) + (SELECT count(*) FROM chipmate_pr_binding WHERE scope=${scope.key} AND model=1 AND lease_until>=${now}) AS count`,
             )
             if (busy || (total?.count ?? 0) >= 2) break
             value.status = "running"
@@ -278,5 +299,26 @@ export function makeStore(db: Database.Interface["db"]) {
         sql`UPDATE chipmate_scheduled_run SET cancel_requested=1,lease_until=0 WHERE owner=${owner} AND scope=${scope.key}`,
       )
     })
-  return { tasks, runs, state, command, tick, writeRun, alive, release }
+  const invalidate = (scope: Scope, execution: ScheduledRun, reason: string) =>
+    db.transaction(
+      (tx) =>
+        Effect.gen(function* () {
+          const row = yield* tx.get<TaskRow>(
+            sql`SELECT * FROM chipmate_scheduled_task WHERE id=${execution.taskID} AND scope=${scope.key} AND directory=${scope.directory} AND status!='deleted'`,
+          )
+          if (!row || row.version !== execution.taskVersion) return false
+          const value = task(row)
+          if (value.sessionID !== execution.snapshot.sessionID) return false
+          value.status = "paused"
+          value.pauseReason = reason
+          value.nextAt = null
+          value.version++
+          yield* tx.run(
+            sql`UPDATE chipmate_scheduled_task SET status='paused',version=${value.version},next_at=NULL,definition=${JSON.stringify(value)} WHERE id=${value.id}`,
+          )
+          return true
+        }),
+      { behavior: "immediate" },
+    )
+  return { tasks, runs, state, command, tick, writeRun, alive, release, invalidate }
 }

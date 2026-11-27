@@ -1,7 +1,22 @@
 import * as vscode from "vscode"
 import { PREFIX, STORAGE } from "./identity"
+import { relocatedPath } from "@opencode-ai/core/chipmate/storage-migration/location"
+import path from "node:path"
 
 const ROOT = `${PREFIX}.`
+const originals = new WeakMap<vscode.ExtensionContext, vscode.Uri>()
+const locations = new Map<string, string>()
+
+export function storedPath(value: string, storage?: vscode.Uri): string {
+  const original = storage && locations.get(storage.fsPath)
+  if (!original || !storage) return value
+  const current = relocatedPath(value, original, storage.fsPath)
+  return current !== value ? current : relocatedPath(value, path.dirname(original), path.dirname(storage.fsPath))
+}
+
+export function originalStorage(context: vscode.ExtensionContext): vscode.Uri {
+  return originals.get(context) ?? context.globalStorageUri
+}
 
 function scope(value: string): string {
   return value.startsWith(ROOT) ? value : `${ROOT}${value}`
@@ -43,13 +58,14 @@ function secrets(source: vscode.SecretStorage): vscode.SecretStorage {
   }
 }
 
-export function isolate(source: vscode.ExtensionContext): vscode.ExtensionContext {
+export function isolate(source: vscode.ExtensionContext, directory = source.globalStorageUri): vscode.ExtensionContext {
   const global = Object.assign(memento(source.globalState), {
     setKeysForSync: (keys: readonly string[]) => source.globalState.setKeysForSync(keys.map(scope)),
   })
   const workspace = memento(source.workspaceState)
   const secret = secrets(source.secrets)
-  const root = vscode.Uri.joinPath(source.globalStorageUri, STORAGE)
+  const root = vscode.Uri.joinPath(directory, STORAGE)
+  locations.set(root.fsPath, vscode.Uri.joinPath(source.globalStorageUri, STORAGE).fsPath)
   const local = source.storageUri ? vscode.Uri.joinPath(source.storageUri, STORAGE) : undefined
   const desc = Object.getOwnPropertyDescriptors(source)
   const set = (key: string, value: unknown) => {
@@ -68,5 +84,7 @@ export function isolate(source: vscode.ExtensionContext): vscode.ExtensionContex
   set("globalStoragePath", root.fsPath)
   set("storageUri", local)
   set("storagePath", local?.fsPath)
-  return Object.create(Object.getPrototypeOf(source), desc) as vscode.ExtensionContext
+  const context = Object.create(Object.getPrototypeOf(source), desc) as vscode.ExtensionContext
+  originals.set(context, source.globalStorageUri)
+  return context
 }

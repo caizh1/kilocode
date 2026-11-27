@@ -1,3 +1,4 @@
+import { registerEnterpriseCommand } from "../services/enterprise-login"
 import * as path from "path"
 import * as vscode from "vscode"
 import type { ChipMateConnectionService, HistoryMigrationProgress } from "../services/cli-backend/connection-service"
@@ -43,14 +44,14 @@ async function run(connection: ChipMateConnectionService, operation: "migrate" |
 
 export function registerChatHistoryMigration(context: vscode.ExtensionContext, connection: ChipMateConnectionService) {
   context.subscriptions.push(
-    vscode.commands.registerCommand("chipmate.v2.migrateLocalChatHistory", async () => {
+    registerEnterpriseCommand("chipmate.v2.migrateLocalChatHistory", async () => {
       try {
         await run(connection, "migrate")
       } catch (error) {
         await vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error))
       }
     }),
-    vscode.commands.registerCommand("chipmate.v2.restoreChatHistoryBackup", async () => {
+    registerEnterpriseCommand("chipmate.v2.restoreChatHistoryBackup", async () => {
       const selected = await vscode.window.showOpenDialog({
         title: "选择 ChipMate 聊天记录备份",
         defaultUri: backupFolder(context),
@@ -67,7 +68,7 @@ export function registerChatHistoryMigration(context: vscode.ExtensionContext, c
         await vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error))
       }
     }),
-    vscode.commands.registerCommand("chipmate.v2.openChatHistoryBackupFolder", async () => {
+    registerEnterpriseCommand("chipmate.v2.openChatHistoryBackupFolder", async () => {
       const folder = backupFolder(context)
       await vscode.workspace.fs.createDirectory(folder)
       await vscode.commands.executeCommand("revealFileInOS", folder)

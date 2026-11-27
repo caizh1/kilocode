@@ -15,6 +15,24 @@ function msg(input: Partial<Message>): Message {
 const agents = new Set(["code", "ask"])
 
 describe("session preference recovery", () => {
+  it("导入副本首次续问沿用自己的默认设置，之后恢复自己使用过的设置", () => {
+    const historical = [
+      msg({ agent: "ask", model: { providerID: "sender", modelID: "private-model", variant: "high" } }),
+    ]
+    expect(resolveMessagePrefs(historical, agents, {})).toEqual({})
+    expect(
+      resolveMessagePrefs(historical, agents, {
+        agent: "code",
+        model: { providerID: "recipient", modelID: "recipient-model" },
+        variant: "medium",
+      }),
+    ).toEqual({
+      agent: "code",
+      model: { providerID: "recipient", modelID: "recipient-model" },
+      variant: "medium",
+    })
+  })
+
   it("recovers model, variant, and agent from the latest user message", () => {
     const prefs = resolveMessagePrefs(
       [

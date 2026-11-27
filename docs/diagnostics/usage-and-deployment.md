@@ -18,24 +18,24 @@
 
 先升级 Server，再交付客户端。服务使用现有 LDAP 设备授权、用户身份及管理员名单；诊断上传不走 VSIX 发布接口。数据库在启动时执行第 12 号迁移，保留既有用户与资源归属。
 
-|配置|默认值|
+| 配置 | 默认值 |
 |---|---|
-|`DIAGNOSTICS_ROOT`|数据库数据目录下的 `diagnostics`|
-|`DIAGNOSTICS_QUOTA_BYTES`|10 GiB|
-|`DIAGNOSTICS_MAX_ACTIVE`|4 个上传|
-|`DIAGNOSTICS_MIN_FREE_BYTES`|沿用 `EXTENSION_UPLOAD_MIN_FREE_BYTES`，未配置时 2 GiB|
+| `DIAGNOSTICS_ROOT` | 数据库数据目录下的 `diagnostics` |
+| `DIAGNOSTICS_QUOTA_BYTES` | 10 GiB |
+| `DIAGNOSTICS_MAX_ACTIVE` | 4 个上传 |
+| `DIAGNOSTICS_MIN_FREE_BYTES` | 沿用 `EXTENSION_UPLOAD_MIN_FREE_BYTES`，未配置时 2 GiB |
 
 诊断目录必须是私有持久卷，不挂到静态站点。每次列表、详情和下载均验证身份：普通用户只能读取自己的记录，现有管理员可以读取全部。保留时间固定 7 天，到期立即拒绝访问，后台每分钟清理；启动时回收未完成上传和孤立文件。提交、下载、拒绝和清理写入现有认证审计，不记录日志正文。
 
 管理员与用户均通过 Server 顶部“诊断日志”进入 `/diagnostics`，可按编号或提交人、版本、平台和时间筛选，查看摘要、完整度并下载。
 
-|接口|用途|
+| 接口 | 用途 |
 |---|---|
-|`GET /api/v1/capabilities`|返回诊断格式、大小及保留时间|
-|`POST /api/v1/diagnostics/bundles`|流式接收并校验 ZIP|
-|`GET /api/v1/diagnostics/bundles`|查询当前身份可见的记录|
-|`GET /api/v1/diagnostics/bundles/:id`|查询提交结果与摘要|
-|`GET /api/v1/diagnostics/bundles/:id/archive`|逐次鉴权下载|
+| `GET /api/v1/capabilities` | 返回诊断格式、大小及保留时间 |
+| `POST /api/v1/diagnostics/bundles` | 流式接收并校验 ZIP |
+| `GET /api/v1/diagnostics/bundles` | 查询当前身份可见的记录 |
+| `GET /api/v1/diagnostics/bundles/:id` | 查询提交结果与摘要 |
+| `GET /api/v1/diagnostics/bundles/:id/archive` | 逐次鉴权下载 |
 
 上传使用 `application/vnd.chipmate.diagnostics+zip`，提供实际 `Content-Length`、`Idempotency-Key` 和 `X-Content-SHA256`。相同账号、编号和内容返回原记录；不同内容不能覆盖。服务端完成归档路径、展开预算、清单和哈希校验，原子保存并登记数据库后，客户端仍通过详情接口核对编号、大小和 SHA-256 才显示成功。
 

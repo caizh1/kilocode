@@ -140,10 +140,30 @@ export class SessionTerminalManager {
     return undefined
   }
 
-  prepareContext(sessionId: string): boolean {
-    if (this.showExisting(sessionId)) return true
-    const active = this.activeSession()
-    return !active || active === sessionId
+  prepareContext(sessionId: string) {
+    const managed = this.terminals.get(sessionId)?.terminal
+    const target = managed ?? this.host.activeTerminal()
+    if (!target || target.exitStatus || (!managed && this.activeSession())) return undefined
+    return async (signal: AbortSignal) => {
+      signal.throwIfAborted()
+      if (managed && this.terminals.get(sessionId)?.terminal !== managed) throw new Error("目标终端已关闭")
+      if (managed && !this.showExisting(sessionId)) throw new Error("目标终端不可用")
+      if (managed && this.host.activeTerminal() !== target) {
+        let changed: Disposable | undefined
+        let stopped: (() => void) | undefined
+        try {
+          await new Promise<void>((resolve, reject) => {
+            changed = this.host.onActiveTerminalChanged(handle => { if (handle === target) resolve() })
+            stopped = () => reject(signal.reason)
+            signal.addEventListener("abort", stopped, { once: true })
+          })
+        } finally {
+          changed?.dispose()
+          if (stopped) signal.removeEventListener("abort", stopped)
+        }
+      }
+      return () => !target.exitStatus && this.host.activeTerminal() === target
+    }
   }
 
   dispose(): void {

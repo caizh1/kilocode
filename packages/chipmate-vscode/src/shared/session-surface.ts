@@ -1,4 +1,6 @@
 import type { ReviewCommentData } from "./review-comments"
+import type { DraftTraceKind } from "./conversation-trace"
+import type { TextSelection } from "./text-selections"
 
 export type ChatSurfaceKind = "sidebar" | "main-editor"
 
@@ -19,9 +21,8 @@ export type SessionSurfaceCredential = {
 
 export type SessionSurfaceMutationRejectionReason =
   | "target-mismatch"
-  | "task-mismatch"
-  | "lease-mismatch"
   | "invalid-token"
+  | "storage-maintenance"
 
 export type SessionSurfaceImage = {
   id: string
@@ -37,6 +38,9 @@ export type SessionSurfaceDraftContent = {
   reviewComments: ReviewCommentData[]
   images: SessionSurfaceImage[]
   references: string[]
+  workspaceFolders?: string[]
+  pastChats?: Array<{ id: string; title: string; updated: number; token: string }>
+  selections?: TextSelection[]
   inputScrollTop: number
   selection?: {
     providerID: string
@@ -45,19 +49,49 @@ export type SessionSurfaceDraftContent = {
     variant?: string
     override?: boolean
   }
-  deepSeekHarness?: {
-    text: string
-    mode: "queue" | "steer"
-    answers: Record<string, { selected: string[]; custom: string; skipped: boolean }>
-  }
+
 }
 
 export type SessionSurfaceDraft = {
   schemaVersion: 1
+  missingAttachments?: boolean
+  legacyUnowned?: boolean
   key: SessionSurfaceKey
   revision: number
   updatedAt: number
+  restoreId?: string
   content: SessionSurfaceDraftContent
+}
+
+export type SubmissionView = { messageID: string; state: "sending" | "checking" | "recover" | "stopping" | "reserved" | "parked"; canRestore?: boolean }
+export type SubmissionResult = "saved" | "failed" | "stopped" | "legacy-stop" | "stop-unavailable"
+
+export function hasDraftContent(content: SessionSurfaceDraftContent) {
+  return !!(content.text || content.images.length || content.reviewComments.length || content.references.length ||
+    content.pastChats?.length || content.selections?.length)
+}
+
+function equalValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false
+  if (Array.isArray(left)) return Array.isArray(right) && left.length === right.length &&
+    left.every((value, i) => equalValue(value, right[i]))
+  if (Array.isArray(right)) return false
+  const a = left as Record<string, unknown>
+  const b = right as Record<string, unknown>
+  return Object.keys(a).every((key) => equalValue(a[key], b[key])) &&
+    Object.keys(b).every((key) => a[key] !== undefined || b[key] === undefined)
+}
+
+/** 滚动位置是视图状态，变化时不生成下一份待发送内容。 */
+export function sameSubmissionDraft(left: SessionSurfaceDraftContent, right: SessionSurfaceDraftContent, verifiedImages = false) {
+  const { images: a, inputScrollTop: _left, ...before } = left
+  const { images: b, inputScrollTop: _right, ...after } = right
+  return equalValue(before, after) && a.length === b.length && a.every((image, i) => {
+    const other = b[i]!
+    return image.id === other.id && image.filename === other.filename && image.mime === other.mime &&
+      (verifiedImages && image.sha256 && other.sha256 ? image.sha256 === other.sha256 : image.dataUrl === other.dataUrl)
+  })
 }
 
 export type SessionSurfaceState = {
@@ -68,23 +102,25 @@ export type SessionSurfaceState = {
   draftRevision: number
   title?: string
   directory?: string
-  mode: "qa" | "deepseek-harness"
-  taskId?: string
-  dshLease: boolean
+  storageMaintenance?: boolean
 }
 
 export type MainEditorPanelStateV1 = {
   sessionSurfaceVersion: 1
+  enterpriseAccountScope?: string
   key: SessionSurfaceKey
   directory?: string
-  mode: "qa" | "deepseek-harness"
-  taskId?: string
   title?: string
   draftRevision: number
 }
 
 export type SessionSurfaceWebviewMessage =
-  | { type: "sessionSurface.active"; key: SessionSurfaceKey }
+  | {
+      type: "sessionSurface.active"
+      key: SessionSurfaceKey
+      operationId?: string
+      knownDraft?: { generation: string; revision: number }
+    }
   | { type: "sessionSurface.ready"; key: SessionSurfaceKey; draftRevision: number; ownershipEpoch?: number }
   | { type: "sessionSurface.openMain"; key: SessionSurfaceKey }
   | { type: "sessionSurface.returnToSidebar"; key: SessionSurfaceKey }
@@ -93,6 +129,9 @@ export type SessionSurfaceWebviewMessage =
       type: "sessionSurface.draft.update"
       key: SessionSurfaceKey
       clientSeq: number
+      operationId?: string
+      submissionId?: string
+      seenRestoreId?: string
       token?: SessionOwnershipToken
       content: SessionSurfaceDraftContent
     }
@@ -100,9 +139,13 @@ export type SessionSurfaceWebviewMessage =
       type: "sessionSurface.draft.flush"
       key: SessionSurfaceKey
       clientSeq: number
+      operationId?: string
+      observesWrite?: boolean
       token?: SessionOwnershipToken
     }
   | { type: "sessionSurface.draft.flushFailed"; key: SessionSurfaceKey }
+  | { type: "sessionSurface.submission.restore"; key: SessionSurfaceKey; messageID: string; revision: number; operationId: string; token?: SessionOwnershipToken }
+  | { type: "sessionSurface.submission.abandon"; key: SessionSurfaceKey; messageID: string; token?: SessionOwnershipToken }
 
 export type SessionSurfaceExtensionMessage =
   | {
@@ -112,20 +155,35 @@ export type SessionSurfaceExtensionMessage =
       pinnedKey?: SessionSurfaceKey
     }
   | { type: "sessionSurface.state"; state: SessionSurfaceState }
+  | {
+      type: "sessionSurface.binding"
+      operationId: string
+      generation: string
+      state: SessionSurfaceState
+      draft?: SessionSurfaceDraft
+    }
+  | { type: "sessionSurface.bindingFailed"; operationId: string; key: SessionSurfaceKey }
   | { type: "sessionSurface.select"; key: SessionSurfaceKey }
   | { type: "sessionSurface.draft.flushRequested"; key: SessionSurfaceKey }
-  | { type: "sessionSurface.dsh.detachRequested"; key: SessionSurfaceKey; taskId: string }
   | { type: "sessionSurface.draft.snapshot"; draft: SessionSurfaceDraft }
+  | { type: "sessionSurface.draft.saving"; key: SessionSurfaceKey; clientSeq: number; operationId: string; draftKind: "write" }
+  | { type: "sessionSurface.submissions"; key: SessionSurfaceKey; entries: SubmissionView[] }
+  | { type: "sessionSurface.submissionResolved"; key: SessionSurfaceKey; messageID?: string; result: SubmissionResult }
+  | { type: "sessionSurface.submission.restored"; key: SessionSurfaceKey; operationId: string; restored: boolean }
   | {
       type: "sessionSurface.draft.ack"
       key: SessionSurfaceKey
       clientSeq: number
+      operationId?: string
+      draftKind?: DraftTraceKind
       revision: number
     }
   | {
       type: "sessionSurface.draft.rejected"
       key: SessionSurfaceKey
       clientSeq: number
+      operationId?: string
+      draftKind?: DraftTraceKind
       state: SessionSurfaceState
     }
   | {
@@ -143,6 +201,7 @@ const SESSION_SURFACE_MUTATIONS = new Set([
   "importAndSend",
   "createSession",
   "abort",
+  "stopSubmission",
   "compact",
   "revertSession",
   "turnChangesMutate",
@@ -163,24 +222,6 @@ const SESSION_SURFACE_MUTATIONS = new Set([
   "persistModelSelection",
   "clearModelSelection",
   "persistVariant",
-  "chipmateDeepSeekHarness.activate",
-  "chipmateDeepSeekHarness.deactivate",
-  "chipmateDeepSeekHarness.refresh",
-  "chipmateDeepSeekHarness.transport.request",
-  "chipmateDeepSeekHarness.projectionReady",
-  "chipmateDeepSeekHarness.projectionFailed",
-  "chipmateDeepSeekHarness.detached",
-  "chipmateDeepSeekHarness.modelSelected",
-  "chipmateDeepSeekHarness.selectionRequested",
-  "chipmateDeepSeekHarness.confirmProviderSwitch",
-  "chipmateDeepSeekHarness.cancelProviderSwitch",
-  "chipmateDeepSeekHarness.stop",
-  "chipmateDeepSeekHarness.restart",
-  "chipmateDeepSeekHarness.retryRuntime",
-  "chipmateDeepSeekHarness.createPreferredSession",
-  "chipmateDeepSeekHarness.createMinimalSession",
-  "chipmateDeepSeekHarness.openMappedSession",
-  "chipmateDeepSeekHarness.returnToActiveSession",
 ])
 
 export function isSessionSurfaceMutation(value: unknown): value is string {

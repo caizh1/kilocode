@@ -235,42 +235,49 @@ const cssPackageResolvePlugin = {
   },
 }
 
-/**
- * The official Cordis Loader keeps its Node fallback in the same published
- * module as the browser `internal` seam. ChipMate always supplies the official
- * DSH ClientModuleSystem before creating any entry, so the fallback is
- * unreachable in the QA webview; this shim prevents a Node builtin from being
- * bundled into that browser-only transport adapter.
- *
- * @type {import('esbuild').Plugin}
- */
-const cordisBrowserNodeModulePlugin = {
-  name: "cordis-browser-node-module",
+// 远端设置面板可与入口脚本并行读取静态依赖，无需等待浏览器逐层发现。
+const settingsPreloadPlugin = {
+  name: "settings-preload",
   setup(build) {
-    build.onResolve({ filter: /^node:module$/ }, () => ({ path: "node:module", namespace: "cordis-browser-shim" }))
-    build.onLoad({ filter: /.*/, namespace: "cordis-browser-shim" }, () => ({
-      contents: "export const createRequire = () => { throw new Error('Cordis Node fallback is unavailable in the ChipMate QA webview') }",
-      loader: "js",
-    }))
+    build.onEnd(async result => {
+      if (result.errors.length) return
+      const outputs = result.metafile.outputs
+      const chunks = new Set()
+      function visit(file) {
+        if (chunks.has(file)) return
+        chunks.add(file)
+        for (const edge of outputs[file].imports) {
+          if (!edge.external && edge.kind === "import-statement") visit(edge.path)
+        }
+      }
+      visit("dist/settings.js")
+      const files = [...chunks].filter(file => file.startsWith("dist/chunks/")).map(file => path.basename(file))
+      await fs.promises.writeFile("dist/settings-preload.json", JSON.stringify(files))
+    })
   },
 }
 
 function createBrowserWebviewContext(entryPoint, outfile) {
+  // 聊天页保留依赖原有动态导入，避免每次开页解析所有语言语法和图表实现。
+  const settings = entryPoint === "webview-ui/src/settings-entry.tsx"
+  const split = settings || entryPoint === "webview-ui/src/index.tsx"
   return esbuild.context({
-    entryPoints: [entryPoint],
+    entryPoints: split ? { [path.basename(outfile, ".js")]: entryPoint } : [entryPoint],
     bundle: true,
-    format: "iife",
+    format: split ? "esm" : "iife",
+    splitting: split,
     minify: production,
+    // Chromium 控制台会保留对象参数及其页面上下文；生产页面只保留警告与错误。
+    pure: production ? ["console.log", "console.debug", "console.info"] : [],
     sourcemap: !production,
     sourcesContent: false,
     platform: "browser",
-    outfile,
+    ...(split
+      ? { metafile: true, outdir: path.dirname(outfile), entryNames: "[name]", chunkNames: "chunks/[name]-[hash]" }
+      : { outfile }),
     logLevel: "silent",
     define: {
       ...define,
-      "process.env.CORDIS_SHARED": "undefined",
-      "process.execArgv": "[]",
-      "process.versions.node": '"0"',
     },
     loader: {
       ".woff": "file",
@@ -278,12 +285,12 @@ function createBrowserWebviewContext(entryPoint, outfile) {
       ".ttf": "file",
     },
     plugins: [
+      ...(settings ? [settingsPreloadPlugin] : []),
       solidDedupePlugin,
       pierreWorkerAliasPlugin,
       markdownWorkerUrlPlugin,
       svgSpritePlugin,
       cssPackageResolvePlugin,
-      cordisBrowserNodeModulePlugin,
       internalLocalePrunePlugin,
       solidPlugin(),
       esbuildProblemMatcherPlugin,
@@ -354,6 +361,8 @@ async function main() {
     sourcemap: !production,
     sourcesContent: false,
     platform: "node",
+    // 兼容较早的扩展宿主，转译跨进程锁释放资源时使用的 await using。
+    supported: { using: false },
     outfile: "dist/extension.js",
     external: ["vscode"],
     logLevel: "silent",
@@ -378,6 +387,7 @@ async function main() {
 
   // Build Patent Radar 本地证据评审面板。
   const scheduledTasksCtx = await createBrowserWebviewContext("webview-ui/scheduled-tasks/index.tsx", "dist/scheduled-tasks.js")
+  const prAutopilotCtx = await createBrowserWebviewContext("webview-ui/pr-autopilot/index.tsx", "dist/pr-autopilot.js")
   const patentRadarCtx = await createBrowserWebviewContext(
     "webview-ui/patent-radar/index.tsx",
     "dist/patent-radar.js",
@@ -392,6 +402,9 @@ async function main() {
   // Build webview
   const webviewCtx = await createBrowserWebviewContext("webview-ui/src/index.tsx", "dist/webview.js")
 
+  // 设置面板和聊天页处在不同 Webview，分开构建可减少首次打开设置的远程分片请求。
+  const settingsCtx = await createBrowserWebviewContext("webview-ui/src/settings-entry.tsx", "dist/settings.js")
+
   // Build the shared Shiki highlighting worker asset
   const shikiWorkerCtx = await createShikiWorkerContext()
   const markdownShikiWorkerCtx = await createMarkdownShikiWorkerContext()
@@ -400,6 +413,7 @@ async function main() {
     await Promise.all([
       extensionCtx.watch(),
       webviewCtx.watch(),
+      settingsCtx.watch(),
       agentManagerCtx.watch(),
       diffViewerCtx.watch(),
       diffVirtualCtx.watch(),
@@ -408,6 +422,7 @@ async function main() {
       designDocCtx.watch(),
       patentRadarCtx.watch(),
       scheduledTasksCtx.watch(),
+      prAutopilotCtx.watch(),
       shikiWorkerCtx.watch(),
       markdownShikiWorkerCtx.watch(),
     ])
@@ -415,12 +430,14 @@ async function main() {
     await Promise.all([
       extensionCtx.rebuild(),
       webviewCtx.rebuild(),
+      settingsCtx.rebuild(),
       agentManagerCtx.rebuild(),
       chipmateClawCtx.rebuild(),
       marketplaceCtx.rebuild(),
       designDocCtx.rebuild(),
       patentRadarCtx.rebuild(),
       scheduledTasksCtx.rebuild(),
+      prAutopilotCtx.rebuild(),
       diffViewerCtx.rebuild(),
       diffVirtualCtx.rebuild(),
       shikiWorkerCtx.rebuild(),
@@ -430,6 +447,7 @@ async function main() {
     await Promise.all([
       extensionCtx.dispose(),
       webviewCtx.dispose(),
+      settingsCtx.dispose(),
       agentManagerCtx.dispose(),
       diffViewerCtx.dispose(),
       diffVirtualCtx.dispose(),
@@ -438,6 +456,7 @@ async function main() {
       designDocCtx.dispose(),
       patentRadarCtx.dispose(),
       scheduledTasksCtx.dispose(),
+      prAutopilotCtx.dispose(),
       shikiWorkerCtx.dispose(),
       markdownShikiWorkerCtx.dispose(),
     ])
