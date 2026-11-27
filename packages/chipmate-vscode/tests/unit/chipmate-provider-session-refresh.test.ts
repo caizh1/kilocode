@@ -272,6 +272,43 @@ describe("ChipMateProvider pending session refresh", () => {
     expect(ctx.pendingSessionRefresh).toBe(false)
   })
 
+  it("父会话工具事件只刷新侧聊进展，其他会话不会触发刷新", async () => {
+    let filter: ((event: unknown) => boolean) | undefined
+    const connection = {
+      ...createConnection(createClient()),
+      getClient: () => null,
+      onEventFiltered(check: (event: unknown) => boolean) {
+        filter = check
+        return () => { filter = undefined }
+      },
+    }
+    const provider = new ChipMateProvider({} as never, connection as never)
+    const internal = provider as unknown as ProviderInternals & {
+      currentSession: { id: string; metadata: Record<string, unknown> }
+    }
+    const messages: unknown[] = []
+    await internal.initializeConnection()
+    internal.currentSession = {
+      id: "ses_side",
+      metadata: { "chipmate.sideChat": { sourceSessionID: "ses_parent", boundaryID: "msg_boundary", boundaryTime: 1 } },
+    }
+    internal.webview = { postMessage: async message => messages.push(message) }
+    function update(sessionID: string) {
+      return filter?.({
+        type: "sync", name: "message.part.updated.1", id: "evt_part",
+        data: { sessionID, part: { type: "tool", sessionID } },
+      })
+    }
+    expect(update("ses_other")).toBe(false)
+    await Bun.sleep(125)
+    expect(messages).not.toContainEqual({ type: "sideChat.activity.changed", sessionID: "ses_side" })
+    expect(update("ses_parent")).toBe(false)
+    expect(update("ses_parent")).toBe(false)
+    await Bun.sleep(125)
+    expect(messages.filter(message => (message as { type?: string }).type === "sideChat.activity.changed"))
+      .toEqual([{ type: "sideChat.activity.changed", sessionID: "ses_side" }])
+  })
+
   it("flushes deferred refresh in initializeConnection without relying on connected event callback", async () => {
     const client = createClient()
     const connection = createConnection(client)
