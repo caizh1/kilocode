@@ -252,7 +252,7 @@ function hydrate(rows: (typeof MessageTable.$inferSelect)[], options?: HistoryPa
 
 function providerMeta(metadata: Record<string, any> | undefined) {
   if (!metadata) return undefined
-  const { providerExecuted: _, ...rest } = metadata
+  const { providerExecuted: _, activityInstance: _instance, ...rest } = metadata // chipmate_change - 本地进程标识不属于模型供应商元数据
   return Object.keys(rest).length > 0 ? rest : undefined
 }
 

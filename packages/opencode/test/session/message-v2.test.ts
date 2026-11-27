@@ -365,7 +365,7 @@ describe("session.message-v2.toModelMessage", () => {
                 },
               ],
             },
-            metadata: { openai: { tool: "meta" } },
+            metadata: { openai: { tool: "meta" }, activityInstance: "仅限本地" }, // chipmate_change
           },
         ] as SessionV1.Part[],
       },
