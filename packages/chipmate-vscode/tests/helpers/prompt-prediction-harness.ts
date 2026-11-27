@@ -3,10 +3,10 @@ import { dirname, join, resolve, basename } from "node:path"
 import { build } from "esbuild"
 import { solidPlugin } from "esbuild-plugin-solid"
 import type { Browser } from "@playwright/test"
-import type { ChipMateClient } from "@chipmate/sdk/v2/client"
+import type { ChipMateClient, Session } from "@chipmate/sdk/v2/client"
 import { ChipMateProvider } from "../../src/ChipMateProvider"
 import { PromptPredictions } from "../../src/chipmate-provider/prompt-prediction"
-import { MessageConfirmation, mapSSEEventToWebviewMessage } from "../../src/chipmate-provider-utils"
+import { MessageConfirmation, mapSSEEventToWebviewMessage, sessionToWebview } from "../../src/chipmate-provider-utils"
 import { SessionAbort } from "../../src/chipmate-provider/abort"
 
 export async function mountQa(
@@ -16,7 +16,7 @@ export async function mountQa(
   sid: string,
   ref: { providerID: string; modelID: string },
   onShown: (ms: number) => void,
-  options: { history?: boolean; chatRetry?: boolean } = {},
+  options: { history?: boolean; chatRetry?: boolean; editor?: Session } = {},
 ) {
   const root = resolve(import.meta.dir, "../..")
   const abort = new AbortController()
@@ -78,8 +78,14 @@ export async function mountQa(
     if (message.type === "promptPredictionResult") predicted.resolve(message)
     if (!page.isClosed()) await page.evaluate((value) => window.postMessage(value, "*"), message)
   }
+  const editor = options.editor
+  const key = { kind: "session", id: sid } as const
+  const editorHost = editor && Object.assign(Object.create(ChipMateProvider.prototype), {
+    currentSession: editor,
+    opts: { surface: { kind: "main-editor", id: "main:qa", coordinator: { keyForSurface: () => key } } },
+  })
   const predictions = new PromptPredictions({
-    allowed: () => true,
+    allowed: (sessionID) => !editorHost || editorHost.canPredictPrompt(sessionID),
     client: () => client,
     directory: () => directory,
     post: (message) => {
@@ -166,9 +172,10 @@ export async function mountQa(
       setState: () => {},
     })
   })
-  const { stream } = await client.event.subscribe({}, { signal: abort.signal })
+  const { stream } = await client.event.subscribe({}, { sseMaxRetryAttempts: 1 })
   const events = (async () => {
     for await (const event of stream) {
+      if (abort.signal.aborted) break
       const mapped = [
         "message.updated",
         "message.removed",
@@ -199,8 +206,13 @@ export async function mountQa(
     }
   })()
   await page.goto(
-    `${web.url.origin}/?${new URLSearchParams({ session: sid, provider: ref.providerID, model: ref.modelID, benchmark: options.history ? "false" : "true", history: String(options.history ?? false), ...(options.chatRetry ? { enabled: "false" } : {}) })}`,
+    `${web.url.origin}/?${new URLSearchParams({ session: sid, ...(editor ? { editor: "true" } : {}), provider: ref.providerID, model: ref.modelID, benchmark: options.history ? "false" : "true", history: String(options.history ?? false), ...(options.chatRetry ? { enabled: "false" } : {}) })}`,
   )
+
+  if (editor) {
+    await post({ type: "sessionSurface.bootstrap", kind: "main-editor", surfaceId: "main:qa", pinnedKey: key })
+    await post({ type: "sessionCreated", session: sessionToWebview(editor), activate: true })
+  }
 
   return {
     page,

@@ -14,7 +14,7 @@ import { mapSSEEventToWebviewMessage } from "../../src/chipmate-provider-utils"
 import { create as createID } from "../../../opencode/src/id/id"
 
 // 模型在 HTTP 边界替代，其余经过源码后端、SDK、宿主和真实输入框。
-test("QA 完成后显示预测，Tab 只填草稿，正式发送一次", async () => {
+test.each(["主会话", "侧边会话"])("%s 回复完成后显示预测，Tab 只填当前草稿", async (surface) => {
   const directory = await mkdtemp(join(tmpdir(), "chipmate-prediction-"))
   const root = resolve(import.meta.dir, "../..")
   const requests: Record<string, unknown>[] = []
@@ -96,7 +96,8 @@ test("QA 完成后显示预测，Tab 只填草稿，正式发送一次", async (
   const client = createChipMateClient({ baseUrl, directory })
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined
   let web: ReturnType<typeof Bun.serve> | undefined
-  const abort = new AbortController()
+  let closing = false
+  let events: Promise<void> | undefined
   let predictions: PromptPredictions | undefined
   try {
     let ready = false
@@ -231,9 +232,10 @@ test("QA 完成后显示预测，Tab 只填草稿，正式发送一次", async (
         setState: () => {},
       })
     })
-    const { stream } = await client.event.subscribe({}, { signal: abort.signal })
-    const events = (async () => {
+    const { stream } = await client.event.subscribe({}, { sseMaxRetryAttempts: 1 })
+    events = (async () => {
       for await (const event of stream) {
+        if (closing) break
         const mapped = [
           "message.updated",
           "message.removed",
@@ -285,6 +287,35 @@ test("QA 完成后显示预测，Tab 只填草稿，正式发送一次", async (
     await input.press("Tab")
     expect(await input.inputValue()).toBe("请验证这个修改在长对话中的表现。")
     expect(sends).toBe(1)
+    if (surface === "侧边会话") {
+      await input.fill("主会话独立草稿")
+      const { data: side } = await client.session.sideChat({ sessionID: sid, directory, operationID: crypto.randomUUID() }, { throwOnError: true })
+      const ref = { providerID: "qa", modelID: "qa-model" }
+      const sideView = await mountQa(browser, client, directory, side.id, ref, () => {}, { editor: side })
+      try {
+        const sideInput = sideView.page.locator("textarea.prompt-input")
+        const ghost = sideView.page.locator("[data-prediction-id]")
+        await sideView.page.locator(".side-chat-parent").waitFor()
+        expect(await ghost.count()).toBe(0)
+        await sideInput.fill("请只讨论侧聊里的缓存命中。")
+        await sideInput.press("Enter")
+        await ghost.waitFor({ state: "visible", timeout: 12000 })
+        expect((await sideView.predicted).sessionID).toBe(side.id)
+        const latest = requests.findLast(body => JSON.stringify(body.messages).includes("next_speaker"))!
+        const context = JSON.parse((latest.messages as Array<{ content: string }>).at(-1)!.content)
+        expect(context.history.at(-2)).toEqual({ role: "user", content: "请只讨论侧聊里的缓存命中。" })
+        await sideInput.press("Tab")
+        expect(await sideInput.inputValue()).toBe("请验证这个修改在长对话中的表现。")
+        expect(await ghost.count()).toBe(0)
+        expect(sideView.sends()).toBe(1)
+        expect(await input.inputValue()).toBe("主会话独立草稿")
+        expect(sends).toBe(1)
+        expect(sideView.errors).toEqual([])
+      } finally {
+        await sideView.close()
+      }
+      return
+    }
     await input.fill("请验证修改，并补充说明。")
     await input.press("Enter")
     await page.locator("[data-prediction-id]").waitFor({ state: "visible" })
@@ -439,15 +470,14 @@ test("QA 完成后显示预测，Tab 只填草稿，正式发送一次", async (
     } finally {
       await imported.close()
     }
-    abort.abort()
-    await events.catch(() => {})
   } finally {
     predictions?.dispose()
-    abort.abort()
+    closing = true
+    child.kill()
+    await events?.catch(() => {})
     await browser?.close()
     web?.stop(true)
     model.stop(true)
-    child.kill()
     await child.exited
     await logs
     await rm(directory, { recursive: true, force: true })

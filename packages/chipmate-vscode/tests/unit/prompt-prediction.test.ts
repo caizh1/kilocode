@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { ChipMateClient } from "@chipmate/sdk/v2/client"
+import { ChipMateProvider } from "../../src/ChipMateProvider"
 import { PromptPredictions } from "../../src/chipmate-provider/prompt-prediction"
 import { qaCases } from "../fixtures/prompt-prediction-cases"
 
@@ -12,7 +13,28 @@ const request = {
 }
 
 describe("提示词预测宿主", () => {
-  test("仅允许侧边栏入口发起模型请求", async () => {
+  test("编辑器只允许已经绑定的侧聊获取自己的预测", () => {
+    const side = "ses_side"
+    const parent = "ses_parent"
+    const metadata = { "chipmate.sideChat": { sourceSessionID: parent, boundaryID: "msg_boundary", boundaryTime: 1 } }
+    const opts = {
+      pendingSideChat: { parent },
+      surface: { kind: "main-editor", id: "main:qa", coordinator: { keyForSurface: () => ({ kind: "session", id: side }) } },
+    }
+    const host = Object.assign(Object.create(ChipMateProvider.prototype), { opts })
+    expect(host.canPredictPrompt(side)).toBe(false)
+    host.currentSession = { id: side, metadata }
+    expect(host.canPredictPrompt(side)).toBe(true)
+    expect(host.canPredictPrompt(parent)).toBe(false)
+    host.contextSessionID = parent
+    expect(host.canPredictPrompt(side)).toBe(false)
+    host.contextSessionID = side
+    host.currentSession = { id: side }
+    expect(host.canPredictPrompt(side)).toBe(false)
+    host.opts = {}
+    expect(host.canPredictPrompt(side)).toBe(false)
+  })
+  test("未获允许的入口不会发起模型请求", async () => {
     let calls = 0
     const client = {
       promptPrediction: {

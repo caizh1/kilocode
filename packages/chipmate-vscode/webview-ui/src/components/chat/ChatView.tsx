@@ -76,7 +76,9 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const navigateSelection = (selection: TextSelection) => setSelectionTarget({ ...selection })
   const id = () => session.currentSessionID()
   const [preparingSide, setPreparingSide] = createSignal<{ parent?: string; error?: string }>()
-  const sideParent = () => session.sessions().find((item) => item.id === id())?.sideChatParent ?? preparingSide()?.parent
+  const boundSideParent = createMemo(() => session.sessions().find((item) => item.id === id())?.sideChatParent)
+  const sideParent = () => boundSideParent() ?? preparingSide()?.parent
+  const canPredict = () => isSidebar() || (surface.kind() === "main-editor" && !worktreeMode && !!boundSideParent())
   const sideAvailable = () => id() && !readonly() && !sideParent() && !worktreeMode && !props.pendingSessionID
   const [selection, setSelection] = createSignal("")
   const [opening, setOpening] = createSignal(false)
@@ -554,7 +556,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
               <Show when={!readonly()}>
                 <TurnChangesDock />
                 <PromptInput
-                  predictionEnabled={isSidebar()}
+                  predictionEnabled={canPredict()}
                   blocked={blocked}
                   blockedReason={requirementReason}
                   suggesting={suggesting}

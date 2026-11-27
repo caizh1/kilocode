@@ -3,6 +3,7 @@ import { render } from "solid-js/web"
 import { StoryProviders } from "../../webview-ui/src/stories/StoryProviders"
 import { SessionProvider, useSession } from "../../webview-ui/src/context/session"
 import { useVSCode } from "../../webview-ui/src/context/vscode"
+import { ChatView } from "../../webview-ui/src/components/chat/ChatView"
 import { PromptInput } from "../../webview-ui/src/components/chat/PromptInput"
 import { MessageList } from "../../webview-ui/src/components/chat/MessageList"
 import { TurnChangesProvider } from "../../webview-ui/src/context/turn-changes"
@@ -26,6 +27,7 @@ function Qa() {
     if (query.get("history") === "true") session.selectSession(id)
     else session.setCurrentSessionID(id)
   })
+  if (query.has("editor")) return <ChatView />
   return (
     <TurnChangesProvider>
       <Show when={query.get("history") === "true"} fallback={<PromptInput predictionEnabled={enabled()} />}>

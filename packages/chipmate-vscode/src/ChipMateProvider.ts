@@ -533,7 +533,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private ignoreController: FileIgnoreController | null = null
   private ignoreControllerDir: string | null = null
   private readonly promptPredictions = new PromptPredictions({
-    allowed: () => this.opts.surface?.kind === "sidebar",
+    allowed: (sessionID) => this.canPredictPrompt(sessionID),
     client: () => this.client,
     directory: (sessionID) => this.getWorkspaceDirectory(sessionID),
     post: (message) => this.postMessage(message),
@@ -1067,6 +1067,15 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         console.warn("[ChipMate New] ChipMateProvider: Failed to resolve managed session:", error)
         return undefined
       })
+  }
+
+  private canPredictPrompt(sessionID: string): boolean {
+    const surface = this.opts.surface
+    if (surface?.kind === "sidebar") return true
+    return surface?.kind === "main-editor"
+      && this.currentSession?.id === sessionID
+      && !!sideChatMetadata(this.currentSession.metadata)
+      && this.matchesSessionSelection(sessionID)
   }
 
   public isSideChat(): boolean {

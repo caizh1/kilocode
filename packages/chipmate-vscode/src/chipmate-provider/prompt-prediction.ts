@@ -5,7 +5,7 @@ export class PromptPredictions {
   private pending = new Map<string, AbortController>()
   constructor(
     private readonly context: {
-      allowed: () => boolean
+      allowed: (sessionID: string) => boolean
       client: () => ChipMateClient | null
       directory: (sessionID: string) => string
       post: (message: PredictionResult) => void
@@ -23,7 +23,7 @@ export class PromptPredictions {
       return
     }
     const client = this.context.client()
-    if (!client || !this.context.allowed()) return
+    if (!client || !this.context.allowed(message.sessionID)) return
     this.dispose()
     const controller = new AbortController()
     this.pending.set(message.requestId, controller)
@@ -38,7 +38,7 @@ export class PromptPredictions {
         },
         { signal: controller.signal, throwOnError: true },
       )
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || !this.context.allowed(message.sessionID)) return
       this.context.post({
         ...message,
         type: "promptPredictionResult",
@@ -54,7 +54,7 @@ export class PromptPredictions {
         ...data?.metrics,
       })
     } catch {
-      if (!controller.signal.aborted)
+      if (!controller.signal.aborted && this.context.allowed(message.sessionID))
         this.context.post({ ...message, type: "promptPredictionResult", text: null, failure: "failed" })
     } finally {
       this.pending.delete(message.requestId)
