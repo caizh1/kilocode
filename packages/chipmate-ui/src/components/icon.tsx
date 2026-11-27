@@ -4,7 +4,7 @@ import { splitProps } from "solid-js"
 const icons: Record<string, { path: string; viewBox: string }> = {
   "side-chat": {
     viewBox: "0 0 16 16",
-    path: '<path d="M3 2.5h6a1.75 1.75 0 0 1 1.75 1.75v2.5A1.75 1.75 0 0 1 9 8.5H4l-2.25 1.4.5-1.6a1.75 1.75 0 0 1-1-1.55v-2.5A1.75 1.75 0 0 1 3 2.5Z M12.5 7.5h.5a1.75 1.75 0 0 1 1.75 1.75v1.5c0 .7-.4 1.3-1 1.6l.55 1.4-2-1.25H9.5a1.75 1.75 0 0 1-1.75-1.75v-.25" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>',
+    path: '<path d="M1.75 2v12m0-7h3.5M6.75 4.25h6A1.5 1.5 0 0 1 14.25 5.75v3.5a1.5 1.5 0 0 1-1.5 1.5H9l-2.5 2v-2.05a1.5 1.5 0 0 1-1.25-1.45v-3.5a1.5 1.5 0 0 1 1.5-1.5Z" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>',
   },
   "circle-x-outline": {
     viewBox: "0 0 20 20",
