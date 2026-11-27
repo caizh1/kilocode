@@ -319,7 +319,13 @@ export const layer = Layer.effect(
             status: "error",
             input: match.part.state.input,
             error: errorMessage(error),
-            metadata: match.part.state.metadata, // chipmate_change - preserve running tool metadata on failure
+            // chipmate_change start
+            metadata: error instanceof PermissionV1.RejectedError || error instanceof PermissionV1.CorrectedError
+              ? { ...match.part.state.metadata, endReason: "已拒绝" }
+              : error instanceof Question.RejectedError
+                ? { ...match.part.state.metadata, endReason: "已取消" }
+                : match.part.state.metadata,
+            // chipmate_change end
             time: { start: match.part.state.time.start, end: Date.now() },
           },
         })

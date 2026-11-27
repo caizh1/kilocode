@@ -38,6 +38,7 @@ import { MessageID, PartID, SessionID } from "@/session/schema"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { Cause, Effect, Option, Schema, Scope } from "effect"
 import * as Stream from "effect/Stream"
+import { resolve as resolveDirectory } from "@/util/filesystem" // chipmate_change
 import { HttpServerRequest, HttpServerResponse } from "effect/unstable/http"
 import { HttpApiBuilder, HttpApiError, HttpApiSchema } from "effect/unstable/httpapi"
 import { InstanceHttpApi } from "../api"
@@ -625,6 +626,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       // chipmate_change start
       .handle("sideActivity", (ctx) => Effect.gen(function* () {
         const side = yield* requireSession(ctx.params.sessionID)
+        const request = yield* HttpServerRequest.HttpServerRequest
+        const directory = ctx.query.directory ?? request.headers["x-chipmate-directory"]
+        const workspace = ctx.query.workspace ?? request.headers["x-chipmate-workspace"]
+        if (!directory || resolveDirectory(directory) !== resolveDirectory(side.directory) ||
+            (workspace !== undefined && workspace !== side.workspaceID))
+          return yield* new InvalidRequestError({ message: "侧聊与请求工作区不匹配" })
         const activity = yield* readActivity(side, { sessions: session, db, status: statusSvc, permission: permissionSvc, question })
         return activity ?? (yield* new InvalidRequestError({ message: "关联主会话不可访问" }))
       }))

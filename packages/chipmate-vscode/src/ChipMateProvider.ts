@@ -398,6 +398,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   /** Remembers the last selected session so /new can stay in the same worktree after clearSession. */
   private contextSessionID: string | undefined
   private connectionState: "connecting" | "connected" | "disconnected" | "error" = "connecting"
+  private activityTimer?: ReturnType<typeof setTimeout>
   private connectionGeneration = 0
   private accountGeneration = 0
   private sessionListRevision = 0
@@ -6008,8 +6009,14 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     if (side && parent && ("properties" in event)) {
       const properties = event.properties as { sessionID?: string; part?: { sessionID?: string; type?: string } }
       if ((properties.sessionID ?? properties.part?.sessionID) === parent &&
-          (properties.part?.type === "tool" || /^(permission|question|session\.status)/.test(event.type)))
-        this.postMessage({ type: "sideChat.activity.changed", sessionID: side.id })
+          (properties.part?.type === "tool" || /^(permission|question|session\.status)/.test(event.type)) && !this.activityTimer) {
+        const generation = this.connectionGeneration
+        this.activityTimer = setTimeout(() => {
+          this.activityTimer = undefined
+          if (this.currentSession?.id === side.id && generation === this.connectionGeneration)
+            this.postMessage({ type: "sideChat.activity.changed", sessionID: side.id })
+        }, 75)
+      }
     }
     if (event.type === "session.turn.changes") {
       this.postMessage({
@@ -6695,6 +6702,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
    * Does NOT kill the server — that's the connection service's job.
    */
   dispose(): void {
+    clearTimeout(this.activityTimer)
     this.colleagueMessaging?.dispose()
     this.promptObservations.clear()
     this.submissionSubscription?.dispose()
