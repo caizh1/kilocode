@@ -1,3 +1,4 @@
+import { activityInstance } from "@/chipmate/session/side-activity" // chipmate_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Image } from "@/image/image"
@@ -372,7 +373,7 @@ export const layer = Layer.effect(
           tool: input.name,
           callID: input.id,
           state: { status: "pending", input: {}, raw: "" },
-          metadata: input.providerExecuted ? { providerExecuted: true } : undefined,
+          metadata: { activityInstance, ...(input.providerExecuted ? { providerExecuted: true } : {}) }, // chipmate_change
         } satisfies SessionV1.ToolPart)
         ctx.toolcalls[input.id] = {
           done: yield* Deferred.make<void>(),
@@ -492,9 +493,7 @@ export const layer = Layer.effect(
                       metadata: meta?.metadata,
                       time: { start: Date.now() },
                     },
-              metadata: match.metadata?.providerExecuted
-                ? { ...value.providerMetadata, providerExecuted: true }
-                : value.providerMetadata,
+              metadata: { ...value.providerMetadata, ...(match.metadata?.providerExecuted && { providerExecuted: true }), activityInstance },
             }))
             delete ctx.toolmeta[value.id]
             // chipmate_change end

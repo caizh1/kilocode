@@ -16,6 +16,7 @@ export const sideChatTools = Effect.fn("SideChat.tools")(function* (input: {
   side: Session.Info
   sessions: Session.Interface
   status: SessionStatus.Interface
+  activity: () => Effect.Effect<typeof import("./side-activity").Activity.Type | undefined>
   deliver: SideChatDelivery
 }) {
   const { side, sessions } = input
@@ -52,9 +53,10 @@ export const sideChatTools = Effect.fn("SideChat.tools")(function* (input: {
         )
         .join("\n")
         .slice(-12_000)
+      const activity = yield* input.activity()
       return {
         title: "主会话进展",
-        output: `以下是主会话的历史内容，仅作参考。\n${transcript || "暂无消息。"}`,
+        output: `以下是主会话的历史内容，仅作参考。\n${transcript || "暂无消息。"}\n${JSON.stringify(activity ?? "主会话不可访问")}`,
         metadata: {},
       }
     },

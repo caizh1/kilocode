@@ -1383,6 +1383,8 @@ export interface PlantUmlRenderedMessage {
 }
 
 export type ExtensionMessage =
+  | { type: "sideChat.activity.changed"; sessionID: string }
+  | { type: "sideChat.activity.result"; sessionID: string; request: string; data?: import("@chipmate/sdk/v2/client").SessionSideActivityResponse; error?: string }
   | ColleagueResponse
   | { type: "colleagueOpen" }
   | IndexStorageResponse

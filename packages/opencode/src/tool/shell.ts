@@ -554,6 +554,7 @@ export const ShellTool = Tool.define(
       const keep = limits.maxBytes * 2
       let full = ""
       let last = ""
+      let outputAt: number | undefined // chipmate_change
       const list: Chunk[] = []
       let used = 0
       let file = ""
@@ -598,6 +599,10 @@ export const ShellTool = Tool.define(
           yield* Effect.addFinalizer(closeSink)
           const handle = yield* spawner.spawn(cmd(input.shell, input.command, input.cwd, input.env))
 
+          // chipmate_change start
+          const processStarted = Date.now()
+          yield* ctx.metadata({ metadata: { processStarted, output: "" } })
+          // chipmate_change end
           const reader = yield* Effect.forkScoped(
             // chipmate_change - keep the fiber so trailing output can be drained
             Stream.runForEach(Stream.decodeText(handle.all), (chunk) => {
@@ -612,6 +617,7 @@ export const ShellTool = Tool.define(
               }
 
               last = preview(last + chunk)
+              outputAt = Date.now() // chipmate_change
 
               if (file) {
                 sink?.write(chunk)
@@ -630,6 +636,7 @@ export const ShellTool = Tool.define(
                     Effect.andThen(
                       ctx.metadata({
                         metadata: {
+                          processStarted, outputAt, // chipmate_change
                           output: last,
                         },
                       }),
@@ -640,6 +647,7 @@ export const ShellTool = Tool.define(
 
               return ctx.metadata({
                 metadata: {
+                  processStarted, outputAt, // chipmate_change
                   output: last,
                 },
               })
@@ -712,6 +720,8 @@ export const ShellTool = Tool.define(
         metadata: {
           output: last || preview(output),
           exit: code,
+          ...(outputAt && { outputAt }), // chipmate_change
+          ...(aborted || expired ? { endReason: aborted ? "已取消" : "已超时" } : {}), // chipmate_change
           description: input.description, // chipmate_change
           truncated: cut,
           ...(cut && file ? { outputPath: file } : {}),

@@ -64,7 +64,7 @@ export const resolve = Effect.fn("SessionTools.resolve")(function* (input: {
   messages: SessionV1.WithParts[]
   promptOps: TaskPromptOps
   memoryCache: MemoryMarker.Cache // chipmate_change
-  side?: { status: SessionStatus.Interface; deliver: SideChatDelivery } // chipmate_change
+  side?: { activity: () => Effect.Effect<typeof import("@/chipmate/session/side-activity").Activity.Type | undefined>; status: SessionStatus.Interface; deliver: SideChatDelivery } // chipmate_change
 }) {
   const tools: Record<string, AITool> = {}
   if (inMaintenanceDirectory(input.session.directory) && !PrAgent.active(input.session.id)) return tools // chipmate_change

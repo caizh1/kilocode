@@ -1,3 +1,4 @@
+import { Activity } from "@/chipmate/session/side-activity" // chipmate_change
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Permission } from "@/permission"
 import { SessionV1 } from "@opencode-ai/core/v1/session"
@@ -294,6 +295,10 @@ export const SessionApi = HttpApi.make("session")
           }),
         ),
         // chipmate_change start - side conversation uses the session fork runtime
+        HttpApiEndpoint.get("sideActivity", `${root}/:sessionID/side/activity`, {
+          params: { sessionID: SessionID }, query: WorkspaceRoutingQuery, success: Activity,
+          error: [InvalidRequestError, ApiNotFoundError],
+        }).annotateMerge(OpenApi.annotations({ identifier: "session.sideActivity", summary: "读取侧聊关联的主会话进展" })),
         HttpApiEndpoint.post("sideChat", `${root}/:sessionID/side`, {
           params: { sessionID: SessionID },
           query: WorkspaceRoutingQuery,

@@ -1,3 +1,5 @@
+import { readActivity } from "@/chipmate/session/side-activity" // chipmate_change
+import { Question } from "@/question" // chipmate_change
 import { readInheritedBody } from "@/chipmate/session/side-chat-body" // chipmate_change
 import { getSnapshot } from "@/chipmate/session/side-chat-history" // chipmate_change
 import { readHistoryBody } from "@/chipmate/session/history-body" // chipmate_change
@@ -74,6 +76,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     const compactSvc = yield* SessionCompaction.Service
     const runState = yield* SessionRunState.Service
     const agentSvc = yield* Agent.Service
+    const question = yield* Question.Service // chipmate_change
     const permissionSvc = yield* Permission.Service
     const statusSvc = yield* SessionStatus.Service
     const todoSvc = yield* Todo.Service
@@ -619,6 +622,13 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("remove", remove)
       .handle("update", update)
       .handleRaw("fork", forkRaw) // chipmate_change - carry upstream bodyless full-session fork support
+      // chipmate_change start
+      .handle("sideActivity", (ctx) => Effect.gen(function* () {
+        const side = yield* requireSession(ctx.params.sessionID)
+        const activity = yield* readActivity(side, { sessions: session, db, status: statusSvc, permission: permissionSvc, question })
+        return activity ?? (yield* new InvalidRequestError({ message: "关联主会话不可访问" }))
+      }))
+      // chipmate_change end
       .handle("sideChat", sideChat) // chipmate_change
       .handle("abort", abort)
       .handle("init", (ctx) => init(ctx).pipe(runInEditor(ctx.params.sessionID, promptSvc.cancel(ctx.params.sessionID)))) // chipmate_change

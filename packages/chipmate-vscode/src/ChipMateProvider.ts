@@ -1720,6 +1720,25 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           await retry()
           break
         }
+        case "sideChat.activity.read": {
+          const side = this.currentSession
+          const client = this.client
+          if (!client || !side || message.sessionID !== side.id || !sideChatMetadata(side.metadata)) break
+          const generation = this.connectionGeneration
+          const account = this.currentAccount()
+          const reply = { type: "sideChat.activity.result", sessionID: side.id, request: message.request }
+          try {
+            const result = await client.session.sideActivity({ sessionID: side.id, directory: this.getSessionDirectory(side.id, side) },
+              { signal: AbortSignal.timeout(4500) })
+            if (account() && this.currentSession?.id === side.id && generation === this.connectionGeneration) {
+              this.postMessage({ ...reply, data: result.data, error: result.data ? undefined : "当前后端无法提供主会话进展" })
+            }
+          } catch {
+            if (account() && this.currentSession?.id === side.id && generation === this.connectionGeneration)
+              this.postMessage({ ...reply, error: "连接中断，当前状态待确认" })
+          }
+          break
+        }
         case "sideChat.open":
           await this.openSideChat(message)
           break
@@ -5984,6 +6003,14 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
     conversationDiagnostic({ ...row, surfaceId: this.conversationSurfaceId }, directory)
 
   private handleEvent(event: ProviderEvent, directory?: string): void {
+    const side = this.currentSession
+    const parent = sideChatMetadata(side?.metadata)?.parent
+    if (side && parent && ("properties" in event)) {
+      const properties = event.properties as { sessionID?: string; part?: { sessionID?: string; type?: string } }
+      if ((properties.sessionID ?? properties.part?.sessionID) === parent &&
+          (properties.part?.type === "tool" || /^(permission|question|session\.status)/.test(event.type)))
+        this.postMessage({ type: "sideChat.activity.changed", sessionID: side.id })
+    }
     if (event.type === "session.turn.changes") {
       this.postMessage({
         type: "turnChangesUpdated",
