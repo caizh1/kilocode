@@ -2553,6 +2553,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
             ].includes(event.type)
           }
 
+          // 在普通会话分发前观察父会话；下方的过滤继续保护侧聊自己的记录。
+          this.notifySideActivity(event)
+
           // Remote status events are global and should always pass through
           if (event.type === "chipmate-sessions.remote-status-changed") return true
           if (event.type === "memory.status" || event.type === "memory.updated" || event.type === "memory.error")
@@ -6003,7 +6006,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private readonly recordStreamDiagnostic = (row: ConversationTrace, directory?: string) =>
     conversationDiagnostic({ ...row, surfaceId: this.conversationSurfaceId }, directory)
 
-  private handleEvent(event: ProviderEvent, directory?: string): void {
+  private notifySideActivity(event: ProviderEvent): void {
     const side = this.currentSession
     const parent = sideChatMetadata(side?.metadata)?.parent
     if (side && parent && ("properties" in event)) {
@@ -6018,6 +6021,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         }, 75)
       }
     }
+  }
+
+  private handleEvent(event: ProviderEvent, directory?: string): void {
     if (event.type === "session.turn.changes") {
       this.postMessage({
         type: "turnChangesUpdated",
