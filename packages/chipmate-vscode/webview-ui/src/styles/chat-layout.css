@@ -35,6 +35,17 @@
   grid-template-columns: minmax(0, 1fr) 24px;
 }
 
+.chat-messages-wrapper.has-side-activity {
+  display: flex;
+  flex-direction: column;
+  container-type: size;
+}
+
+.has-side-activity > .chat-messages {
+  flex: 1;
+  height: auto;
+}
+
 .side-chat-rail {
   display: grid;
   place-items: center;
@@ -64,6 +75,36 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--vscode-descriptionForeground);
+}
+
+.side-activity {
+  flex: 0 0 auto;
+  min-width: 0;
+  padding: 0 10px;
+}
+
+.side-activity > summary {
+  padding-block: 3px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.side-activity-body {
+  max-height: min(8rem, 25cqb);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.side-activity :is(summary, .side-activity-body):focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, currentColor);
+  outline-offset: -1px;
+}
+
+.side-activity-output {
+  white-space: pre-wrap;
 }
 
 .chat-messages {

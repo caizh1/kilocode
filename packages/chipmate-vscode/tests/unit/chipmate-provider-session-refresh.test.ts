@@ -13,7 +13,7 @@ type ProviderInternals = {
   initializeConnection: () => Promise<void>
   handleLoadSessions: () => Promise<void>
   syncWebviewState: (reason: string) => Promise<void>
-  fetchAndSendIndexingStatus: (options?: { snapshot?: boolean }) => Promise<void>
+  fetchAndSendIndexingStatus: () => Promise<void>
 }
 
 function createContext(overrides?: Partial<SessionRefreshContext>): SessionRefreshContext & { sent: unknown[] } {
@@ -56,8 +56,12 @@ function createClient() {
       agents: async () => ({ data: [] }),
       skills: async () => ({ data: [] }),
     },
+    command: { list: async () => ({ data: [] }) },
+    project: { current: async () => ({ data: {} }) },
+    global: { config: { get: async () => ({ data: {} }) } },
     config: {
       get: async () => ({ data: {} }),
+      overlay: async () => ({ data: { effective: {} } }),
     },
     indexing: {
       status: async () => ({ data: { state: "disabled" } }),
@@ -358,19 +362,20 @@ describe("ChipMateProvider pending session refresh", () => {
     const connection = createConnection(client)
     const provider = new ChipMateProvider({} as never, connection as never)
     const internal = provider as unknown as ProviderInternals
-    const snapshots: Array<boolean | undefined> = []
+    const calls: string[] = []
 
     await internal.initializeConnection()
-    internal.fetchAndSendIndexingStatus = async (options) => {
-      snapshots.push(options?.snapshot)
+    internal.fetchAndSendIndexingStatus = async () => {
+      calls.push("刷新索引")
     }
     internal.syncWebviewState = async () => {
+      calls.push("同步面板")
       throw new Error("sync failed")
     }
 
     await connection.emit("connected")
 
-    expect(snapshots).toEqual([true])
+    expect(calls).toEqual(["刷新索引", "同步面板"])
   })
 })
 

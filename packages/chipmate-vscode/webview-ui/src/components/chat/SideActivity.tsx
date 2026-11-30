@@ -4,6 +4,27 @@ import type { SessionSideActivityResponse } from "@chipmate/sdk/v2/client"
 import { useVSCode } from "../../context/vscode"
 import { useServer } from "../../context/server"
 
+type ActivityRow = { item: SessionSideActivityResponse["items"][number]; count: number }
+
+function activityRows(items: SessionSideActivityResponse["items"]) {
+  const rows: ActivityRow[] = []
+  const tasks = new Map<string, ActivityRow>()
+  for (const item of items) {
+    const row = { item, count: 1 }
+    if (item.tool === "task" && !item.command && !item.output &&
+      typeof item.outputAt !== "number" && typeof item.exit !== "number") {
+      const previous = tasks.get(item.state)
+      if (previous) {
+        previous.count++
+        continue
+      }
+      tasks.set(item.state, row)
+    }
+    rows.push(row)
+  }
+  return rows
+}
+
 export function SideActivity(props: { sessionID: string }) {
   const vscode = useVSCode()
   const server = useServer()
@@ -11,6 +32,7 @@ export function SideActivity(props: { sessionID: string }) {
   const [error, setError] = createSignal("")
   const [received, setReceived] = createSignal(Date.now())
   const [now, setNow] = createSignal(Date.now())
+  const [expanded, setExpanded] = createSignal(false)
   createEffect(() => {
     const sessionID = props.sessionID
     const state = server.connectionState()
@@ -45,18 +67,26 @@ export function SideActivity(props: { sessionID: string }) {
     document.addEventListener("visibilitychange", schedule)
     onCleanup(() => { off(); clearTimeout(timer); clearInterval(tick); document.removeEventListener("visibilitychange", schedule) })
   })
-  return <details open style={{ "max-height": "32%", overflow: "auto", "flex-shrink": 0, padding: "4px 10px", "overflow-wrap": "anywhere" }}>
-    <summary>主会话进展 · {error() || data()?.status || "正在读取"}</summary>
-    <Show when={data()}>{snapshot => <>
-      <small>最后确认 {new Date(snapshot().observed).toLocaleTimeString()}</small>
-      <For each={snapshot().items}>{item => <div>
-        <strong>{item.tool} · {item.state}</strong>
-        <Show when={!error() && item.state === "命令运行中"}> · 已运行 {Math.max(0, Math.floor((snapshot().observed - item.start + now() - received()) / 1000))} 秒</Show>
-        <Show when={item.outputAt}>{time => <small> · 最后输出 {new Date(time()).toLocaleTimeString()}</small>}</Show>
-        <Show when={item.command}><div><code>{item.command}</code></div></Show>
-        <Show when={item.output}><div style={{ "white-space": "pre-wrap" }}>{item.output}</div></Show>
-        <Show when={typeof item.exit === "number"}>退出码 {item.exit}</Show>
-      </div>}</For>
-    </>}</Show>
-  </details>
+  return (
+    <details class="side-activity" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary>主会话进展 · {error() || data()?.status || "正在读取"}</summary>
+      <Show when={expanded() && data()}>{snapshot => (
+        <div class="side-activity-body" role="region" aria-label="主会话进展明细" tabIndex={0}>
+          <small>最后确认 {new Date(snapshot().observed).toLocaleTimeString()}</small>
+          <For each={activityRows(snapshot().items)}>{({ item, count }) => (
+            <div>
+              <strong>{item.tool === "task" ? "子任务" : item.tool} · {item.state}{count > 1 && ` × ${count}`}</strong>
+              <Show when={!error() && item.state === "命令运行中"}>
+                {" · 已运行 "}{Math.max(0, Math.floor((snapshot().observed - item.start + now() - received()) / 1000))} 秒
+              </Show>
+              <Show when={item.outputAt}>{time => <small> · 最后输出 {new Date(time()).toLocaleTimeString()}</small>}</Show>
+              <Show when={item.command}><div><code>{item.command}</code></div></Show>
+              <Show when={item.output}><div class="side-activity-output">{item.output}</div></Show>
+              <Show when={typeof item.exit === "number"}>退出码 {item.exit}</Show>
+            </div>
+          )}</For>
+        </div>
+      )}</Show>
+    </details>
+  )
 }

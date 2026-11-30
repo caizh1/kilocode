@@ -442,7 +442,6 @@ export const ChatView: Component<ChatViewProps> = (props) => {
             <SessionTabStrip />
           </Show>
           <TaskHeader active={props.active} readonly={readonly()} navigation={!readonly()} />
-          <Show when={boundSideParent() && id()} keyed>{sessionID => <SideActivity sessionID={sessionID} />}</Show>
           <SessionSurfaceBanner readonly={props.readonly === true} side={!!sideParent()} />
           <Show when={preparingSide()}>
             {(status) => (
@@ -469,7 +468,11 @@ export const ChatView: Component<ChatViewProps> = (props) => {
           <Show when={surface.bindingFailed()}>
             <div role="status">输入框暂未恢复 <Button variant="ghost" size="small" onClick={surface.retryBinding}>重试</Button></div>
           </Show>
-          <div class="chat-messages-wrapper" classList={{ "has-side-chat-rail": !!sideAvailable() }} data-ui="qa-conversation">
+          <div class="chat-messages-wrapper" classList={{
+            "has-side-chat-rail": !!sideAvailable(),
+            "has-side-activity": !!boundSideParent(),
+          }} data-ui="qa-conversation">
+            <Show when={boundSideParent() && id()} keyed>{sessionID => <SideActivity sessionID={sessionID} />}</Show>
             <div class="chat-messages" onMouseUp={selectForSide} onKeyUp={selectForSide}>
               <Show
                 when={!readonly() && requirements.visible()}
