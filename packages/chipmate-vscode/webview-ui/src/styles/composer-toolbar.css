@@ -183,6 +183,25 @@
   min-height: 44px;
   padding-bottom: 8px;
 }
+/* 侧聊把常用操作放在输入框同一行，预测提示出现时另起一行。 */
+.chat-view--side.chat-view[data-ui="qa-shell"] .prompt-input-container[data-ui="qa-composer"][data-compact-tools] {
+  .prompt-input-wrapper[data-ui="qa-composer-input"] {
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 4px;
+    min-height: 36px;
+    border: 0;
+    box-shadow: none;
+  }
+  .prompt-input-ghost-wrapper { min-height: 32px; }
+  :is(.prompt-input, .prompt-input-highlight-overlay) {
+    min-height: 32px;
+    padding: 6px 4px;
+    line-height: 20px;
+  }
+  .prompt-prediction-hint { flex-basis: 100%; }
+  .prompt-prediction-hint[aria-hidden="true"] { display: none; }
+}
 /* 菜单里的长模型名完整换行，勾选列与收藏按钮保持固定空间。 */
 .model-selector-row {
   min-width: 0;

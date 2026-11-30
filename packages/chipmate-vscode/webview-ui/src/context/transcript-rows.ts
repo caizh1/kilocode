@@ -20,6 +20,7 @@ export interface TranscriptUserRow extends TranscriptMeta {
 }
 
 export interface TranscriptAssistantRow extends TranscriptMeta {
+  first?: boolean
   type: "assistant"
   key: string
   message: Message
@@ -116,6 +117,7 @@ function equalAssistant(a: TranscriptAssistantRow, b: TranscriptAssistantRow) {
   return (
     a.message === b.message &&
     same(a.parts, b.parts) &&
+    a.first === b.first &&
     a.copy === b.copy &&
     a.forkAfterMessageID === b.forkAfterMessageID &&
     a.completionElapsed === b.completionElapsed &&
@@ -328,6 +330,7 @@ export function transcriptRows(
           type: "assistant",
           key: `${turn.id}:assistant:${msg.id}:${chunk[0]!.id}`,
           message: msg,
+          first: msg === assistants[0] && start === 0,
           parts: chunk,
           copy: copied,
           forkAfterMessageID: chunkForkBoundary(chunk, copied, forkAfterMessageID),

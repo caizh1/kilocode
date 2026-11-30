@@ -103,6 +103,84 @@
   outline-offset: -1px;
 }
 
+.chat-view--side .side-activity {
+  padding: 0;
+  border-bottom: 1px solid var(--vscode-panel-border, var(--titanium-line));
+  background: var(--vscode-sideBar-background);
+}
+
+.side-activity > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 3px clamp(6px, 2cqi, 24px);
+}
+.side-activity > summary::-webkit-details-marker { display: none; }
+.side-context {
+  flex: 1;
+  min-width: 0;
+  margin-inline-start: 6px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--vscode-panel-border);
+  color: var(--vscode-descriptionForeground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side-progress-label { margin-inline-start: auto; }
+.side-progress-state {
+  max-width: 35%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--vscode-textLink-foreground);
+}
+.side-activity-body { padding: 0 12px; }
+@container chat (max-width: 390px) {
+  .side-context { padding-inline-start: 4px; margin-inline-start: 0; }
+  .side-progress-label { font-size: var(--chipmate-font-size-12); }
+}
+.chat-view.chat-view--side[data-ui="qa-shell"] {
+  --chat-readable-width: 124ch;
+  --qa-work-width: 1380px;
+  --qa-reading-width: 100%;
+  --qa-composer-max-width: 100%;
+  background: var(--vscode-editor-background);
+}
+.chat-view.chat-view--side[data-ui="qa-shell"] .vscode-session-turn-user [data-slot="user-message-text"] {
+  background: color-mix(in srgb, var(--vscode-textLink-foreground) 14%, var(--vscode-editor-background));
+  border-radius: 8px;
+  box-shadow: none;
+}
+.chat-view.chat-view--side[data-ui="qa-shell"] [data-component="reasoning-part"] {
+  border-inline-start: 2px solid var(--vscode-textLink-foreground);
+  padding-inline-start: 12px;
+}
+.chat-view.chat-view--side[data-ui="qa-shell"] .prompt-input-container[data-ui="qa-composer"] {
+  border-radius: 8px;
+  box-shadow: none;
+}
+.chat-view.chat-view--side[data-ui="qa-shell"] [data-ui="qa-part-shell"] {
+  margin-inline-start: 0;
+}
+@container chat (min-width: 640px) {
+  .chat-view--side .side-activity > summary {
+    min-height: 35px;
+    font-size: var(--chipmate-font-size-14, 14px);
+  }
+  .chat-view.chat-view--side[data-ui="qa-shell"] .vscode-session-turn :is([data-slot="user-message-text"], [data-slot="text-part-body"], [data-slot="text-part-body"] p, .side-assistant-name) {
+    font-size: max(1em, var(--chipmate-font-size-16, 16px));
+    line-height: 1.6;
+  }
+}
+.side-assistant-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block: 4px 8px;
+  font-weight: 600;
+  color: var(--vscode-foreground);
+}
 .side-activity-output {
   white-space: pre-wrap;
 }

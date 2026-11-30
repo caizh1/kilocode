@@ -1,8 +1,11 @@
 /** @jsxImportSource solid-js */
-import { createEffect, createSignal, For, onCleanup, Show } from "solid-js"
+import { type JSX, createEffect, createSignal, For, onCleanup, Show } from "solid-js"
 import type { SessionSideActivityResponse } from "@chipmate/sdk/v2/client"
 import { useVSCode } from "../../context/vscode"
 import { useServer } from "../../context/server"
+
+import { Icon } from "@chipmate/chipmate-ui/icon"
+import { useLanguage } from "../../context/language"
 
 type ActivityRow = { item: SessionSideActivityResponse["items"][number]; count: number }
 
@@ -25,7 +28,8 @@ function activityRows(items: SessionSideActivityResponse["items"]) {
   return rows
 }
 
-export function SideActivity(props: { sessionID: string }) {
+export function SideActivity(props: { sessionID: string; parentTitle: string; children: JSX.Element }) {
+  const language = useLanguage()
   const vscode = useVSCode()
   const server = useServer()
   const [data, setData] = createSignal<SessionSideActivityResponse>()
@@ -69,24 +73,36 @@ export function SideActivity(props: { sessionID: string }) {
   })
   return (
     <details class="side-activity" onToggle={event => setExpanded(event.currentTarget.open)}>
-      <summary>主会话进展 · {error() || data()?.status || "正在读取"}</summary>
-      <Show when={expanded() && data()}>{snapshot => (
+      <summary>
+        <Icon name="branch" size="small" />
+        <strong>{language.t("chat.side.title")}</strong>
+        <span class="side-context" title={props.parentTitle}>{language.t("chat.side.parent")} / {props.parentTitle}</span>
+        <span class="side-progress-label">主会话进展</span>
+        <Icon name={expanded() ? "chevron-up" : "chevron-down"} size="small" />
+        <span class="side-progress-state">{error() || data()?.status || "正在读取"}</span>
+      </summary>
+      <Show when={expanded()}>
         <div class="side-activity-body" role="region" aria-label="主会话进展明细" tabIndex={0}>
-          <small>最后确认 {new Date(snapshot().observed).toLocaleTimeString()}</small>
-          <For each={activityRows(snapshot().items)}>{({ item, count }) => (
-            <div>
-              <strong>{item.tool === "task" ? "子任务" : item.tool} · {item.state}{count > 1 && ` × ${count}`}</strong>
-              <Show when={!error() && item.state === "命令运行中"}>
-                {" · 已运行 "}{Math.max(0, Math.floor((snapshot().observed - item.start + now() - received()) / 1000))} 秒
-              </Show>
-              <Show when={item.outputAt}>{time => <small> · 最后输出 {new Date(time()).toLocaleTimeString()}</small>}</Show>
-              <Show when={item.command}><div><code>{item.command}</code></div></Show>
-              <Show when={item.output}><div class="side-activity-output">{item.output}</div></Show>
-              <Show when={typeof item.exit === "number"}>退出码 {item.exit}</Show>
-            </div>
-          )}</For>
+          {props.children}
+          <Show when={data()}>{snapshot => (
+            <>
+              <small>最后确认 {new Date(snapshot().observed).toLocaleTimeString()}</small>
+              <For each={activityRows(snapshot().items)}>{({ item, count }) => (
+                <div>
+                  <strong>{item.tool === "task" ? "子任务" : item.tool} · {item.state}{count > 1 && ` × ${count}`}</strong>
+                  <Show when={!error() && item.state === "命令运行中"}>
+                    {" · 已运行 "}{Math.max(0, Math.floor((snapshot().observed - item.start + now() - received()) / 1000))} 秒
+                  </Show>
+                  <Show when={item.outputAt}>{time => <small> · 最后输出 {new Date(time()).toLocaleTimeString()}</small>}</Show>
+                  <Show when={item.command}><div><code>{item.command}</code></div></Show>
+                  <Show when={item.output}><div class="side-activity-output">{item.output}</div></Show>
+                  <Show when={typeof item.exit === "number"}>退出码 {item.exit}</Show>
+                </div>
+              )}</For>
+            </>
+          )}</Show>
         </div>
-      )}</Show>
+      </Show>
     </details>
   )
 }

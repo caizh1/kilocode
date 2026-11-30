@@ -44,7 +44,7 @@ for (const screen of [
                   type: "sessionsLoaded",
                   sessions: [
                     { id: sessionID, title: "侧聊", directory: "/project", sideChatParent: parent },
-                    { id: parent, title: "对比测试质量", directory: "/project" },
+                    { id: parent, title: "PR 46 · LLT 质量对比", directory: "/project" },
                   ],
                 })
               }
@@ -58,7 +58,7 @@ for (const screen of [
                           role: "user",
                           time: { created: 1000 },
                           parts: [
-                            { id: "question", messageID: "user", sessionID, type: "text", text: "最新进展如何？" },
+                            { id: "question", messageID: "user", sessionID, type: "text", text: "最新进展呢？运行这么久，还是 73% 吗？" },
                           ],
                         },
                         {
@@ -71,6 +71,7 @@ for (const screen of [
                           modelID: "selection-model",
                           time: { created: 2000 },
                           parts: [
+                            { id: "update", messageID: "answer", sessionID, type: "text", text: "正在核对最新进展。已读取主会话记录，正在比对两组 LLT 的最新测试输出。" },
                             {
                               id: "reason",
                               messageID: "answer",
@@ -78,6 +79,10 @@ for (const screen of [
                               type: "reasoning",
                               text: "正在核对最新测试输出。",
                               time: { start: 2000 },
+                            },
+                            {
+                              id: "read", messageID: "answer", sessionID, type: "tool", callID: "read-parent", tool: "read_thread",
+                              state: { status: "completed", input: {}, output: "已读取主会话记录", title: "读取主会话", metadata: {}, time: { start: 2000, end: 2010 } },
                             },
                           ],
                         },
@@ -114,6 +119,9 @@ for (const screen of [
     const transcript = page.locator(".chat-messages")
     const height = () => transcript.evaluate((el) => el.getBoundingClientRect().height)
     await expect(summary).toContainText("处理中")
+    await expect(summary).toContainText("PR 46 · LLT 质量对比")
+    await expect(page.locator(".side-assistant-name")).toHaveText("ChipMate")
+    await expect(page.locator(".side-chat-parent")).toHaveCount(0)
     const closed = await height()
     const header = await panel.evaluate((el) => el.getBoundingClientRect().height)
     expect(header).toBeLessThanOrEqual(36 * screen.zoom)
@@ -121,6 +129,19 @@ for (const screen of [
     const reason = transcript.locator('[data-component="reasoning-part"]')
     await expect(reason).toBeInViewport()
 
+    await page.locator(".chat-view--side").screenshot({ path: info.outputPath("side-chat.png") })
+    const composer = page.locator('[data-ui="qa-composer-input"]')
+    await expect(composer.getByPlaceholder("在侧边对话中追问…")).toBeVisible()
+    const tools = composer.locator("button[aria-expanded]")
+    const input = await composer.locator("textarea").boundingBox()
+    const send = await composer.locator('[data-ui="qa-action-submit"]').boundingBox()
+    expect(send!.x).toBeGreaterThanOrEqual(input!.x + input!.width)
+    expect(send!.y).toBeLessThan(input!.y + input!.height)
+    await tools.click()
+    await expect(page.locator('[data-ui="qa-composer-footer"]')).toBeVisible()
+    await tools.click()
+    await expect(page.locator('[data-ui="qa-composer-footer"]')).toBeHidden()
+    await expect(composer.locator('[data-ui="qa-action-submit"]')).toBeVisible()
     await summary.focus()
     await expect(summary).toBeFocused()
     await summary.press("Enter")

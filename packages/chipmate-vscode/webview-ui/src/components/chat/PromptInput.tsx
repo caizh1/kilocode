@@ -63,6 +63,7 @@ import { useSpeechToText } from "../speech-to-text/useSpeechToText"
 import { useImageAttachments, type ImageAttachment } from "../../hooks/useImageAttachments"
 import { usePromptReferences } from "../../hooks/usePromptReferences"
 import { useFutureSkin } from "../../hooks/useFutureSkin"
+import { PromptSubmit } from "./PromptSubmit"
 import { PromptReferenceActions, PromptReferenceSummary } from "./PromptReferences"
 import { convertToMentionPath } from "../../utils/path-mentions"
 import { SessionMentionPicker } from "./SessionMentionPicker"
@@ -240,6 +241,7 @@ function mergeReviewComments(current: ReviewComment[], incoming: ReviewComment[]
 }
 
 interface PromptInputProps {
+  sideChat?: boolean
   predictionEnabled?: boolean
   blocked?: () => boolean
   blockedReason?: () => string | undefined
@@ -1100,7 +1102,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       case "error":
         return language.t("prompt.placeholder.error")
       default:
-        return language.t("prompt.placeholder.default")
+        return language.t(props.sideChat ? "chat.side.placeholder" : "prompt.placeholder.default")
     }
   }
 
@@ -2207,6 +2209,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     queueMicrotask(restoreInput)
   }
 
+  const [sideTools, setSideTools] = createSignal(false)
+  const submitButton = () => (
+    <PromptSubmit stop={showStop()} label={sendLabel()} disabled={!canSend()} busy={imageAttach.reading() || submitting()}
+      submitting={submitting()} description={props.blockedReason?.() ? blockedHelpId() : undefined}
+      onSend={handleSendClick} onStop={stopPrompt} />
+  )
   return [
     <Show when={introduction.visible() && !collapsed() && !slash.show()}>
       <div class="spec-introduction-rail">
@@ -2495,6 +2503,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
             </div>
           </Show>
           <div class="prompt-input-wrapper" data-ui="qa-composer-input">
+            <Show when={props.sideChat}>
+              <Button variant="ghost" size="small" aria-label={language.t("chat.side.attach")} disabled={editBlocked() || isDisabled()} onClick={() => references.file("file")}>
+                <span class="codicon codicon-attach" aria-hidden="true" />
+              </Button>
+            </Show>
             <div class="prompt-input-ghost-wrapper">
               <div class="prompt-input-highlight-overlay" ref={highlightRef} aria-hidden="true" dir="auto">
                 <Index each={buildHighlightSegments(text(), highlightMentions())}>
@@ -2569,6 +2582,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                 dir="auto"
               />
             </div>
+            <Show when={props.sideChat}>
+              <Button variant="ghost" size="small" aria-expanded={sideTools()} aria-label={language.t("common.moreOptions")} onClick={() => setSideTools(!sideTools())}>
+                <span class="codicon codicon-ellipsis" aria-hidden="true" />
+              </Button>
+              {submitButton()}
+            </Show>
             <div class="prompt-prediction-hint" aria-hidden={!prediction.text()}>
               <Show when={prediction.text()}>
                 <kbd>Tab</kbd>
@@ -2597,6 +2616,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           <Show when={surface.saveFailed()}>
             <div role="status">草稿未保存 <Button size="small" variant="ghost" disabled={!surface.canMutate()} onClick={surface.retrySave}>重试</Button></div>
           </Show>
+          <Show when={!props.sideChat || sideTools()}>
           <div class="prompt-input-hint" data-ui="qa-composer-footer">
             <PromptReferenceActions references={references} disabled={isDisabled() || !!props.blocked?.()} />
             <div
@@ -2938,52 +2958,11 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
                 </DropdownMenu>
-                <Show
-                  when={showStop()}
-                  fallback={
-                    <Tooltip value={sendLabel()} placement="top">
-                      <Button
-                        variant="ghost"
-                        size="small"
-                        onClick={handleSendClick}
-                        aria-disabled={!canSend()}
-                        aria-busy={imageAttach.reading() || submitting()}
-                        aria-describedby={props.blockedReason?.() ? blockedHelpId() : undefined}
-                        aria-label={sendLabel()}
-                        class="prompt-send-button"
-                        data-ui="qa-action-submit"
-                      >
-                        <Show
-                          when={submitting()}
-                          fallback={
-                            <>
-                              <span class="codicon codicon-send prompt-action-codicon" aria-hidden="true" />
-                              <span class="codicon codicon-arrow-up night-city-send-icon" aria-hidden="true" />
-                            </>
-                          }
-                        >
-                          <span class="codicon codicon-loading codicon-modifier-spin" aria-hidden="true" />
-                        </Show>
-                      </Button>
-                    </Tooltip>
-                  }
-                >
-                  <Tooltip value={language.t("prompt.action.stop")} placement="top">
-                    <Button
-                      variant="ghost"
-                      size="small"
-                      onClick={stopPrompt}
-                      aria-label={language.t("prompt.action.stop")}
-                      class="prompt-stop-button"
-                      data-ui="qa-action-submit"
-                    >
-                      <span class="codicon codicon-debug-stop prompt-action-codicon" aria-hidden="true" />
-                    </Button>
-                  </Tooltip>
-                </Show>
+                <Show when={!props.sideChat}>{submitButton()}</Show>
               </div>
             </div>
           </div>
+          </Show>
         </>
       </Show>
     </div>,

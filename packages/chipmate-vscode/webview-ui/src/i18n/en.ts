@@ -2418,6 +2418,8 @@ export const dict = {
   "chat.search.noResults": "No results",
   "chat.search.searchingHistory": "Searching earlier messages…",
   "chat.side.open": "Open side chat",
+  "chat.side.attach": "Attach a file",
+  "chat.side.placeholder": "Ask a follow-up in this side chat…",
   "chat.side.title": "Side chats",
   "chat.side.retry": "Retry",
   "chat.side.opening": "Opening side chat…",

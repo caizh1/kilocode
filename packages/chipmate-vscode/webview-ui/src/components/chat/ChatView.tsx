@@ -79,6 +79,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const [preparingSide, setPreparingSide] = createSignal<{ parent?: string; error?: string }>()
   const boundSideParent = createMemo(() => session.sessions().find((item) => item.id === id())?.sideChatParent)
   const sideParent = () => boundSideParent() ?? preparingSide()?.parent
+  const parentTitle = () => session.sessions().find(item => item.id === boundSideParent())?.title ?? language.t("chat.side.parentFallback")
   const canPredict = () => isSidebar() || (surface.kind() === "main-editor" && !worktreeMode && !!boundSideParent())
   const sideAvailable = () => id() && !readonly() && !sideParent() && !worktreeMode && !props.pendingSessionID
   const [selection, setSelection] = createSignal("")
@@ -427,6 +428,12 @@ export const ChatView: Component<ChatViewProps> = (props) => {
     </Show>
   )
 
+  const sessionActions = () => (
+    <Show when={!readonly() && idle() && !blocked()}>
+      {renderActions(hasMessages())}
+    </Show>
+  )
+
   return (
     <TurnChangesProvider>
       <TranscriptSearchProvider>
@@ -435,13 +442,15 @@ export const ChatView: Component<ChatViewProps> = (props) => {
           onPointerDown={focused}
           onFocusIn={focused}
           class="chat-view"
-          classList={{ "chat-view--surface-deleted": surface.state()?.phase === "deleted" }}
+          classList={{ "chat-view--side": !!boundSideParent(), "chat-view--surface-deleted": surface.state()?.phase === "deleted" }}
           data-ui="qa-shell"
         >
           <Show when={isSidebar() && !props.readonly && tabs && showTabStrip(tabs.ids())}>
             <SessionTabStrip />
           </Show>
-          <TaskHeader active={props.active} readonly={readonly()} navigation={!readonly()} />
+          <Show when={!boundSideParent()}>
+            <TaskHeader active={props.active} readonly={readonly()} navigation={!readonly()} />
+          </Show>
           <SessionSurfaceBanner readonly={props.readonly === true} side={!!sideParent()} />
           <Show when={preparingSide()}>
             {(status) => (
@@ -455,7 +464,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
               </div>
             )}
           </Show>
-          <Show when={sideParent()}>
+          <Show when={preparingSide()?.parent}>
             {(parent) => (
               <div class="side-chat-parent">
                 {language.t("chat.side.parent")} · {session.sessions().find((item) => item.id === parent())?.title ?? language.t("chat.side.parentFallback")}
@@ -472,7 +481,14 @@ export const ChatView: Component<ChatViewProps> = (props) => {
             "has-side-chat-rail": !!sideAvailable(),
             "has-side-activity": !!boundSideParent(),
           }} data-ui="qa-conversation">
-            <Show when={boundSideParent() && id()} keyed>{sessionID => <SideActivity sessionID={sessionID} />}</Show>
+            <Show when={boundSideParent() && id()} keyed>
+              {sessionID => (
+                <SideActivity sessionID={sessionID} parentTitle={parentTitle()}>
+                  <TaskHeader active={props.active} readonly={readonly()} navigation={!readonly()} />
+                  {sessionActions()}
+                </SideActivity>
+              )}
+            </Show>
             <div class="chat-messages" onMouseUp={selectForSide} onKeyUp={selectForSide}>
               <Show
                 when={!readonly() && requirements.visible()}
@@ -555,12 +571,11 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                   />
                 )}
               </Show>
-              <Show when={!readonly() && idle() && !blocked() && hasActions(hasMessages())}>
-                {renderActions(hasMessages())}
-              </Show>
+              <Show when={!boundSideParent()}>{sessionActions()}</Show>
               <Show when={!readonly()}>
                 <TurnChangesDock />
                 <PromptInput
+                  sideChat={!!boundSideParent()}
                   predictionEnabled={canPredict()}
                   blocked={blocked}
                   blockedReason={requirementReason}

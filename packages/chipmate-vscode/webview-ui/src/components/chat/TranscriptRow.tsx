@@ -124,6 +124,9 @@ export const TranscriptRowView: Component<TranscriptRowViewProps> = (props) => {
       <Show when={props.row.type === "assistant" ? props.row : undefined}>
         {(row) => (
           <div class="vscode-session-turn-assistant">
+            <Show when={row().first && session.currentSession()?.sideChatParent}>
+              <div class="side-assistant-name"><Icon name="brain" size="small" />ChipMate</div>
+            </Show>
             <AssistantMessage
               message={row().message as unknown as SDKAssistantMessage}
               parts={row().parts as unknown as SDKPart[]}

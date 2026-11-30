@@ -2317,6 +2317,8 @@ export const dict = {
   "chat.search.noResults": "无结果",
   "chat.search.searchingHistory": "正在搜索更早的消息…",
   "chat.side.open": "打开侧边对话",
+  "chat.side.attach": "引用文件",
+  "chat.side.placeholder": "在侧边对话中追问…",
   "chat.side.title": "侧边对话",
   "chat.side.retry": "重试",
   "chat.side.opening": "正在打开侧边对话…",
