@@ -16,6 +16,7 @@ import { Spinner } from "@chipmate/chipmate-ui/dynamic-spinner"
 import { Tooltip } from "@chipmate/chipmate-ui/tooltip"
 import { showToast } from "@chipmate/chipmate-ui/toast"
 import { DropdownMenu } from "@chipmate/chipmate-ui/dropdown-menu"
+import { SideActivity } from "./SideActivity"
 import { TaskHeader } from "./TaskHeader"
 import { MessageList } from "./MessageList"
 import { AgentRequirements } from "./AgentRequirements"
@@ -441,6 +442,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
             <SessionTabStrip />
           </Show>
           <TaskHeader active={props.active} readonly={readonly()} navigation={!readonly()} />
+          <Show when={boundSideParent() && id()} keyed>{sessionID => <SideActivity sessionID={sessionID} />}</Show>
           <SessionSurfaceBanner readonly={props.readonly === true} side={!!sideParent()} />
           <Show when={preparingSide()}>
             {(status) => (

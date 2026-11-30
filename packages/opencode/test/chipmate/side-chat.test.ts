@@ -527,3 +527,49 @@ test("多轮压缩后的侧聊只持久化分界，首发读取最后成功摘�
     provider.stop(true)
   }
 }, 30_000)
+
+test("中途打开侧聊可观察到真实命令输出，放行后记录非零退出", async () => {
+  await using dir = await tmpdir({ git: true })
+  const directory = dir.path
+  const server = HttpRouter.toWebHandler(HttpApiApp.routes, { disableLogger: true })
+  const client = createChipMateClient({ baseUrl: "http://localhost", directory,
+    fetch: ((request: Request) => server.handler(request, HttpApiApp.context)) as unknown as typeof fetch })
+  const gate = directory + "/release"
+  let running: Promise<unknown> | undefined
+  try {
+    const parent = (await client.session.create({ directory }, directoryOptions)).data
+    const command = process.platform === "win32"
+      ? 'Write-Output ("x" * 3200); Write-Output "阶段甲"; while (!(Test-Path release)) { Start-Sleep -Milliseconds 100 }; exit 7'
+      : 'printf "%03200d\\n" 0; echo 阶段甲; while [ ! -f release ]; do sleep 0.1; done; exit 7'
+    running = client.session.shell({ directory, sessionID: parent.id, agent: "code", model: { providerID: "alibaba", modelID: "qwen-plus" }, command }, directoryOptions)
+    const side = (await client.session.sideChat({ directory, sessionID: parent.id, operationID: crypto.randomUUID() }, directoryOptions)).data
+    const read = async () => (await client.session.sideActivity({ directory, sessionID: side.id }, directoryOptions)).data
+    await using other = await tmpdir({ git: true })
+    const foreignClient = createChipMateClient({ baseUrl: "http://localhost", directory: other.path,
+      fetch: ((request: Request) => server.handler(request, HttpApiApp.context)) as unknown as typeof fetch })
+    const foreign = await foreignClient.session.sideActivity({ directory: other.path, sessionID: side.id })
+    expect(foreign.response.status).toBe(400)
+    const active = await eventually(async () => (await read()).items.find(item =>
+      item.state === "命令运行中" && item.output.includes("阶段甲")), "进程退出前的首段输出")
+    expect(active.command).toContain("release")
+    expect((await client.session.sideActivity({ directory, sessionID: parent.id })).response.status).toBe(400)
+    await Bun.write(gate, "继续")
+    await running
+    const terminal = (await read()).items.find(item => item.id === active.id)
+    expect(terminal?.exit).toBe(7)
+    expect(terminal?.state).toBe("失败")
+    const credential = "虚构测试凭据"
+    for (const sample of ["curl -u qa:", "cmdkey /pass:", "printenv DATABASE_PASSWORD "]) {
+      await client.session.shell({ directory, sessionID: parent.id, agent: "code",
+        model: { providerID: "alibaba", modelID: "qwen-plus" },
+        command: `echo "${sample}${credential}"` }, directoryOptions)
+      const snapshot = await read()
+      expect(snapshot.items[0]?.command).toContain("已隐藏")
+      expect(JSON.stringify(snapshot)).not.toContain(credential)
+    }
+  } finally {
+    await Bun.write(gate, "结束")
+    await running
+    await server.dispose()
+  }
+}, 30_000)

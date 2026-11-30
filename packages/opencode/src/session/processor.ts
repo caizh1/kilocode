@@ -1,3 +1,4 @@
+import { activityInstance } from "@/chipmate/session/side-activity" // chipmate_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { PermissionV1 } from "@opencode-ai/core/v1/permission"
 import { Image } from "@/image/image"
@@ -318,7 +319,13 @@ export const layer = Layer.effect(
             status: "error",
             input: match.part.state.input,
             error: errorMessage(error),
-            metadata: match.part.state.metadata, // chipmate_change - preserve running tool metadata on failure
+            // chipmate_change start
+            metadata: error instanceof PermissionV1.RejectedError || error instanceof PermissionV1.CorrectedError
+              ? { ...match.part.state.metadata, endReason: "已拒绝" }
+              : error instanceof Question.RejectedError
+                ? { ...match.part.state.metadata, endReason: "已取消" }
+                : match.part.state.metadata,
+            // chipmate_change end
             time: { start: match.part.state.time.start, end: Date.now() },
           },
         })
@@ -372,7 +379,7 @@ export const layer = Layer.effect(
           tool: input.name,
           callID: input.id,
           state: { status: "pending", input: {}, raw: "" },
-          metadata: input.providerExecuted ? { providerExecuted: true } : undefined,
+          metadata: { activityInstance, ...(input.providerExecuted ? { providerExecuted: true } : {}) }, // chipmate_change
         } satisfies SessionV1.ToolPart)
         ctx.toolcalls[input.id] = {
           done: yield* Deferred.make<void>(),
@@ -492,9 +499,7 @@ export const layer = Layer.effect(
                       metadata: meta?.metadata,
                       time: { start: Date.now() },
                     },
-              metadata: match.metadata?.providerExecuted
-                ? { ...value.providerMetadata, providerExecuted: true }
-                : value.providerMetadata,
+              metadata: { ...value.providerMetadata, ...(match.metadata?.providerExecuted && { providerExecuted: true }), activityInstance },
             }))
             delete ctx.toolmeta[value.id]
             // chipmate_change end

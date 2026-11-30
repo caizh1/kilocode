@@ -398,6 +398,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   /** Remembers the last selected session so /new can stay in the same worktree after clearSession. */
   private contextSessionID: string | undefined
   private connectionState: "connecting" | "connected" | "disconnected" | "error" = "connecting"
+  private activityTimer?: ReturnType<typeof setTimeout>
   private connectionGeneration = 0
   private accountGeneration = 0
   private sessionListRevision = 0
@@ -1720,6 +1721,25 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           await retry()
           break
         }
+        case "sideChat.activity.read": {
+          const side = this.currentSession
+          const client = this.client
+          if (!client || !side || message.sessionID !== side.id || !sideChatMetadata(side.metadata)) break
+          const generation = this.connectionGeneration
+          const account = this.currentAccount()
+          const reply = { type: "sideChat.activity.result", sessionID: side.id, request: message.request }
+          try {
+            const result = await client.session.sideActivity({ sessionID: side.id, directory: this.getSessionDirectory(side.id, side) },
+              { signal: AbortSignal.timeout(4500) })
+            if (account() && this.currentSession?.id === side.id && generation === this.connectionGeneration) {
+              this.postMessage({ ...reply, data: result.data, error: result.data ? undefined : "当前后端无法提供主会话进展" })
+            }
+          } catch {
+            if (account() && this.currentSession?.id === side.id && generation === this.connectionGeneration)
+              this.postMessage({ ...reply, error: "连接中断，当前状态待确认" })
+          }
+          break
+        }
         case "sideChat.open":
           await this.openSideChat(message)
           break
@@ -2532,6 +2552,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
               "server.instance.disposed", "indexing.status",
             ].includes(event.type)
           }
+
+          // 在普通会话分发前观察父会话；下方的过滤继续保护侧聊自己的记录。
+          this.notifySideActivity(event)
 
           // Remote status events are global and should always pass through
           if (event.type === "chipmate-sessions.remote-status-changed") return true
@@ -5983,6 +6006,23 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private readonly recordStreamDiagnostic = (row: ConversationTrace, directory?: string) =>
     conversationDiagnostic({ ...row, surfaceId: this.conversationSurfaceId }, directory)
 
+  private notifySideActivity(event: ProviderEvent): void {
+    const side = this.currentSession
+    const parent = sideChatMetadata(side?.metadata)?.parent
+    if (side && parent && ("properties" in event)) {
+      const properties = event.properties as { sessionID?: string; part?: { sessionID?: string; type?: string } }
+      if ((properties.sessionID ?? properties.part?.sessionID) === parent &&
+          (properties.part?.type === "tool" || /^(permission|question|session\.status)/.test(event.type)) && !this.activityTimer) {
+        const generation = this.connectionGeneration
+        this.activityTimer = setTimeout(() => {
+          this.activityTimer = undefined
+          if (this.currentSession?.id === side.id && generation === this.connectionGeneration)
+            this.postMessage({ type: "sideChat.activity.changed", sessionID: side.id })
+        }, 75)
+      }
+    }
+  }
+
   private handleEvent(event: ProviderEvent, directory?: string): void {
     if (event.type === "session.turn.changes") {
       this.postMessage({
@@ -6668,6 +6708,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
    * Does NOT kill the server — that's the connection service's job.
    */
   dispose(): void {
+    clearTimeout(this.activityTimer)
     this.colleagueMessaging?.dispose()
     this.promptObservations.clear()
     this.submissionSubscription?.dispose()

@@ -489,6 +489,8 @@ import type {
   SessionShareResponses,
   SessionShellErrors,
   SessionShellResponses,
+  SessionSideActivityErrors,
+  SessionSideActivityResponses,
   SessionSideChatErrors,
   SessionSideChatResponses,
   SessionStatusErrors,
@@ -4917,6 +4919,36 @@ export class Session2 extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * 读取侧聊关联的主会话进展
+   */
+  public sideActivity<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionSideActivityResponses, SessionSideActivityErrors, ThrowOnError>({
+      url: "/session/{sessionID}/side/activity",
+      ...options,
+      ...params,
     })
   }
 

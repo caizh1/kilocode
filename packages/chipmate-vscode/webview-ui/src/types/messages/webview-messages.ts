@@ -1458,6 +1458,7 @@ export interface DismissAgentMigrationBannerMessage {
 }
 
 export type WebviewMessage =
+  | { type: "sideChat.activity.read"; sessionID: string; request: string }
   | ColleagueRequest
   | { type: "colleagueCancel"; id: string; keepPartial?: boolean }
   | IndexStorageRequest

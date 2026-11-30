@@ -14826,6 +14826,62 @@ export type SessionForkResponses = {
 
 export type SessionForkResponse = SessionForkResponses[keyof SessionForkResponses]
 
+export type SessionSideActivityData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+  }
+  url: "/session/{sessionID}/side/activity"
+}
+
+export type SessionSideActivityErrors = {
+  /**
+   * InvalidRequestError
+   */
+  400: InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type SessionSideActivityError = SessionSideActivityErrors[keyof SessionSideActivityErrors]
+
+export type SessionSideActivityResponses = {
+  /**
+   * Success
+   */
+  200: {
+    instance: string
+    revision: number
+    observed: number
+    status: string
+    items: Array<{
+      id: string
+      message: string
+      call: string
+      tool: string
+      state: string
+      command: string
+      output: string
+      start: number
+      updated: number
+      outputAt?: number
+      exit?: number
+    }>
+  }
+}
+
+export type SessionSideActivityResponse = SessionSideActivityResponses[keyof SessionSideActivityResponses]
+
 export type SessionSideChatData = {
   body?: {
     operationID?: string
