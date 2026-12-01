@@ -17,6 +17,7 @@ import { Tooltip } from "@chipmate/chipmate-ui/tooltip"
 import { showToast } from "@chipmate/chipmate-ui/toast"
 import { DropdownMenu } from "@chipmate/chipmate-ui/dropdown-menu"
 import { SideActivity } from "./SideActivity"
+import { createSideChatMenu, selectedReply } from "./side-chat-selection"
 import { TaskHeader } from "./TaskHeader"
 import { MessageList } from "./MessageList"
 import { AgentRequirements } from "./AgentRequirements"
@@ -110,14 +111,10 @@ export const ChatView: Component<ChatViewProps> = (props) => {
     vscode.postMessage({ type: "sideChat.open", sessionID, selection: quote })
     setSelection("")
   }
-  const selectForSide = (event: MouseEvent | KeyboardEvent) => {
+  const sideMenu = createSideChatMenu(() => sideAvailable() && !opening() && props.active !== false ? id() : undefined, openSide, setSelectionRequest)
+  const selectForSide = (event: (MouseEvent | KeyboardEvent) & { currentTarget: HTMLElement }) => {
     if (!sideAvailable()) return
-    const current = window.getSelection()
-    const element = current?.anchorNode?.parentElement
-    const detail = current?.toString().trim()
-    const message = element?.closest('[data-message-role="assistant"]')
-    setSelection(detail && message && event.currentTarget instanceof HTMLElement && event.currentTarget.contains(message)
-      && message.contains(current!.focusNode) ? detail.slice(0, 4_000) : "")
+    setSelection(selectedReply(event.currentTarget)?.text ?? "")
   }
   const hasMessages = () => (sideParent() ? session.visibleMessages() : session.messages()).length > 0
   const idle = () => session.status() !== "busy"
@@ -521,6 +518,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                     announce={isSidebar()}
                     sessionID={pendingSessionID}
                     onSelectText={props.answerSelection && !readonly() ? setSelectionRequest : undefined}
+                    prepareSelectionMenu={sideMenu}
                     selectionTarget={selectionTarget()}
                   />
                 }

@@ -24,6 +24,7 @@ import {
 import { Button } from "@chipmate/chipmate-ui/button"
 import type { TextSelection } from "../../../../src/shared/text-selections"
 import { AnswerSelectionMenu } from "./AnswerSelectionMenu"
+import type { PrepareSelectionMenu } from "./side-chat-selection"
 import { revealSelection } from "./text-selection-dom"
 import { showToast } from "@chipmate/chipmate-ui/toast"
 import { Icon } from "@chipmate/chipmate-ui/icon"
@@ -109,6 +110,7 @@ interface MessageListProps {
   announce?: boolean
   sessionID?: Accessor<string | undefined>
   onSelectText?: (selection: TextSelection) => void
+  prepareSelectionMenu?: PrepareSelectionMenu
   selectionTarget?: TextSelection
 }
 
@@ -1334,6 +1336,7 @@ export const MessageList: Component<MessageListProps> = (props) => {
     <AnswerSelectionMenu
       sessionID={session.currentSessionID()}
       onSelect={props.onSelectText}
+      prepareNative={props.prepareSelectionMenu}
       created={(id) => session.messages().find((message) => message.id === id)?.time?.created}
     >
       <Show when={props.announce === false}>

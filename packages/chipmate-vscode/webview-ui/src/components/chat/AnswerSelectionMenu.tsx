@@ -4,16 +4,19 @@ import { showToast } from "@chipmate/chipmate-ui/toast"
 import { useLanguage } from "../../context/language"
 import type { TextSelection } from "../../../../src/shared/text-selections"
 import { selectedAnswer } from "./text-selection-dom"
+import type { PrepareSelectionMenu } from "./side-chat-selection"
 
 export function AnswerSelectionMenu(
   props: ParentProps<{
     sessionID?: string
     onSelect?: (selection: TextSelection) => void
+    prepareNative?: PrepareSelectionMenu
     created: (messageID: string) => number | undefined
   }>,
 ) {
   const language = useLanguage()
   const [selection, setSelection] = createSignal<TextSelection>()
+  const [native, setNative] = createSignal(false)
   let pending: TextSelection | undefined
   createEffect(
     on(
@@ -27,19 +30,26 @@ export function AnswerSelectionMenu(
   const capture = (element: HTMLElement) => {
     const handler = (event: MouseEvent) => {
       const next = props.onSelect ? selectedAnswer(element, event.target) : undefined
-      if (!next || next.sessionID !== props.sessionID) {
+      const answer = next && next.sessionID === props.sessionID ? { ...next, created: props.created(next.messageID) } : undefined
+      const useNative = props.prepareNative?.(element, event, answer) ?? false
+      setNative(useNative)
+      if (useNative) {
+        setSelection(undefined)
+        return
+      }
+      if (!answer) {
         setSelection(undefined)
         event.stopPropagation()
         return
       }
-      setSelection({ ...next, created: props.created(next.messageID) })
+      setSelection(answer)
     }
     element.addEventListener("contextmenu", handler, true)
     onCleanup(() => element.removeEventListener("contextmenu", handler, true))
   }
   return (
     <ContextMenu>
-      <ContextMenu.Trigger as="div" class="message-list-container" ref={capture}>
+      <ContextMenu.Trigger as="div" class="message-list-container" ref={capture} disabled={native()} onPointerDown={() => setNative(false)}>
         {props.children}
       </ContextMenu.Trigger>
       <ContextMenu.Portal>

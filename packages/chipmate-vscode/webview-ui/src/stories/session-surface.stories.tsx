@@ -57,7 +57,7 @@ const SurfaceFixture: Component<{
       } }))
     })
   })
-  return <ChatView />
+  return <ChatView answerSelection />
 }
 
 const BoundSurfaceFixture: Component = () => {

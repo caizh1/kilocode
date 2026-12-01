@@ -2,6 +2,7 @@ import { enterpriseLogin, initializeEnterpriseLogin, registerEnterpriseCommand }
 import { deliverReviewComments } from "./diff/comment-delivery"
 import { chatCommand, chatKey, focusedChatSurface } from "./services/code-actions/focused-surface"
 import type { PendingSideChat } from "./chipmate-provider/options"
+import { registerSideChatMenu } from "./chipmate-provider/side-chat-menu"
 import { SIDE_PENDING_PREFIX, sideChatMetadata } from "./shared/side-chat"
 import { initializeDiagnostics, diagnostic } from "./services/diagnostics/record"
 import { initializeDiagnosticService } from "./services/diagnostics/service"
@@ -445,6 +446,7 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       sessionForks,
       sourceProvider: provider,
     })
+  context.subscriptions.push(registerSideChatMenu(provider, tabPanels))
   context.subscriptions.push(vscode.commands.registerCommand(
     "chipmate.v2.openSideChatPanel",
     async (sessionID: string, directory: string, selection?: string) => {

@@ -1420,6 +1420,7 @@ export type ExtensionMessage =
   | { type: "sideChat.preparing"; parent?: string; error?: string }
   | { type: "sideChat.failed"; sessionID: string; message: string }
   | { type: "sideChat.opened"; sessionID: string; commandText?: string }
+  | { type: "sideChat.openSelection" | "sideChat.addSelection"; requestID: string }
   | DiagnosticResponse
   | AppearanceMessage
   | TurnChangesMessage

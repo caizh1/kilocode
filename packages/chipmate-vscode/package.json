@@ -96,6 +96,8 @@
     },
     "commands": [
       { "command": "chipmate.v2.captureDesktop", "title": "ChipMate: 截图并标注" },
+      { "command": "chipmate.v2.askInSideChat", "title": "%chipmate.askInSideChat%" },
+      { "command": "chipmate.v2.addSelectedAnswerToChat", "title": "%chipmate.addSelectedAnswerToChat%" },
       {
         "command": "chipmate.v2.retryStorageMigration",
         "title": "协调本地数据迁移",
@@ -1490,6 +1492,8 @@
     ],
     "menus": {
       "commandPalette": [
+        { "command": "chipmate.v2.askInSideChat", "when": "false" },
+        { "command": "chipmate.v2.addSelectedAnswerToChat", "when": "false" },
         { "command": "chipmate.v2.editorTitle.historyButtonClicked", "when": "false" },
         { "command": "chipmate.v2.editorTitle.plusButtonClicked", "when": "false" },
         { "command": "chipmate.v2.sidebarTitle.openInTab", "when": "false" },
@@ -2542,6 +2546,18 @@
           "command": "chipmate.v2.settingsButtonClicked",
           "group": "navigation@3",
           "when": "activeWebviewPanelId == chipmate.v2.TabPanel"
+        }
+      ],
+      "webview/context": [
+        {
+          "command": "chipmate.v2.addSelectedAnswerToChat",
+          "when": "chipmateCanAddSelection && (webviewId == chipmate.v2.SidebarProvider || webviewId == chipmate.v2.TabPanel)",
+          "group": "1_chipmate@1"
+        },
+        {
+          "command": "chipmate.v2.askInSideChat",
+          "when": "chipmateSideChatRequestID && (webviewId == chipmate.v2.SidebarProvider || webviewId == chipmate.v2.TabPanel)",
+          "group": "1_chipmate@2"
         }
       ],
       "editor/context": [
