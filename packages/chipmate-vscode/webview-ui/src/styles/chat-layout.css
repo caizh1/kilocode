@@ -77,69 +77,6 @@
   color: var(--vscode-descriptionForeground);
 }
 
-.side-activity {
-  flex: 0 0 auto;
-  min-width: 0;
-  padding: 0 10px;
-}
-
-.side-activity > summary {
-  padding-block: 3px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-
-.side-activity-body {
-  max-height: min(8rem, 25cqb);
-  overflow: auto;
-  overscroll-behavior: contain;
-  overflow-wrap: anywhere;
-}
-
-.side-activity :is(summary, .side-activity-body):focus-visible {
-  outline: 1px solid var(--vscode-focusBorder, currentColor);
-  outline-offset: -1px;
-}
-
-.chat-view--side .side-activity {
-  padding: 0;
-  border-bottom: 1px solid var(--vscode-panel-border, var(--titanium-line));
-  background: var(--vscode-sideBar-background);
-}
-
-.side-activity > summary {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 32px;
-  box-sizing: border-box;
-  padding: 3px clamp(6px, 2cqi, 24px);
-}
-.side-activity > summary::-webkit-details-marker { display: none; }
-.side-context {
-  flex: 1;
-  min-width: 0;
-  margin-inline-start: 6px;
-  padding-inline-start: 12px;
-  border-inline-start: 1px solid var(--vscode-panel-border);
-  color: var(--vscode-descriptionForeground);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.side-progress-label { margin-inline-start: auto; }
-.side-progress-state {
-  max-width: 35%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--vscode-textLink-foreground);
-}
-.side-activity-body { padding: 0 12px; }
-@container chat (max-width: 390px) {
-  .side-context { padding-inline-start: 4px; margin-inline-start: 0; }
-  .side-progress-label { font-size: var(--chipmate-font-size-12); }
-}
 .chat-view.chat-view--side[data-ui="qa-shell"] {
   --chat-readable-width: 124ch;
   --qa-work-width: 1380px;
@@ -164,10 +101,6 @@
   margin-inline-start: 0;
 }
 @container chat (min-width: 640px) {
-  .chat-view--side .side-activity > summary {
-    min-height: 35px;
-    font-size: var(--chipmate-font-size-14, 14px);
-  }
   .chat-view.chat-view--side[data-ui="qa-shell"] .vscode-session-turn :is([data-slot="user-message-text"], [data-slot="text-part-body"], [data-slot="text-part-body"] p, .side-assistant-name) {
     font-size: max(1em, var(--chipmate-font-size-16, 16px));
     line-height: 1.6;
@@ -181,10 +114,6 @@
   font-weight: 600;
   color: var(--vscode-foreground);
 }
-.side-activity-output {
-  white-space: pre-wrap;
-}
-
 .chat-messages {
   height: 100%;
   overflow: hidden;
