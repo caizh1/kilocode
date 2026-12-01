@@ -1,7 +1,7 @@
 ---
 name: source-backed-detail-design
 description: Generate or update source-backed detailed design documents with ChipMate native code/document evidence tools, Mermaid PNG artifacts, Word docx output, and render diagnostics.
-allowed-tools: [source_backed_design_job,task,codebase_analysis,semantic_search,document_search,read,grep,glob,write,edit,declare_artifact,list_artifacts,open_artifact,export_artifact_diagnostics,validate_mermaid_diagram,render_mermaid_diagram,save_mermaid_artifact,insert_mermaid_into_word,create_word_document,inspect_word_document,validate_word_document,apply_word_document_edits,apply_word_template_styles,materialize_word_fields,merge_word_documents,diff_word_documents,normalize_word_table_spec,render_word_document]
+allowed-tools: [source_backed_design_job,task,semantic_search,document_search,read,grep,glob,write,edit,declare_artifact,list_artifacts,open_artifact,export_artifact_diagnostics,validate_mermaid_diagram,render_mermaid_diagram,save_mermaid_artifact,insert_mermaid_into_word,create_word_document,inspect_word_document,validate_word_document,apply_word_document_edits,apply_word_template_styles,materialize_word_fields,merge_word_documents,diff_word_documents,normalize_word_table_spec,render_word_document]
 metadata:
   keywords: [source backed detail design,source-backed detail design,enhanced detail design,detailed design document,源码驱动详细设计,增强版详细设计,基于源码生成详设,模块详细设计,状态机,业务流程,代码流程]
 ---

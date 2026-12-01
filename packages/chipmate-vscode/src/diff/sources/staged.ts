@@ -39,12 +39,10 @@ function stamp(entry: FileEntry, before: string, after: string): FileEntry {
  * Polls on the standard interval; revert isn't supported (use `git reset` from
  * a real git client). Read-only view.
  */
-export function createStagedDiffSource(): DiffSource {
+export function createStagedDiffSource(directory = getWorkspaceRoot()): DiffSource {
   const output = vscode.window.createOutputChannel("ChipMate Diff: Staged")
   const log = (...args: unknown[]) => appendOutput(output, "StagedDiffSource", ...args)
   const git = new GitOps({ log })
-
-  const root = (): string | undefined => getWorkspaceRoot()
 
   const listEntries = async (dir: string): Promise<FileEntry[]> => {
     const [nameStatus, numstat, raw] = await Promise.all([
@@ -83,7 +81,7 @@ export function createStagedDiffSource(): DiffSource {
     descriptor: STAGED_DESCRIPTOR,
 
     async fetch(): Promise<DiffSourceFetch> {
-      const dir = root()
+      const dir = directory
       if (!dir) {
         log("No workspace root")
         return { diffs: [] }
@@ -94,7 +92,7 @@ export function createStagedDiffSource(): DiffSource {
     },
 
     async fetchFile(file: string): Promise<DiffFile | null> {
-      const dir = root()
+      const dir = directory
       if (!dir || !file || !resolveInside(dir, file)) return null
 
       // Resolve the entry for this single file so we know its status. Reading

@@ -91,11 +91,11 @@ export class DiffSourceCatalog implements vscode.Disposable {
 
   build(id: string, ctx: PanelContext): DiffSource {
     if (id === WORKSPACE_SOURCE_ID) {
-      return createWorktreeDiffSource({ baseBranchOverride: ctx.baseBranchOverride })
+      return createWorktreeDiffSource({ root: ctx.workspaceRoot, baseBranchOverride: ctx.baseBranchOverride })
     }
 
-    if (id === STAGED_SOURCE_ID) return createStagedDiffSource()
-    if (id === UNSTAGED_SOURCE_ID) return createUnstagedDiffSource()
+    if (id === STAGED_SOURCE_ID) return createStagedDiffSource(ctx.workspaceRoot)
+    if (id === UNSTAGED_SOURCE_ID) return createUnstagedDiffSource(ctx.workspaceRoot)
 
     if (id.startsWith(TURN_PREFIX)) {
       const [sessionId, messageId] = id.slice(TURN_PREFIX.length).split(":")
@@ -114,8 +114,7 @@ export class DiffSourceCatalog implements vscode.Disposable {
     throw new Error(`DiffSourceCatalog.build: unknown source id "${id}"`)
   }
 
-  async listWorkspaceBranches(override: string | undefined): Promise<WorkspaceBranchesResult | undefined> {
-    const root = getWorkspaceRoot()
+  async listWorkspaceBranches(override: string | undefined, root = getWorkspaceRoot()): Promise<WorkspaceBranchesResult | undefined> {
     if (!root) return undefined
 
     const git = this.ensureBranchGit()

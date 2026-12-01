@@ -7,7 +7,7 @@ import { MessageID, SessionID } from "../../../src/session/schema"
 import { tmpdir } from "../../fixture/fixture"
 
 describe("排队时保留当前任务的交互", () => {
-  test("建议等待用户处理，不被排队消息自动取消", async () => {
+  test("未声明是否阻塞的旧版建议仍等待用户处理", async () => {
     await using tmp = await tmpdir({ git: true })
     await provideTestInstance({
       directory: tmp.path,

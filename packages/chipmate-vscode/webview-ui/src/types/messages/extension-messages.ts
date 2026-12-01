@@ -388,6 +388,9 @@ export interface AppendChatBoxMessage {
 
 export interface AppendReviewCommentsMessage {
   type: "appendReviewComments"
+  requestId?: string
+  expires?: number
+  sessionId?: string
   comments: ReviewComment[]
   autoSend?: boolean
 }
@@ -1385,6 +1388,8 @@ export interface PlantUmlRenderedMessage {
 export type ExtensionMessage =
   | { type: "sideChat.activity.changed"; sessionID: string }
   | { type: "sideChat.activity.result"; sessionID: string; request: string; data?: import("@chipmate/sdk/v2/client").SessionSideActivityResponse; error?: string }
+  | { type: "captureResult"; id: string; image?: string }
+  | { type: "captureShortcut" }
   | ColleagueResponse
   | { type: "colleagueOpen" }
   | IndexStorageResponse
@@ -1580,6 +1585,7 @@ export type ExtensionMessage =
   | DiffViewerMarkdownRenderMessage
   | SetAvailableSourcesMessage
   | DiffViewerCapabilitiesMessage
+  | { type: "diffViewer.commentsRejected"; comments: ReviewComment[] }
   | DiffViewerNoticeMessage
   | DiffViewerBranchesLoadedMessage
   | MarketplaceDataMessage

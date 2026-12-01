@@ -1,4 +1,6 @@
 import { enterpriseLogin, initializeEnterpriseLogin, registerEnterpriseCommand } from "./services/enterprise-login"
+import { deliverReviewComments } from "./diff/comment-delivery"
+import { chatCommand, chatKey, focusedChatSurface } from "./services/code-actions/focused-surface"
 import type { PendingSideChat } from "./chipmate-provider/options"
 import { SIDE_PENDING_PREFIX, sideChatMetadata } from "./shared/side-chat"
 import { initializeDiagnostics, diagnostic } from "./services/diagnostics/record"
@@ -380,13 +382,11 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
 
   const diffSourceCatalog = new DiffSourceCatalog(connectionService)
   context.subscriptions.push(diffSourceCatalog)
-  const diffViewerProvider = new DiffViewerProvider(context.extensionUri, connectionService, diffSourceCatalog, {
-    sessionIdProvider: () => provider.getCurrentSessionId(),
-  })
-  diffViewerProvider.setCommentHandler((comments, autoSend) => {
-    void provider.appendReviewComments(comments, autoSend)
-  })
-  context.subscriptions.push(diffViewerProvider)
+  const diffViewers = new Map<string, DiffViewerProvider>()
+  context.subscriptions.push({ dispose: () => {
+    for (const viewer of diffViewers.values()) viewer.dispose()
+    diffViewers.clear()
+  } })
 
   // Create diff virtual provider (lightweight single-file diff for permission approval)
   const diffVirtualProvider = new DiffVirtualProvider(context.extensionUri)
@@ -487,8 +487,8 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
   const marketplacePanelProvider = new MarketplacePanelProvider(context.extensionUri, connectionService, context)
   context.subscriptions.push(settingsEditorProvider, marketplacePanelProvider)
 
-  const settingsReturnTarget = (): SettingsReturnTarget | undefined => {
-    const sidebar = sessionSurfaces.stateForSurface("sidebar")
+  const settingsReturnTarget = (origin = activeTabProvider() ?? provider): SettingsReturnTarget | undefined => {
+    const sidebar = sessionSurfaces.stateForSurface(origin.getSurfaceId() ?? "sidebar")
     const ownerSurfaceId = sidebar?.ownerSurfaceId
     if (!sidebar || !ownerSurfaceId || ownerSurfaceId === "sidebar") return
     for (const [panel, tabProvider] of tabPanels) {
@@ -550,7 +550,7 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
   context.subscriptions.push(
     vscode.window.registerWebviewPanelSerializer(DiffViewerProvider.viewType, {
       deserializeWebviewPanel(panel: vscode.WebviewPanel) {
-        diffViewerProvider.deserializePanel(panel)
+        panel.dispose()
         return Promise.resolve()
       },
     }),
@@ -569,23 +569,28 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
 
   // Sidebar menus use wrapper commands so this event measures real title button presses,
   // not programmatic opens, shortcuts, or editor title commands.
-  const track = (button: string, command: string) => {
+  const track = (button: string, command?: string) => {
     TelemetryProxy.capture(TelemetryEventName.TITLE_BUTTON_CLICKED, {
       button,
       surface: "sidebar_title",
     })
-    void vscode.commands.executeCommand(command)
+    if (command) return vscode.commands.executeCommand(command)
   }
+
+  const recentChat = () => focusedChatSurface() ?? provider
+  const registerChatCommand = chatCommand(recentChat)
 
   // Register toolbar button command handlers
   context.subscriptions.push(
     registerEnterpriseAccountCommand(() => provider.openEnterpriseAccount()),
     registerEnterpriseCommand("chipmate.v2.sidebarTitle.plusButtonClicked", () => {
-      track("new_task", "chipmate.v2.plusButtonClicked")
+      track("new_task")
+      return openAppearanceSidebar(provider, "plusButtonClicked")
     }),
     ...registerColleagueToolbar(() => provider.openColleagueChat()),
     registerEnterpriseCommand("chipmate.v2.sidebarTitle.historyButtonClicked", () => {
-      track("history", "chipmate.v2.historyButtonClicked")
+      track("history")
+      return openAppearanceSidebar(provider, "historyButtonClicked")
     }),
     registerEnterpriseCommand("chipmate.v2.sidebarTitle.agentManagerOpen", () => {
       track("agent_manager", "chipmate.v2.agentManagerOpen")
@@ -600,7 +605,8 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       track("profile", "chipmate.v2.profileButtonClicked")
     }),
     registerEnterpriseCommand("chipmate.v2.sidebarTitle.settingsButtonClicked", () => {
-      track("settings", "chipmate.v2.settingsButtonClicked")
+      track("settings")
+      settingsEditorProvider.openPanel("settings", undefined, settingsReturnTarget(provider))
     }),
     registerEnterpriseCommand("chipmate.v2.appearance.new", async (view?: string) => {
       if (view === "chipmate.v2.AgentManagerPanel") {
@@ -614,7 +620,11 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       }
       await openAppearanceSidebar(provider, "plusButtonClicked")
     }),
-    registerEnterpriseCommand("chipmate.v2.appearance.history", async () => {
+    registerEnterpriseCommand("chipmate.v2.appearance.history", async (view?: string) => {
+      if (view === "chipmate.v2.AgentManagerPanel") {
+        agentManagerProvider.postMessage({ type: "navigate", view: "history" })
+        return
+      }
       const tab = activeTabProvider()
       if (tab) {
         tab.postMessage({ type: "action", action: "historyButtonClicked" })
@@ -622,10 +632,18 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       }
       await openAppearanceSidebar(provider, "historyButtonClicked")
     }),
-    registerEnterpriseCommand("chipmate.v2.plusButtonClicked", () => {
+    registerEnterpriseCommand("chipmate.v2.editorTitle.plusButtonClicked", async () => {
       const tab = activeTabProvider()
-      if (tab) tab.postMessage({ type: "action", action: "plusButtonClicked" })
-      else provider.postMessage({ type: "action", action: "plusButtonClicked" })
+      if (!tab) return
+      await tab.waitForReady()
+      tab.postMessage({ type: "action", action: "plusButtonClicked" })
+    }),
+    registerChatCommand("chipmate.v2.plusButtonClicked", async () => {
+      const target = recentChat()
+      if (target === agentManagerProvider) return agentManagerProvider.postMessage({ type: "action", action: "newTab" })
+      if (target === provider) return openAppearanceSidebar(provider, "plusButtonClicked")
+      await target.waitForReady()
+      target.postMessage({ type: "action", action: "plusButtonClicked" })
     }),
     registerEnterpriseCommand("chipmate.v2.agentManagerOpen", () => {
       agentManagerProvider.openPanel()
@@ -640,22 +658,26 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
       if (internal) return
       chipmateClawProvider.openPanel()
     }),
-    registerEnterpriseCommand("chipmate.v2.historyButtonClicked", () => {
+    registerEnterpriseCommand("chipmate.v2.editorTitle.historyButtonClicked", async () => {
       const tab = activeTabProvider()
-      if (tab) tab.postMessage({ type: "action", action: "historyButtonClicked" })
-      else provider.postMessage({ type: "action", action: "historyButtonClicked" })
+      if (!tab) return
+      await tab.waitForReady()
+      tab.postMessage({ type: "action", action: "historyButtonClicked" })
     }),
-    registerEnterpriseCommand("chipmate.v2.cycleAgentMode", () => {
-      const tab = activeTabProvider()
-      if (tab) tab.postMessage({ type: "action", action: "cycleAgentMode" })
-      else provider.postMessage({ type: "action", action: "cycleAgentMode" })
-      agentManagerProvider.postMessage({ type: "action", action: "cycleAgentMode" })
+    registerChatCommand("chipmate.v2.historyButtonClicked", async () => {
+      const target = recentChat()
+      if (target === agentManagerProvider) return agentManagerProvider.postMessage({ type: "navigate", view: "history" })
+      if (target === provider) return openAppearanceSidebar(provider, "historyButtonClicked")
+      await target.waitForReady()
+      target.postMessage({ type: "action", action: "historyButtonClicked" })
     }),
-    registerEnterpriseCommand("chipmate.v2.cyclePreviousAgentMode", () => {
-      const tab = activeTabProvider()
-      if (tab) tab.postMessage({ type: "action", action: "cyclePreviousAgentMode" })
-      else provider.postMessage({ type: "action", action: "cyclePreviousAgentMode" })
-      agentManagerProvider.postMessage({ type: "action", action: "cyclePreviousAgentMode" })
+    registerChatCommand("chipmate.v2.cycleAgentMode", () => {
+      const target = recentChat()
+      target.postMessage({ type: "action", action: "cycleAgentMode" })
+    }),
+    registerChatCommand("chipmate.v2.cyclePreviousAgentMode", () => {
+      const target = recentChat()
+      target.postMessage({ type: "action", action: "cyclePreviousAgentMode" })
     }),
     registerEnterpriseCommand("chipmate.v2.profileButtonClicked", () => {
       if (internal) {
@@ -670,61 +692,82 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
     registerEnterpriseCommand("chipmate.v2.openIndexingSettings", () => {
       settingsEditorProvider.openPanel("settings", "indexing", settingsReturnTarget())
     }),
-    registerEnterpriseCommand("chipmate.v2.showMemory", async () => {
-      if (agentManagerProvider.isActive()) {
-        await agentManagerProvider.showMemory()
-        return
-      }
-      const target = activeTabProvider() ?? provider
+    registerChatCommand("chipmate.v2.showMemory", async () => {
+      const target = recentChat()
+      const session = chatKey(target)
       if (target === provider) await vscode.commands.executeCommand("chipmate.v2.SidebarProvider.focus")
       await target.waitForReady()
-      await target.showMemory()
+      if (session === chatKey(target)) await target.showMemory()
     }),
-    registerEnterpriseCommand("chipmate.v2.toggleMemory", async () => {
-      if (agentManagerProvider.isActive()) {
-        await agentManagerProvider.toggleMemory()
-        return
-      }
-      const target = activeTabProvider() ?? provider
+    registerChatCommand("chipmate.v2.toggleMemory", async () => {
+      const target = recentChat()
+      const session = chatKey(target)
       if (target === provider) await vscode.commands.executeCommand("chipmate.v2.SidebarProvider.focus")
       await target.waitForReady()
-      await target.toggleMemory()
+      if (session === chatKey(target)) await target.toggleMemory()
     }),
-    registerEnterpriseCommand("chipmate.v2.generateTerminalCommand", async () => {
+    registerChatCommand("chipmate.v2.generateTerminalCommand", async () => {
+      const target = focusedChatSurface() ?? provider
+      const session = chatKey(target)
       const input = await vscode.window.showInputBox({
         prompt: "Describe the terminal command you want to generate",
         placeHolder: "e.g., find all .ts files modified in the last 24 hours",
       })
       if (!input) return
-      await vscode.commands.executeCommand("chipmate.v2.SidebarProvider.focus")
-      await provider.waitForReady()
-      provider.postMessage({ type: "triggerTask", text: `Generate a terminal command: ${input}` })
+      if (target === provider) await vscode.commands.executeCommand("chipmate.v2.SidebarProvider.focus")
+      if ((await target.waitForReady()) === false || session !== chatKey(target)) return
+      target.postMessage({ type: "triggerTask", text: `Generate a terminal command: ${input}` })
     }),
     registerEnterpriseCommand("chipmate.v2.toggleRemote", () => {
       remoteService.toggle().catch((err) => console.error("[ChipMate New] toggleRemote command failed:", err))
     }),
-    registerEnterpriseCommand("chipmate.v2.openInTab", (arg?: { sessionID?: string; draftID?: string; directory?: string }) => {
+    registerEnterpriseCommand("chipmate.v2.sidebarTitle.openInTab", () => vscode.commands.executeCommand("chipmate.v2.openInTab", { source: "sidebar" })),
+    registerEnterpriseCommand("chipmate.v2.openInTab", (arg?: { sessionID?: string; draftID?: string; directory?: string; source?: string }) => {
       if (arg?.sessionID && arg.directory) provider.setSessionDirectory(arg.sessionID, arg.directory)
-      const active = activeTabProvider()?.getPinnedSurfaceKey()
+      const origin = arg?.source === "sidebar" ? provider : recentChat()
+      const active = origin instanceof ChipMateProvider ? origin.getPinnedSurfaceKey() : undefined
+      const selected = origin.getCurrentSessionId()
       const key = arg?.sessionID
         ? ({ kind: "session", id: arg.sessionID } as const)
         : arg?.draftID
           ? ({ kind: "draft", id: arg.draftID } as const)
           : (active ??
-            sessionSurfaces.keyForSurface("sidebar") ??
-            (provider.getCurrentSessionId()
-              ? ({ kind: "session", id: provider.getCurrentSessionId()! } as const)
+            (selected
+              ? ({ kind: "session", id: selected } as const)
               : ({ kind: "draft", id: `main-pending:${randomUUID()}` } as const)))
       return openMainEditor(key)
     }),
     registerEnterpriseCommand("chipmate.v2.returnToSidebar", () => {
-      const key = activeTabProvider()?.getPinnedSurfaceKey() ?? sessionSurfaces.keyForSurface("sidebar")
+      const origin = focusedChatSurface() ?? activeTabProvider() ?? provider
+      const key = origin instanceof ChipMateProvider ? origin.getPinnedSurfaceKey() : undefined
       return key ? returnToSidebar(key) : undefined
     }),
     registerEnterpriseCommand(
       "chipmate.v2.showChanges",
-      (arg?: { sessionId?: string; turnId?: string; initialSourceId?: string }) => {
-        diffViewerProvider.openFromCommand(arg)
+      (arg?: { sessionId?: string; turnId?: string; initialSourceId?: string; directory?: string; origin?: string }) => {
+        const target = arg?.origin
+          ? arg.origin === "sidebar" ? provider : [...tabPanels.values()].find((item) => item.getSurfaceId() === arg.origin)
+          : focusedChatSurface() ?? provider
+        if (!target) return
+        const sessionId = arg?.sessionId ?? target.getCurrentSessionId()
+        const directory = arg?.directory ?? (sessionId ? target.getSessionDirectories().get(sessionId) : undefined)
+        const draftId = !sessionId ? chatKey(target) : undefined
+        const origin = target instanceof ChipMateProvider ? target.getSurfaceId() : "agent-manager"
+        const key = JSON.stringify([origin, sessionId, draftId, directory, arg?.turnId, arg?.initialSourceId])
+        let viewer = diffViewers.get(key)
+        if (!viewer) {
+          viewer = new DiffViewerProvider(context.extensionUri, connectionService, diffSourceCatalog, {
+            onClose: () => { diffViewers.delete(key); viewer?.dispose() },
+          })
+          viewer.setCommentHandler(async (comments, autoSend) => {
+            const destination = sessionId ?? draftId
+            if (!destination || chatKey(target) !== destination) return false
+            if (target !== provider && target !== agentManagerProvider && ![...tabPanels.values()].some((item) => item === target)) return false
+            return deliverReviewComments(target, destination, comments, autoSend)
+          })
+          diffViewers.set(key, viewer)
+        }
+        viewer.openFromCommand({ ...arg, directory, sessionId })
       },
     ),
     registerEnterpriseCommand("chipmate.v2.openSubAgentViewer", (sessionID: string, title?: string) => {
@@ -850,9 +893,9 @@ async function activateDiagnosticHost(source: vscode.ExtensionContext) {
   )
 
   // Register code actions (editor context menus, terminal context menus, keyboard shortcuts)
-  registerCodeActions(context, provider, agentManagerProvider, activeTabProvider)
+  registerCodeActions(context, provider, agentManagerProvider)
   registerHighConfidenceCodeComments(context, connectionService)
-  registerTerminalActions(context, provider, agentManagerProvider)
+  registerTerminalActions(context, provider)
 
   // Register CodeActionProvider (lightbulb quick fixes)
   context.subscriptions.push(

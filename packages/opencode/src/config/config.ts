@@ -61,7 +61,7 @@ import {
 import { unique } from "remeda"
 import { LegacyProductStateMigration } from "@/chipmate/migration/legacy-product-state"
 import { providerOrigin, providerPatchForOrigin, readProviderAuth } from "@/chipmate/provider/auth-storage"
-import { commitProviderConfig, providerAuthFile, providerConfigRevision, providerLockOptions, providerStateLock, recoverProviderConfig } from "@/chipmate/provider/config-transaction"
+import { commitProviderConfig, providerAuthFile, providerConfigRevision, providerLockError, providerLockOptions, providerStateLock, recoverProviderConfig } from "@/chipmate/provider/config-transaction"
 import type { ProviderSave } from "@/chipmate/server/provider-save-lifecycle"
 import { customProviderAuthMetadata, customProviderCredentialGuard } from "@opencode-ai/core/chipmate/provider-auth"
 import { Flock } from "@opencode-ai/core/util/flock"
@@ -306,7 +306,9 @@ const layer = Layer.effect(
     const writers = Semaphore.makeUnsafe(1)
     const withGlobalWrite = <A, E, R>(body: Effect.Effect<A, E, R>) =>
       writers.withPermits(1)(Effect.scoped(Effect.gen(function* () {
-        yield* Flock.effect(providerStateLock(), providerLockOptions)
+        yield* Flock.effect(providerStateLock(), providerLockOptions).pipe(
+          Effect.catchDefect((error) => Effect.die(providerLockError(error))),
+        )
         yield* recoverProvider
         return yield* body
       })))

@@ -3,6 +3,7 @@ import { checkSkillWriteSnapshot, withSkillWriteSnapshot } from "@opencode-ai/co
 import * as vscode from "vscode"
 import type { ChipMateConnectionService } from "../cli-backend"
 import { retry } from "../cli-backend/retry"
+import { t } from "../i18n"
 import type { MarketplaceService } from "."
 import type {
   InstallMarketplaceItemOptions,
@@ -276,7 +277,23 @@ export async function activateMarketplaceSkills(
 
     const first = await inspect()
     if (first.missingIds.length === 0) return { status: "ready" }
-    await retry(() => first.client.instance.dispose({ directory: dir }, { throwOnError: true }))
+    const reloaded = await retry(async () => {
+      const { data } = await first.client.session.status({ directory: dir }, { throwOnError: true })
+      if (Object.values(data).some((session) => session.type !== "idle")) {
+        const reload = { title: t("marketplace.skill.reloadAction") }
+        const choice = await vscode.window.showWarningMessage(
+          t("marketplace.skill.reloadWarning"),
+          { modal: true, detail: dir },
+          reload,
+        )
+        if (choice !== reload) return false
+      }
+      await first.client.instance.dispose({ directory: dir }, { throwOnError: true })
+      return true
+    })
+    if (!reloaded) {
+      return { status: "failed", phase: "refresh-request", message: t("marketplace.skill.reloadCancelled") }
+    }
     const second = await inspect()
     const missingIds = second.missingIds
     if (missingIds.length === 0) return { status: "ready" }

@@ -30,7 +30,12 @@ export const SuggestBar: Component<{ request: SuggestionRequest }> = (props) => 
         <span data-slot="suggest-bar-icon">
           <Icon name="brain" size="small" />
         </span>
-        <span data-slot="suggest-bar-text">{props.request.text}</span>
+        <span data-slot="suggest-bar-text">
+          {props.request.text}
+          <Show when={props.request.blocking === false && props.request.sessionID === session.currentSessionID()}>
+            <span data-slot="suggest-bar-hint">{language.t("session.suggestion.skipOnSend")}</span>
+          </Show>
+        </span>
       </div>
       <Show when={error()}>
         <div data-slot="suggest-bar-error">

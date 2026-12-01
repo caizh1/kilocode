@@ -7,7 +7,7 @@ import * as Log from "@opencode-ai/core/util/log"
 import { Telemetry } from "@chipmate/chipmate-telemetry"
 import z from "zod"
 import { Schema } from "effect"
-import { Instance } from "../instance"
+import { Instance, type InstanceContext } from "../instance"
 import { parseReviewCommand } from "../review/command"
 
 export namespace Suggestion {
@@ -116,6 +116,7 @@ export namespace Suggestion {
     string,
     {
       info: Request
+      instance: InstanceContext
       resolve: (action: Action) => void
       reject: (error: any) => void
     }
@@ -127,13 +128,19 @@ export namespace Suggestion {
     actions: Action[]
     blocking?: boolean
     tool?: { messageID: string; callID: string }
+    signal?: AbortSignal
   }): Promise<Action> {
-    const s = { pending }
+    if (input.signal?.aborted) throw new DismissedError()
+    const instance = Instance.current
     const id = Identifier.ascending("suggestion")
+    const abort = () => {
+      const entry = pending[id]
+      if (entry) close(entry)
+    }
 
     log.info("shown", { id, actions: input.actions.length })
 
-    return new Promise<Action>((resolve, reject) => {
+    const promise = new Promise<Action>((resolve, reject) => {
       const info: Request = {
         id,
         sessionID: SessionID.make(input.sessionID),
@@ -142,11 +149,13 @@ export namespace Suggestion {
         blocking: input.blocking,
         tool: input.tool,
       }
-      s.pending[id] = {
+      pending[id] = {
         info,
+        instance,
         resolve,
         reject,
       }
+      input.signal?.addEventListener("abort", abort, { once: true })
       info.actions.forEach((action, index) => {
         const cmd = parseReviewCommand(action.prompt)
         if (!cmd) return
@@ -159,8 +168,9 @@ export namespace Suggestion {
           actionCount: info.actions.length,
         })
       })
-      Bus.publish(Instance.current, Event.Shown, { ...info, sessionID: SessionID.make(info.sessionID) })
+      Bus.publish(instance, Event.Shown, { ...info, sessionID: SessionID.make(info.sessionID) })
     })
+    return input.signal ? promise.finally(() => input.signal?.removeEventListener("abort", abort)) : promise
   }
 
   export async function accept(input: { requestID: string; index: number }): Promise<boolean> {
@@ -195,7 +205,7 @@ export namespace Suggestion {
       })
     }
 
-    Bus.publish(Instance.current, Event.Accepted, {
+    Bus.publish(existing.instance, Event.Accepted, {
       sessionID: SessionID.make(existing.info.sessionID),
       requestID: existing.info.id,
       index: input.index,
@@ -213,17 +223,22 @@ export namespace Suggestion {
       log.warn("dismiss for unknown request", { requestID })
       return false
     }
-    delete s.pending[requestID]
-
-    log.info("dismissed", { requestID })
-
-    Bus.publish(Instance.current, Event.Dismissed, {
-      sessionID: SessionID.make(existing.info.sessionID),
-      requestID: existing.info.id,
-    })
-
-    existing.reject(new DismissedError())
+    close(existing)
     return true
+  }
+
+  function close(entry: (typeof pending)[string]) {
+    const { id, sessionID } = entry.info
+    delete pending[id]
+    log.info("dismissed", { requestID: id })
+    Bus.publish(entry.instance, Event.Dismissed, { sessionID: SessionID.make(sessionID), requestID: id })
+    entry.reject(new DismissedError())
+  }
+
+  export function dismissOptional(sessionID: string) {
+    for (const entry of Object.values(pending)) {
+      if (entry.info.sessionID === sessionID && entry.info.blocking === false) close(entry)
+    }
   }
 
   export class DismissedError extends Error {
@@ -233,16 +248,8 @@ export namespace Suggestion {
   }
 
   export async function dismissAll(sessionID: string): Promise<void> {
-    const s = { pending }
-    for (const [id, entry] of Object.entries(s.pending)) {
-      if (entry.info.sessionID !== sessionID) continue
-      delete s.pending[id]
-      log.info("dismissed", { requestID: id })
-      Bus.publish(Instance.current, Event.Dismissed, {
-        sessionID: SessionID.make(entry.info.sessionID),
-        requestID: entry.info.id,
-      })
-      entry.reject(new DismissedError())
+    for (const entry of Object.values(pending)) {
+      if (entry.info.sessionID === sessionID) close(entry)
     }
   }
 

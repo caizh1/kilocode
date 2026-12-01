@@ -405,9 +405,11 @@ describe("new-task draft handoff contract", () => {
     const body = source.slice(start, end)
 
     const capture = body.indexOf("handoff = readDraft()")
-    const add = body.indexOf("await tabs?.add()")
+    const add = body.indexOf("await tabs.add()")
     expect(capture).toBeGreaterThan(-1)
     expect(add).toBeGreaterThan(capture)
+    // 标签管理器未能切换时，旧草稿仍归当前标签，不能落入单会话的清空分支。
+    expect(body).toMatch(/if \(tabs\) \{\s*if \(!\(await tabs\.add\(\)\)\) handoff = undefined\s+return\s*\}\s*session\.clearCurrentSession\(\)/)
     const snapshot = source.match(/const readDraft = \(\) => \(\{([\s\S]*?)\n  \}\)/)?.[1] ?? ""
     for (const field of ["text", "images", "comments", "selections", "pastChats", "scroll"]) {
       expect(snapshot).toMatch(new RegExp(`\\b${field}:`))

@@ -159,8 +159,7 @@ export const PermissionDock: Component<{
     const prompt = !!target?.closest("textarea.prompt-input")
     const modal = !!target?.closest("[data-component='dialog'], [data-component='dropdown-menu-content']")
     if (local) return e.key === "Enter"
-    if (modal) return true
-    if (prompt) return false
+    if (modal || prompt) return true
     return control(target)
   }
 
@@ -184,8 +183,7 @@ export const PermissionDock: Component<{
 
     const target = element(e)
 
-    // Preserve normal Enter behavior for controls inside the permission card,
-    // while allowing the shortcut when the prompt input still has focus.
+    // 输入框里的回车只发送消息，不能替用户批准操作。
     if (skip(e, target)) return
 
     if (e.key === "Escape") {
@@ -199,8 +197,7 @@ export const PermissionDock: Component<{
     }
   }
 
-  // Listen only while this permission is rendered. This keeps shortcuts working
-  // when the prompt input owns focus without forcing focus onto the dock.
+  // 只在审批卡片可见时注册快捷键，输入框保留自己的键盘行为。
   createEffect(() => {
     void props.request.id
     document.addEventListener("keydown", onKey, true)

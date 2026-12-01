@@ -15,10 +15,11 @@ import type {
   SessionSurfaceDraft,
   SessionSurfaceDraftContent,
   SessionSurfaceKey,
+  SessionOwnershipToken,
   SessionSurfaceState,
   SubmissionView,
 } from "../../../src/shared/session-surface"
-import { sameSessionSurfaceKey, sameSubmissionDraft, sessionSurfaceKey } from "../../../src/shared/session-surface"
+import { sameSessionOwner, sameSessionSurfaceKey, sameSubmissionDraft, sessionSurfaceKey } from "../../../src/shared/session-surface"
 import { useVSCode } from "./vscode"
 import { measureWebviewStall } from "./conversation-trace"
 import type { DraftTraceKind } from "../../../src/shared/conversation-trace"
@@ -98,6 +99,9 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     operationId?: string
     started: number
     queued?: boolean
+    checking?: boolean
+    token?: SessionOwnershipToken
+    expire: () => void
     resolve: (value: { key: SessionSurfaceKey; clientSeq: number; revision: number }) => void
     reject: (reason: Error) => void
   }
@@ -124,7 +128,10 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
 
   type DraftReply = Extract<ExtensionMessage, { type: "sessionSurface.draft.ack" | "sessionSurface.draft.rejected" }>
 
-  const matchesDraftReply = (waiter: PendingAck, reply: DraftReply) =>
+  const currentOwner = (key: SessionSurfaceKey, token: SessionOwnershipToken | undefined) =>
+    sameSessionSurfaceKey(activeKey(), key) && sameSessionOwner(state()?.token, token)
+
+  const matchesDraftReply = (waiter: PendingAck, reply: Pick<DraftReply, "key" | "draftKind" | "operationId">) =>
     sameSessionSurfaceKey(waiter.key, reply.key) &&
     (!reply.draftKind || (waiter.kind === reply.draftKind && waiter.operationId === reply.operationId))
 
@@ -142,12 +149,16 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     }
   }
 
-  const resolvePendingAcks = (reply: Extract<DraftReply, { type: "sessionSurface.draft.ack" }>) => {
+  const resolvePendingAcks = (reply: Extract<DraftReply, { type: "sessionSurface.draft.ack" }>, checked: boolean) => {
     const { key, clientSeq: sequence, revision } = reply
     const pending = pendingAcks.get(sequence)
     let elapsed: number | undefined
     for (const waiter of pending ?? []) {
       if (!matchesDraftReply(waiter, reply)) continue
+      if (waiter.checking) {
+        // 原回执也可能比核对回复先到。两种回执都须匹配原操作和当前所有权。
+        if (!reply.operationId || !reply.draftKind || !currentOwner(key, reply.token) || !sameSessionOwner(waiter.token, reply.token)) continue
+      } else if (checked) continue
       clearTimeout(waiter.timeout)
       elapsed = performance.now() - waiter.started
       waiter.resolve({ key, clientSeq: sequence, revision })
@@ -175,12 +186,19 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
         if (operationId) vscode.trace({ stage: "draft-timeout", operationId, sessionID: key.id, draftKind: kind, clientSeq: sequence, elapsed: performance.now() - waiter.started })
         reject(new Error(timeoutMessage))
       }
+      const token = state()?.token
+      const check = () => {
+        if (!operationId || !token || !currentOwner(key, token)) return expire()
+        waiter.checking = true
+        waiter.timeout = setTimeout(expire, Math.min(timeoutMs, 1500))
+        vscode.postMessage({ type: "sessionSurface.draft.check", key, token, clientSeq: sequence, operationId, draftKind: kind })
+      }
       const timeout = setTimeout(() => {
         // 已进入宿主写入队列的发送继续等原序号回执，仅延后一次。拒绝或换窗仍立即结束。
-        if (waiter.queued) waiter.timeout = setTimeout(expire, timeoutMs * 2)
-        else expire()
+        if (waiter.queued) waiter.timeout = setTimeout(check, timeoutMs * 2)
+        else check()
       }, timeoutMs)
-      const waiter: PendingAck = { key, kind, timeout, operationId, started: performance.now(), resolve, reject }
+      const waiter: PendingAck = { key, kind, token, expire, timeout, operationId, started: performance.now(), resolve, reject }
       const pending = pendingAcks.get(sequence) ?? new Set<PendingAck>()
       pending.add(waiter)
       pendingAcks.set(sequence, pending)
@@ -293,7 +311,8 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     applyRejectedState(message, waiting)
   }
 
-  const applyDraftAck = (message: Extract<ExtensionMessage, { type: "sessionSurface.draft.ack" }>) => {
+  const applyDraftAck = (message: Extract<ExtensionMessage, { type: "sessionSurface.draft.ack" }>, checked = false) => {
+    if (message.token && sameSessionSurfaceKey(activeKey(), message.key) && !currentOwner(message.key, message.token)) return
     if (message.draftKind !== "barrier") {
       const terminal = terminalSequences.get(message.clientSeq)
       if (terminal?.status === "rejected" && sameSessionSurfaceKey(terminal.key, message.key)) return
@@ -317,12 +336,31 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     if (message.draftKind !== "barrier" && failed?.key === sessionSurfaceKey(message.key) && message.clientSeq >= failed.sequence) {
       setFailedSave(undefined)
     }
-    resolvePendingAcks(message)
+    resolvePendingAcks(message, checked)
+  }
+
+  const applyCheckedDraft = (message: Extract<ExtensionMessage, { type: "sessionSurface.draft.checked" }>) => {
+    if (!currentOwner(message.key, message.token)) return
+    const waiters = [...(pendingAcks.get(message.clientSeq) ?? [])].filter(waiter =>
+      waiter.checking && sameSessionOwner(waiter.token, message.token) && matchesDraftReply(waiter, message))
+    if (!waiters.length) return
+    if (message.revision !== undefined) {
+      applyDraftAck({ ...message, type: "sessionSurface.draft.ack", revision: message.revision }, true)
+    } else {
+      for (const waiter of waiters) {
+        clearTimeout(waiter.timeout)
+        waiter.expire()
+      }
+    }
   }
 
   const handleDraftMessage = (message: ExtensionMessage) => {
     if (message.type === "sessionSurface.draft.snapshot") {
       applyDraftSnapshot(message.draft)
+      return true
+    }
+    if (message.type === "sessionSurface.draft.checked") {
+      applyCheckedDraft(message)
       return true
     }
     if (message.type === "sessionSurface.draft.saving") {
@@ -571,7 +609,7 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     return clientSeq
   }
 
-  const commitDraft = (content: SessionSurfaceDraftContent, operationId?: string, latest = content, submissionId?: string) => {
+  const commitDraft = (content: SessionSurfaceDraftContent, operationId: string = crypto.randomUUID(), latest = content, submissionId?: string) => {
     const key = activeKey()
     if (props.unmanaged && key) return Promise.resolve({ key, revision: draft()?.revision ?? 0 })
     const current = state()
@@ -586,7 +624,7 @@ export const SessionSurfaceProvider: ParentComponent<{ unmanaged?: boolean; ackT
     }))
   }
 
-  const flushDraft = (operationId?: string, timeoutMs?: number) => {
+  const flushDraft = (operationId: string = crypto.randomUUID(), timeoutMs?: number) => {
     const key = activeKey()
     if (props.unmanaged && key) {
       return Promise.resolve({ key, clientSeq, revision: draft()?.revision ?? 0 })

@@ -10,9 +10,10 @@ import { turnSourceId } from "./sources/turn"
 import type { PanelContext } from "./types"
 import { SourceController } from "./SourceController"
 
-type CommentHandler = (comments: unknown[], autoSend: boolean) => void
+type CommentHandler = (comments: unknown[], autoSend: boolean) => Promise<boolean>
 
 export interface DiffViewerProviderOptions {
+  onClose?: () => void
   sessionIdProvider?: () => string | undefined
 }
 
@@ -38,7 +39,7 @@ export class DiffViewerProvider implements vscode.Disposable {
     private readonly extensionUri: vscode.Uri,
     private readonly connection: ChipMateConnectionService,
     private readonly catalog: DiffSourceCatalog,
-    opts: DiffViewerProviderOptions = {},
+    private readonly opts: DiffViewerProviderOptions = {},
   ) {
     this.sessionIdProvider = opts.sessionIdProvider ?? (() => undefined)
     this.output = vscode.window.createOutputChannel("ChipMate Diff Panel")
@@ -71,11 +72,11 @@ export class DiffViewerProvider implements vscode.Disposable {
    * the source picker hidden — the view becomes a static "diff of this turn"
    * rather than the switchable workspace/session viewer.
    */
-  openFromCommand(arg?: { sessionId?: string; turnId?: string; initialSourceId?: string }): void {
+  openFromCommand(arg?: { directory?: string; sessionId?: string; turnId?: string; initialSourceId?: string }): void {
     const sessionId = arg?.sessionId ?? this.sessionIdProvider()
     const turnInitialSourceId = arg?.turnId && sessionId ? turnSourceId(sessionId, arg.turnId) : undefined
     this.openPanel({
-      workspaceRoot: getWorkspaceRoot(),
+      workspaceRoot: arg?.directory ?? getWorkspaceRoot(),
       sessionId,
       initialSourceId: turnInitialSourceId ?? arg?.initialSourceId,
       hidePicker: !!turnInitialSourceId,
@@ -137,6 +138,7 @@ export class DiffViewerProvider implements vscode.Disposable {
     this.fontConfigDisposable = undefined
     this.baseBranchOverride = undefined
     this.disposePanel()
+    this.opts.onClose?.()
   }
 
   private disposePanel(): void {
@@ -156,7 +158,14 @@ export class DiffViewerProvider implements vscode.Disposable {
       if (typeof msg.id === "string") this.swap(msg.id)
     },
     "diffViewer.sendComments": (msg) => {
-      if (Array.isArray(msg.comments)) this.commentHandler?.(msg.comments, !!msg.autoSend)
+      if (!Array.isArray(msg.comments)) return
+      const panel = this.panel
+      const comments = msg.comments
+      const restore = () => {
+        void panel?.webview.postMessage({ type: "diffViewer.commentsRejected", comments })
+        void vscode.window.showWarningMessage("原会话已切换或关闭，批注已保留。")
+      }
+      void this.commentHandler?.(comments, !!msg.autoSend).then((ok) => { if (!ok) restore() }, restore)
     },
     "diffViewer.close": () => this.panel?.dispose(),
     "diffViewer.setDiffStyle": () => {},
@@ -184,14 +193,14 @@ export class DiffViewerProvider implements vscode.Disposable {
     },
     openFile: (msg) => {
       if (typeof msg.filePath !== "string") return
-      openWorkspaceRelativeFile(msg.filePath, typeof msg.line === "number" ? msg.line : undefined)
+      openWorkspaceRelativeFile(msg.filePath, typeof msg.line === "number" ? msg.line : undefined, undefined, this.ctx?.workspaceRoot)
     },
   }
 
   private async sendBranches(): Promise<void> {
     if (!this.panel) return
     try {
-      const result = await this.catalog.listWorkspaceBranches(this.baseBranchOverride)
+      const result = await this.catalog.listWorkspaceBranches(this.baseBranchOverride, this.ctx?.workspaceRoot)
       if (!result || !this.panel) return
       void this.panel.webview.postMessage({
         type: "diffViewer.branches",

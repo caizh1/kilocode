@@ -30,6 +30,7 @@ import type { Provider } from "@/provider/provider"
 import { Question } from "@/question"
 // chipmate_change start
 import { ChipMateSessionProcessor, type ReviewTelemetry } from "@/chipmate/session/processor"
+import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue"
 import { PermissionProvenance } from "@/chipmate/permission/provenance" // chipmate_change
 import { ChipMateSessionOverflow } from "@/chipmate/session/overflow"
 import { ChipMateSessionThinking } from "@/chipmate/session/thinking"
@@ -169,6 +170,8 @@ export const layer = Layer.effect(
         // chipmate_change end
       }
       let aborted = false
+      let dismissedReview = false // chipmate_change
+      let needsToolFollowup = false // chipmate_change
       const ac = new AbortController() // chipmate_change — abort controller for offline handler
       let attempt = ChipMateSessionProcessor.attempt() // chipmate_change
 
@@ -472,6 +475,7 @@ export const layer = Layer.effect(
           // chipmate_change end
 
           case "tool-call": {
+            if (value.name !== "suggest") needsToolFollowup = true // chipmate_change
             if (ctx.assistantMessage.summary) {
               throw new Error(`Tool call not allowed while generating summary: ${value.name}`)
             }
@@ -572,9 +576,10 @@ export const layer = Layer.effect(
               attachments: attachments.length ? attachments : undefined,
             }
             yield* completeToolCall(value.id, output)
-            // chipmate_change start - dismissed suggestions stop the turn after persisting normalized output
-            if (output.metadata?.dismissed === true) {
-              ctx.blocked = ctx.shouldBreak
+            // chipmate_change start - 同一步仍可能有其他已接受的建议或已回答的问题。
+            if (value.name === "suggest") {
+              if (output.metadata?.dismissed === true) dismissedReview = true
+              else needsToolFollowup = true
             }
             // chipmate_change end
             return
@@ -1251,6 +1256,11 @@ export const layer = Layer.effect(
 
           if (ctx.needsCompaction) return "compact"
           if (ctx.blocked || ctx.assistantMessage.error) return "stop"
+          // chipmate_change start
+          if (dismissedReview && !needsToolFollowup && (ctx.shouldBreak || ChipMateSessionPromptQueue.hasWaitingInput(ctx.sessionID))) {
+            return "stop"
+          }
+          // chipmate_change end
           return "continue"
         })
       })

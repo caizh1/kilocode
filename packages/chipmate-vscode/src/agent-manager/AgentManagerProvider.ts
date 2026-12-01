@@ -1,3 +1,4 @@
+import { acceptReviewDelivery } from "../diff/comment-delivery"
 import { focusChatSurface, clearChatSurface } from "../services/code-actions/focused-surface"
 import * as fs from "fs"
 import * as path from "path"
@@ -317,6 +318,7 @@ export class AgentManagerProvider implements Disposable {
       // Only clear if this is still the active panel — a newer panel may
       // have already replaced us via attachPanel.
       if (this.panel === ctx) {
+        clearChatSurface(this)
         this.log("Panel disposed")
         const ids = [...this.panelSessions]
         if (this.activeSessionId) ids.push(this.activeSessionId)
@@ -402,6 +404,10 @@ export class AgentManagerProvider implements Disposable {
 
   private async onMessage(msg: Record<string, unknown>): Promise<Record<string, unknown> | null> {
     if (msg.type === "openMyPullRequests") return this.host.openMyPullRequests?.() ?? null
+    if (msg.type === "reviewCommentsAccepted") {
+      acceptReviewDelivery(this, String(msg.requestId))
+      return null
+    }
     if (msg.type === "chatSurfaceFocused") {
       focusChatSurface(this)
       return null
@@ -627,6 +633,7 @@ export class AgentManagerProvider implements Disposable {
       this.host.copyToClipboard(m.text)
       return null
     }
+    if (m.type === "captureDesktop") return msg
     if (m.type === "previewImage") return msg
     if (m.type === "saveImage") return msg
     if (m.type === "renderPlantUml") return msg

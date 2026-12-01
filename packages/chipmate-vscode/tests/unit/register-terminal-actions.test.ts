@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test"
+import { clearChatSurface, focusChatSurface } from "../../src/services/code-actions/focused-surface"
 import * as vscode from "vscode"
 import { getTerminalContents } from "../../src/services/terminal/context"
 import { registerTerminalActions } from "../../src/services/code-actions/register-terminal-actions"
@@ -37,6 +38,7 @@ function setup(active = false) {
   }
   const agent = {
     isActive: () => active,
+    waitForReady: async () => true,
     postMessage: (msg: unknown) => {
       events.push("post")
       posts.push(msg)
@@ -52,12 +54,14 @@ function setup(active = false) {
     executed.push(args)
   }
 
-  registerTerminalActions(context, provider as never, agent as never)
+  if (active) focusChatSurface(agent as never)
+  registerTerminalActions(context, provider as never)
 
   return { commands, events, executed, posts, waits }
 }
 
 afterEach(() => {
+  clearChatSurface()
   api.commands.registerCommand = original.register
   api.commands.executeCommand = original.execute
 })
@@ -130,4 +134,20 @@ it("终端菜单与聊天并发采集时原剪贴板只在清理结束后移交"
     Object.assign(vscode.window, { activeTerminal: original })
     Object.assign(vscode.env, { clipboard })
   }
+})
+
+it("从终端引用内容时，保留最近操作的编辑器聊天", async () => {
+  const state = setup()
+  const received: unknown[] = []
+  const editor = {
+    getCurrentSessionId: () => "侧聊",
+    waitForReady: async () => true,
+    postMessage: (message: unknown) => received.push(message),
+  }
+  focusChatSurface(editor as never)
+  await state.commands.get("chipmate.v2.terminalAddToContext")?.({ selection: "侧聊的终端内容" })
+  expect(state.posts).toHaveLength(0)
+  expect(state.executed).toHaveLength(0)
+  expect(received).toHaveLength(2)
+  expect(received[0]).toMatchObject({ type: "appendChatBoxMessage" })
 })

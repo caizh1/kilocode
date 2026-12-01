@@ -45,6 +45,7 @@ import { LLMAISDK } from "./llm/ai-sdk"
 import { LLMNativeRuntime } from "./llm/native-runtime"
 import { LLMRequestPrep } from "./llm/request"
 import { RequestTrace, type RequestIdentity } from "@/chipmate/provider/request-diagnostics" // chipmate_change
+import { ProviderStateError } from "@opencode-ai/core/chipmate/diagnostics/errors" // chipmate_change
 import { streamRateLimitError } from "@/chipmate/session/rate-limit" // chipmate_change
 
 const log = Log.create({ service: "llm" }) // chipmate_change
@@ -586,6 +587,7 @@ const live: Layer.Layer<
               (trace) => Effect.sync(() => trace.close()),
             )
             const result = yield* run({ ...input, abort: ctrl.signal, trace }).pipe(
+              Effect.catchDefect((defect) => defect instanceof ProviderStateError ? Effect.fail(defect) : Effect.die(defect)),
               Effect.mapError((error) => trace.failure(error)),
             )
 

@@ -5,6 +5,7 @@ import type { SessionSurfaceWebviewMessage } from "../src/shared/session-surface
 async function load(page: Page, width: number, incoming = false, navigation = false) {
   await page.setViewportSize({ width, height: 700 })
   await page.addInitScript(({ incoming, navigation }) => {
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV1kAAAAASUVORK5CYII="
     const recipient = { id: "peer", name: "王芳", username: "wangfang" }
     const created = Date.now()
     let version = 1
@@ -38,7 +39,8 @@ async function load(page: Page, width: number, incoming = false, navigation = fa
         getState: () => saved,
         setState: (value: unknown) => { saved = value },
         postMessage: (event: ColleagueRequest | SessionSurfaceWebviewMessage |
-          { type: "enterpriseAuthStatus" } | { type: "loadMessages"; sessionID: string; requestId?: string }) => {
+          { type: "captureDesktop"; id: string } | { type: "enterpriseAuthStatus" } | { type: "loadMessages"; sessionID: string; requestId?: string }) => {
+          if (event.type === "captureDesktop") return window.postMessage({type:"captureResult", id:event.id, image:png})
           if (event.type === "enterpriseAuthStatus") {
             window.postMessage({ type: "enterpriseAuthState", state: {
               authenticated: true, phase: "ready", name: "验收账号", accountScope: "验收账号",
@@ -99,10 +101,11 @@ async function load(page: Page, width: number, incoming = false, navigation = fa
             }
             case "messages":
               return reply(messages.filter((row) => !event.after || row.id > event.after))
+            case "image": return reply({image:png})
             case "send":
               return reply({
                 id: 3, mine: true, request: event.request, kind: "text", body: event.text, created,
-                expires: null, revoked: null,
+                image: !!event.image, expires: event.image ? created + 30 * 86400000 : null, revoked: null,
               })
             default:
               return reply(undefined)
@@ -220,4 +223,48 @@ test("已读位置更新后，自己的消息显示回执，窄栏可正常发�
   const sent = page.locator(".colleague-message").filter({ hasText: "发到 qa@example.com" })
   await expect(sent).toContainText("已发送")
   await expect(input).toBeEmpty()
+})
+
+test("截图先回到原私聊草稿，支持移除、纯图发送和查看", async ({page}) => {
+  await page.addInitScript(() => Object.defineProperty(navigator,"userAgent",{value:"Windows"}))
+  await load(page,320)
+  const capture = page.getByRole("button",{name:"截图并标注",exact:true})
+  await capture.click()
+  await expect(page.getByAltText("待发送截图")).toBeVisible()
+  await page.getByRole("button",{name:"移除",exact:true}).click()
+  await expect(page.getByRole("button",{name:"发送",exact:true})).toBeDisabled()
+  await capture.click()
+  await page.getByRole("button",{name:"发送",exact:true}).click()
+  await expect(page.getByAltText("聊天截图")).toBeVisible()
+  await page.getByRole("button",{name:"查看截图"}).click()
+  await expect(page.getByRole("dialog",{name:"截图原图"})).toBeVisible()
+  await page.getByRole("button",{name:"关闭原图"}).click()
+  const sent = await page.evaluate(() =>
+    (window as unknown as {chatRequests: ColleagueRequest[]}).chatRequests.filter(row => row.action === "send"))
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toMatchObject({peer:"peer",text:"",image:expect.stringMatching(/^iVBOR/)})
+})
+
+test("AI 截图进入当前图片草稿，文字模型拦截发送并保留草稿", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", {value:"Windows"}))
+  const prompt = await load(page, 420, false, true)
+  await expect(page.locator(".enterprise-shell")).toBeVisible()
+  await page.evaluate(() => {
+    const now = new Date().toISOString()
+    for (const message of [
+      {type:"ready",workspaceDirectory:"/验收",vscodeLanguage:"zh-cn"},
+      {type:"sessionsLoaded",sessions:[{id:"ses_original",title:"截图验收",createdAt:now,updatedAt:now}]},
+      {type:"sessionSurface.bootstrap",kind:"sidebar",surfaceId:"sidebar-1"},
+      {type:"providersLoaded",providers:{qa:{id:"qa",name:"验收",models:{text:{id:"text",name:"文字模型",capabilities:{input:{image:false}}}}}},
+        connected:["qa"],defaults:{qa:"text"},defaultSelection:{providerID:"qa",modelID:"text"},authStates:{},authMethods:{}},
+    ]) window.postMessage(message)
+  })
+  await expect(prompt).toBeVisible()
+  await prompt.fill("请看箭头")
+  await page.getByRole("button",{name:"截图并标注",exact:true}).click()
+  await expect(page.locator(".image-attachment")).toHaveCount(1)
+  await prompt.press("Enter")
+  await expect(page.getByText("当前模型不支持图片",{exact:true})).toBeVisible()
+  await expect(prompt).toHaveValue("请看箭头")
+  await expect(page.locator(".image-attachment")).toHaveCount(1)
 })

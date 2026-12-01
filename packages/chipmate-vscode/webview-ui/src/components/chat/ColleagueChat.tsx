@@ -15,9 +15,11 @@ import { ColleagueComposer, type ShareableSession } from "./ColleagueComposer"
 import { ColleagueShareDialog } from "./ColleagueShareDialog"
 import { ColleagueTranscript } from "./ColleagueTranscript"
 import { ColleagueArchiveTranscript } from "./ColleagueArchiveTranscript"
+import { CaptureButton } from "./CaptureButton"
+import { ChatImage } from "./ChatImage"
 import "./colleague-chat.css"
 
-type OutboxMessage = { text: string; request: string; status: "sending" | "failed" }
+type OutboxMessage = { image?: string; text: string; request: string; status: "sending" | "failed" }
 type ShareAction = "view" | "import" | "revoke"
 type ShareReader = { archive: ColleagueArchive; snapshot?: undefined; saved?: string } | { snapshot: ColleagueSnapshot; archive?: undefined; saved?: string }
 
@@ -52,6 +54,7 @@ export function ColleagueChat(props: {
   const [searching, setSearching] = createSignal(false)
   const [messages, setMessages] = createSignal<ColleagueMessage[]>([])
   const [outbox, setOutbox] = createSignal<Record<string, OutboxMessage[]>>({})
+  const [pictures, setPictures] = createSignal<Record<string,string>>({})
   const [drafts, setDrafts] = createSignal<Record<string, string>>({})
   const [error, setError] = createSignal("")
   const [loading, setLoading] = createSignal(false)
@@ -309,6 +312,7 @@ export function ColleagueChat(props: {
           peer: person.id,
           request: entry.request,
           text: entry.text,
+          image: entry.image,
         },
         lifetime.signal,
       )
@@ -326,10 +330,12 @@ export function ColleagueChat(props: {
   function submit() {
     const person = peer()
     if (!person) return
-    const text = drafts()[person.id]?.trim()
-    if (!text) return
+    const text = drafts()[person.id]?.trim() ?? ""
+    const image = pictures()[person.id]
+    if (!text && !image) return
+    setPictures(prev => ({ ...prev, [person.id]: "" }))
     setDrafts((items) => ({ ...items, [person.id]: "" }))
-    void send(person, { text, request: crypto.randomUUID(), status: "sending" })
+    void send(person, { text, image, request: crypto.randomUUID(), status: "sending" })
     requestAnimationFrame(latest)
   }
 
@@ -595,6 +601,11 @@ export function ColleagueChat(props: {
                           </Show>
                         </Show>
                       </div>
+                      <Show when={message.image}>
+                        <Show when={Number(message.expires) > now()} fallback={<small>图片已过期</small>}>
+                          <ChatImage client={props.client} id={message.id} />
+                        </Show>
+                      </Show>
                       <small class="colleague-message-state">
                         {stamp(message.created)}
                         <Show when={message.mine}>
@@ -608,6 +619,7 @@ export function ColleagueChat(props: {
                   {(entry) => (
                     <article class="colleague-message" data-mine="true">
                       <div class="colleague-bubble colleague-message-text">{entry.text}</div>
+                      <Show when={entry.image}><small>截图附件</small></Show>
                       <Show when={entry.status === "failed"} fallback={<small role="status">发送中…</small>}>
                         <Button variant="ghost" size="small" onClick={() => void send(person(), entry)}>
                           发送失败 · 重试
@@ -622,7 +634,13 @@ export function ColleagueChat(props: {
                   查看新消息
                 </Button>
               </Show>
+              <Show when={pictures()[person().id]}>{image => <div>
+                <img width="100" alt="待发送截图" src={`data:image/png;base64,${image()}`} />
+                <button onClick={() => setPictures(prev => ({ ...prev, [person().id]: "" }))}>移除</button>
+              </div>}</Show>
               <ColleagueComposer
+                hasImage={!!pictures()[person().id]}
+                screenshot={<CaptureButton scope={JSON.stringify([props.client.account(),person().id])} disabled={!!pictures()[person().id]} onImage={image => setPictures(prev => ({ ...prev, [person().id]: image }))} />}
                 recipient={person().name}
                 value={drafts()[person().id] ?? ""}
                 sessions={props.sessions()}

@@ -103,6 +103,10 @@ const DiffViewerContent: Component = () => {
   }
 
   const unsubscribe = vscode.onMessage((msg) => {
+    if (msg.type === "diffViewer.commentsRejected") {
+      setComments((current) => [...current, ...msg.comments.filter((item) => !current.some((row) => row.id === item.id))])
+      return
+    }
     if (msg.type === "diffViewer.diffs") {
       // Preserve cached `before`/`after` across polls so summarized polling
       // updates don't clobber loaded detail. Mirrors the agent manager's

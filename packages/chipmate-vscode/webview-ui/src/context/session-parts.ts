@@ -1,5 +1,10 @@
 import type { Part } from "../types/messages"
 
+/** Local previews have no server part ID and must retire on the first authoritative event. */
+export function confirmedParts(parts: Part[]): Part[] {
+  return parts.filter((part) => !part.id.startsWith("optimistic:"))
+}
+
 function stream(part: Part): part is Extract<Part, { type: "text" | "reasoning" }> {
   return part.type === "text" || part.type === "reasoning"
 }

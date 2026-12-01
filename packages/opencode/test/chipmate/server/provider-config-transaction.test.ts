@@ -2,8 +2,10 @@ import { expect, test } from "bun:test"
 import { chmod, mkdir, readFile, readdir, rm, utimes } from "node:fs/promises"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
+import { errorCategory, ProviderStateError } from "@opencode-ai/core/chipmate/diagnostics/errors"
 import { Hash } from "@opencode-ai/core/util/hash"
-import { Effect } from "effect"
+import { Cause, Effect, Exit } from "effect"
+import { Auth } from "../../../src/auth"
 import { Server } from "../../../src/server/server"
 import { ChipMateGatewayPaths } from "../../../src/chipmate/server/httpapi/groups/chipmate-gateway"
 import { commitProviderConfig, providerStateLock, readConsistentProviderState, withProviderConfigState } from "../../../src/chipmate/provider/config-transaction"
@@ -232,6 +234,42 @@ test("重启后能接续旧版已恢复文件但尚未清除的事务", async ()
   expect(await Bun.file(journal).exists()).toBe(false)
 }))
 
+test("凭据读取可以在未提交的事务中取消，回滚后只能读到原凭据", async () => storage(async (_config, data) => {
+  const file = path.join(data, "auth.json")
+  const content = (key: string) => JSON.stringify({ test: { type: "api", key } })
+  await Bun.write(file, content("old-fixture"))
+  const replaced = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const read = Auth.Service.use((auth) => auth.get("test")).pipe(Effect.provide(Auth.defaultLayer))
+  const writing = withProviderConfigState(() => commitProviderConfig([{ file, content: content("new-fixture") }], async () => {
+    replaced.resolve()
+    await resume.promise
+    throw new Error("模拟保存中断")
+  }))
+  await replaced.promise
+  const waiting = Effect.runPromise(read)
+  try {
+    expect(await readFile(file, "utf8")).toBe(content("new-fixture"))
+    const cancelled = await Effect.runPromiseExit(read, { signal: AbortSignal.timeout(150) })
+    expect(Exit.isFailure(cancelled) && Cause.hasInterruptsOnly(cancelled.cause)).toBe(true)
+  } finally {
+    resume.resolve()
+    await expect(writing).rejects.toThrow("模拟保存中断")
+  }
+  expect(await waiting).toEqual({ type: "api", key: "old-fixture" })
+}))
+
+test("凭据文件损坏时显示读取错误且不传播原文件内容", async () => storage(async (_config, data) => {
+  await Bun.write(path.join(data, "auth.json"), "无效的私有凭据正文")
+  const failure = await Effect.runPromise(Auth.Service.use((auth) => Effect.flip(auth.get("test"))).pipe(
+    Effect.provide(Auth.defaultLayer),
+  ))
+  expect(failure).toBeInstanceOf(Auth.AuthError)
+  expect(errorCategory(failure)).toBe("无法读取本机模型凭据，请检查凭据文件格式和访问权限")
+  expect(ProviderStateError.publicMessage(failure)).toContain("PROVIDER_AUTH_READ_FAILED")
+  expect(JSON.stringify(failure)).not.toContain("私有凭据正文")
+}))
+
 test("准备阶段中止时可清理尚未创建的目标目录", async () => storage(async (config, data) => {
   const file = path.join(config, "nested", "chipmate.jsonc")
   const journal = path.join(data, ".provider-config-transaction.json")
@@ -318,14 +356,14 @@ test("另一个项目保存供应商后，在途聊天完成并且下一问使�
     const prompt = (text: string) => request(directory, `/session/${id}/prompt_async`, {
       agent: "code", model: { providerID: "qa-chat", modelID: "chat" }, parts: [{ type: "text", text }],
     })
-    const visible = async (text: string) => {
+    const visible = async (text: string, count = 1) => {
       const deadline = Date.now() + 8_000
       while (Date.now() < deadline) {
         const messages = await (await request(directory, `/session/${id}/message`)).json() as {
           info: { role: string; finish?: string }; parts: Array<{ type: string; text?: string }>
         }[]
-        if (messages.some((message) => message.info.role === "assistant" && message.info.finish === "stop" &&
-          message.parts.filter((part) => part.type === "text").map((part) => part.text).join("") === text)) return true
+        if (messages.filter((message) => message.info.role === "assistant" && message.info.finish === "stop" &&
+          message.parts.filter((part) => part.type === "text").map((part) => part.text).join("") === text).length === count) return true
         await Bun.sleep(35)
       }
       return false
@@ -363,6 +401,12 @@ test("另一个项目保存供应商后，在途聊天完成并且下一问使�
     expect((await prompt("验收主问乙")).status).toBe(204)
     expect(await visible("新模型首段新模型末段")).toBe(true)
     expect(calls).toEqual([{ name: "原模型", key: "Bearer test-old" }, { name: "新模型", key: "Bearer test-new" }])
+    // 另一个窗口持有配置锁，但没有更换供应商或凭据。原会话应当能正常收到下一轮回答。
+    await withProviderConfigState(async () => {
+      expect((await prompt("验收主问丙")).status).toBe(204)
+      expect(await visible("新模型首段新模型末段", 2)).toBe(true)
+      expect(calls.slice(2)).toEqual([{ name: "新模型", key: "Bearer test-new" }])
+    })
   } finally {
     release.resolve()
     events.abort()

@@ -158,6 +158,8 @@ export const InstallModal = (props: Props) => {
   }
 
   const handleInstall = () => {
+    // Skill 先热刷新。只有宿主需要重载目标工作区时才检查其中的会话。
+    if (props.item.type === "skill") return doInstall()
     const busy = Object.values(session.allStatusMap()).filter((s) => s.type === "busy").length
     if (busy === 0) {
       doInstall()

@@ -1,12 +1,12 @@
 /* oxlint-disable */
-import * as Cause from "effect/Cause"
+import { SqliteQueryError } from "../../chipmate/query-error" // chipmate_change
 import * as Effect from "effect/Effect"
 import type { SqlError } from "effect/unstable/sql/SqlError"
 import type { EffectCacheShape } from "drizzle-orm/cache/core/cache-effect"
 import { NoopCache, strategyFor } from "drizzle-orm/cache/core/cache"
 import type { WithCacheConfig } from "drizzle-orm/cache/core/types"
 import { MigratorInitError } from "drizzle-orm/effect-core/errors"
-import { EffectDrizzleQueryError, EffectTransactionRollbackError } from "drizzle-orm/effect-core/errors"
+import { EffectTransactionRollbackError } from "drizzle-orm/effect-core/errors"
 import type { EffectLoggerShape } from "drizzle-orm/effect-core/logger"
 import type { QueryEffectHKTBase, QueryEffectKind } from "drizzle-orm/effect-core/query-effect"
 import { entityKind, is } from "drizzle-orm/entity"
@@ -278,15 +278,7 @@ export class SQLiteEffectPreparedQuery<
 
       assertUnreachable(cacheStrat)
     }).pipe(
-      Effect.catch((e) => {
-        return Effect.fail(
-          new EffectDrizzleQueryError({
-            query: queryString,
-            params: params.map(() => "<redacted>"), // chipmate_change - bound values may contain credentials
-            cause: Cause.fail(e),
-          }),
-        )
-      }),
+      Effect.catch((error) => Effect.fail(new SqliteQueryError(queryString, params, error))), // chipmate_change
     )
   }
 

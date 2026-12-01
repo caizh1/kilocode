@@ -3,6 +3,7 @@ import os from "os"
 import { randomBytes, randomUUID } from "crypto"
 import { mkdir, readFile, rm, stat, utimes, writeFile } from "fs/promises"
 import { rename } from "fs/promises" // chipmate_change
+import { ownedLockRelease } from "../chipmate/owned-lock-release" // chipmate_change
 import { Hash } from "./hash"
 import { Effect } from "effect"
 
@@ -301,7 +302,7 @@ export namespace Flock {
     return {
       acquired: true,
       startHeartbeat,
-      release,
+      release: opts.checkLocalOwner && opts.retireOnRelease ? ownedLockRelease(release) : release, // chipmate_change
     }
   }
 

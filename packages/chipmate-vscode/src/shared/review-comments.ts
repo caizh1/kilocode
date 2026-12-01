@@ -22,6 +22,15 @@ const TOTAL_LIMIT = 1_000_000
 const TEXT_LIMIT = 100_000
 const SELECTION_LIMIT = 200_000
 
+export function mergeReviewComments(current: ReviewCommentData[], incoming: ReviewCommentData[]): ReviewCommentData[] {
+  if (incoming.length === 0) return current
+  const map = new Map(current.map((item) => [item.id, item]))
+  for (const item of incoming) {
+    map.set(item.id, item)
+  }
+  return [...map.values()]
+}
+
 function escapeInline(value: string): string {
   return value.replace(/([\\`*_\[\]{}()#+\-!|])/g, "\\$1")
 }

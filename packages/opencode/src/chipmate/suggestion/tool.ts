@@ -6,6 +6,7 @@ import { Tool } from "../../tool/tool"
 import { Suggestion } from "./index"
 import { SessionStatus } from "../../session/status"
 import { SessionID } from "../../session/schema"
+import { ChipMateSessionPromptQueue } from "../session/prompt-queue"
 
 const log = Log.create({ service: "tool.suggest" })
 
@@ -20,6 +21,14 @@ type Meta = {
   accepted?: Suggestion.Action
   dismissed: boolean
   truncated: boolean
+}
+
+function dismissed() {
+  return {
+    title: "Suggestion dismissed",
+    output: "User dismissed the suggestion.",
+    metadata: { dismissed: true, truncated: false },
+  }
 }
 
 function fill(template: string, args: string) {
@@ -71,62 +80,41 @@ export const SuggestTool = Tool.define<typeof Params, Meta, Command.Service | Se
       parameters: Params,
       execute: (params, ctx) =>
         Effect.gen(function* () {
+          const sessionID = SessionID.make(ctx.sessionID)
+          if (ChipMateSessionPromptQueue.hasWaitingInput(sessionID)) return dismissed()
           const promise = Suggestion.show({
             sessionID: ctx.sessionID,
             text: params.suggest,
             actions: params.actions.map((a) => ({ ...a })),
             blocking: false, // render above an active input; VS Code does the same
             tool: ctx.callID ? { messageID: ctx.messageID, callID: ctx.callID } : undefined,
+            signal: ctx.abort,
+          }).catch((error) => {
+            if (error instanceof Suggestion.DismissedError) return undefined
+            throw error
           })
-
-          const listener = () =>
-            Suggestion.list().then((items: Suggestion.Request[]) => {
-              const match = items.find((item: Suggestion.Request) => item.tool?.callID === ctx.callID)
-              if (match) return Suggestion.dismiss(match.id)
-            })
-          ctx.abort.addEventListener("abort", listener, { once: true })
 
           // Mark the session as idle while waiting for user interaction so the
           // session doesn't appear stuck/busy. The loop will set it back to busy
           // when the suggestion resolves and processing continues.
           yield* status
-            .set(SessionID.make(ctx.sessionID), { type: "idle" })
+            .set(sessionID, { type: "idle" })
             .pipe(Effect.catchCause((cause) => Effect.sync(() => log.warn("failed to set idle status", { cause }))))
 
-          const action = yield* Effect.promise(() =>
-            promise
-              .catch((error) => {
-                if (error instanceof Suggestion.DismissedError) return undefined
-                throw error
-              })
-              .finally(() => {
-                ctx.abort.removeEventListener("abort", listener)
-              }),
-          )
+          const action = yield* Effect.promise(() => promise)
 
           // Restore busy immediately on accept so the session doesn't flash idle
           // while the follow-up response is being generated. The next runLoop
           // iteration sets busy too, but not until after the stream finalizes.
           if (action) {
             yield* status
-              .set(SessionID.make(ctx.sessionID), { type: "busy" })
+              .set(sessionID, { type: "busy" })
               .pipe(
                 Effect.catchCause((cause) => Effect.sync(() => log.warn("failed to restore busy status", { cause }))),
               )
           }
 
-          if (!action) {
-            const metadata: Meta = {
-              accepted: undefined,
-              dismissed: true,
-              truncated: false,
-            }
-            return {
-              title: "Suggestion dismissed",
-              output: "User dismissed the suggestion.",
-              metadata,
-            }
-          }
+          if (!action) return dismissed()
 
           const resolved = yield* resolvePrompt(action.prompt, commands)
           const metadata: Meta = {

@@ -466,6 +466,29 @@ export const InstallMcpModal: Story = {
   ),
 }
 
+const SkillInstallPreview = () => {
+  const dialog = useDialog()
+  onMount(() => dialog.show(() => (
+    <InstallModal
+      item={{ ...MOCK_SKILLS[0], risk: { level: "none", issueCount: 0, policyVersion: "skill-risk-v2" } }}
+      onClose={() => dialog.close()}
+      onInstallResult={noop}
+    />
+  )))
+  return null
+}
+
+export const InstallSkillModal: Story = {
+  name: "安装市场 Skill",
+  render: () => (
+    <StoryProviders locale="zh">
+      <MarketplaceSessionProvider>
+        <SkillInstallPreview />
+      </MarketplaceSessionProvider>
+    </StoryProviders>
+  ),
+}
+
 // ---------------------------------------------------------------------------
 // Mode Stories
 // ---------------------------------------------------------------------------

@@ -1459,6 +1459,7 @@ export interface DismissAgentMigrationBannerMessage {
 
 export type WebviewMessage =
   | { type: "sideChat.activity.read"; sessionID: string; request: string }
+  | { type: "reviewCommentsAccepted"; requestId: string }
   | ColleagueRequest
   | { type: "colleagueCancel"; id: string; keepPartial?: boolean }
   | IndexStorageRequest
@@ -1680,6 +1681,7 @@ export type WebviewMessage =
   | RetryConnectionRequest
   | ReloadRequest
   | OpenSubAgentViewerRequest
+  | { type: "captureDesktop"; id: string }
   | PreviewImageRequest
   | SaveImageRequest
   | RenderPlantUmlRequest

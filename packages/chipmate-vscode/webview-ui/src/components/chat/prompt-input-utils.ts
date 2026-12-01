@@ -135,15 +135,7 @@ export function insertSpacedText(
 }
 
 /**
- * Whether the input prompt should be blocked.
- *
- * Only permission requests block the prompt in the VS Code webview. Questions
- * and suggestions never block — they are dismissed automatically when a new
- * message is sent (see session.tsx sendMessage/sendCommand).
- *
- * The single-parameter signature is intentional: taking question-count would
- * structurally allow a future regression to re-couple the prompt to pending
- * questions. Keep this function at one argument.
+ * 审批未完成时隐藏会立即执行的会话操作；普通消息可以排队等待。
  */
 export function isPromptBlocked(permissions: number): boolean {
   return permissions > 0

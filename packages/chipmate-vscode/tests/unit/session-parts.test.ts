@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test"
-import { mergeParts, sameParts } from "../../webview-ui/src/context/session-parts"
+import { confirmedParts, mergeParts, sameParts } from "../../webview-ui/src/context/session-parts"
 import type { Part } from "../../webview-ui/src/types/messages"
 
 function text(id: string, value: string, time: { start?: number; end?: number } = {}): Part {
@@ -15,6 +15,17 @@ function value(parts: Part[], id: string) {
   if (!part || part.type !== "text") return
   return part.text
 }
+
+it("确认消息时保留已到达的正式附件，包括有意重复添加的同图", () => {
+  const file = (id: string): Part => ({
+    id, messageID: "m1", type: "file", mime: "image/png", url: "data:image/png;base64,YQ==",
+  })
+  const previews = [text("optimistic:1", "读图"), file("optimistic:2")]
+  const saved = [file("p1"), file("p2")]
+  expect(confirmedParts(previews)).toEqual([])
+  expect(confirmedParts([...previews, ...saved])).toEqual(saved)
+  expect(confirmedParts(confirmedParts(saved))).toEqual(saved)
+})
 
 describe("mergeParts", () => {
   it("用回执更新已有文本，较早的快照不能抹掉回执", () => {

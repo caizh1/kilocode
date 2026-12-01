@@ -45,7 +45,7 @@ metadata:
 
 Use this skill when the user explicitly asks to create, inspect, edit, render, merge, diff, or package a Word `.docx` document, or when they ask to produce Mermaid PNG figures for a document artifact.
 
-This is a ChipMate-native skill wrapper around sidecar document tools. It is not a QA pipeline, not ChipMate question routing, and not a replacement for ChipMate native `codebase_analysis`, `semantic_search`, or `document_search`.
+This is a ChipMate-native skill wrapper around sidecar document tools. It is not a QA pipeline, not ChipMate question routing, and not a replacement for ChipMate native `semantic_search`, or `document_search`.
 
 This skill intentionally carries only generic Word/Mermaid/artifact guidance. Do not import ChipMate Word runtime contracts, required-artifact validators, document-depth contracts, recipe-specific repair loops, or planner gates into ChipMate QA.
 

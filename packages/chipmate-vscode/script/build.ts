@@ -318,6 +318,8 @@ try {
 
     console.log(`  📦 Packaging .vsix for ${config.target}${prerelease ? " (pre-release)" : ""}...`)
     const vsixPath = join(outDir, `chipmate-vscode-${config.target}.vsix`)
+    const companion = join(distDir, "desktop-capture.vsix")
+    await $`${vsce} package --no-dependencies --allow-missing-repository --skip-license --target win32-x64 -o ${companion}`.cwd(join(import.meta.dir, "..", "capture"))
     const args = ["--no-dependencies", "--skip-license", "--target", config.vsceTarget ?? config.target, "-o", vsixPath]
     if (prerelease) args.push("--pre-release")
     await $`${vsce} package ${args}`.env({
@@ -620,6 +622,7 @@ async function verifyInternalVsix(vsix: string, config: Target): Promise<void> {
     "extension/assets/loading-motion/light/signal-glint.png",
     "extension/assets/loading-motion/light/signal.png",
     "extension/dist/extension.js",
+    "extension/dist/desktop-capture.vsix",
     "extension/dist/tree-sitter.wasm",
     "extension/dist/webview.js",
     "extension/dist/settings-preload.json",

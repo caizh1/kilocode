@@ -4,7 +4,7 @@ import { streamText, wrapLanguageModel, APICallError } from "ai"
 import { LLMEvent } from "@opencode-ai/llm"
 import * as Log from "@opencode-ai/core/util/log"
 import { diagnosticErrors } from "@opencode-ai/core/chipmate/diagnostics/redact"
-import { errorCategory } from "@opencode-ai/core/chipmate/diagnostics/errors"
+import { errorCategory, ProviderStateError } from "@opencode-ai/core/chipmate/diagnostics/errors"
 import { RequestTrace, observeFetch, requestErrorMetadata } from "../../src/chipmate/provider/request-diagnostics"
 import { ChipMateSessionProcessor } from "../../src/chipmate/session/processor"
 import { SessionRetry } from "../../src/session/retry"
@@ -45,6 +45,33 @@ function serve(handler: (request: Request) => Response | Promise<Response>) {
   servers.push(server)
   return `${server.url.origin}/v1`
 }
+
+test("准备阶段的精简诊断保留已知错误码，排除外部异常里的任意文本", () => {
+  const salt = process.env.CHIPMATE_DIAGNOSTICS_SALT
+  process.env.CHIPMATE_DIAGNOSTICS_SALT = "test-only"
+  const rows: Record<string, unknown>[] = []
+  const stop = Log.onDiagnostic((_level, _event, data) => {
+    if (data.service === "conversation.cli" && data.stage === "provider-failed") rows.push(data)
+  })
+  try {
+    const classified = new RequestTrace(context)
+    classified.failure(new ProviderStateError("PROVIDER_CONFIG_LOCK_TIMEOUT"))
+    classified.close()
+    const unknown = new RequestTrace(context)
+    unknown.failure(Object.assign(new Error("私有正文"), { name: "私有名称", code: "私有错误码" }))
+    unknown.close()
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({
+      phase: "准备请求", name: "ProviderStateError", code: "PROVIDER_CONFIG_LOCK_TIMEOUT",
+    })
+    expect(rows[1]).toMatchObject({ phase: "准备请求", result: "原因未明" })
+    expect(JSON.stringify(rows)).not.toContain("私有")
+  } finally {
+    stop()
+    if (salt === undefined) delete process.env.CHIPMATE_DIAGNOSTICS_SALT
+    else process.env.CHIPMATE_DIAGNOSTICS_SALT = salt
+  }
+})
 
 function response(text = "回答正文哨兵") {
   const chunks = [{ delta: { role: "assistant", content: text } }, { delta: {}, finish_reason: "stop" }].map(

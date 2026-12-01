@@ -38,6 +38,7 @@ import { useEnterprise } from "../../context/enterprise"
 import { indexingPipelineDescription, indexingPipelineTone, useIndexing } from "../../context/indexing"
 import { indexingButtonVisible } from "../../context/indexing-utils"
 import { useLanguage } from "../../context/language"
+import { CaptureButton } from "./CaptureButton"
 import { useVSCode } from "../../context/vscode"
 import { useConfig } from "../../context/config"
 import { useProvider } from "../../context/provider"
@@ -91,7 +92,7 @@ import type {
   TextPart,
   SessionSearchItem,
 } from "../../types/messages"
-import { formatReviewCommentsMarkdown } from "../../utils/review-comment-markdown"
+import { formatReviewCommentsMarkdown, mergeReviewComments } from "../../utils/review-comment-markdown"
 import {
   createdDraftKey,
   movePromptDraft,
@@ -229,15 +230,6 @@ function formatScanTime(value?: string): string {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return value
   return date.toLocaleString()
-}
-
-function mergeReviewComments(current: ReviewComment[], incoming: ReviewComment[]): ReviewComment[] {
-  if (incoming.length === 0) return current
-  const map = new Map(current.map((item) => [item.id, item]))
-  for (const item of incoming) {
-    map.set(item.id, item)
-  }
-  return [...map.values()]
 }
 
 interface PromptInputProps {
@@ -981,7 +973,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   const createNewTask = async () => {
     const before = draftKey()
     handoff = readDraft()
-    if (await tabs?.add()) return
+    if (tabs) {
+      if (!(await tabs.add())) handoff = undefined
+      return
+    }
     session.clearCurrentSession()
     if (draftKey() === before) handoff = undefined
   }
@@ -1334,6 +1329,19 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     slash.close()
     adjustHeight()
   })
+  const receiveReview = (message: import("../../types/messages/extension-messages").AppendReviewCommentsMessage) => {
+    if (message.sessionId && ((surface.activeKey()?.id ?? sid()) !== message.sessionId || !surface.canMutate())) return
+    if (message.expires && Date.now() >= message.expires) return
+    const empty = !text().trim() && reviewComments().length === 0 && imageAttach.images().length === 0
+    const merged = mergeReviewComments(reviewComments(), message.comments)
+    replaceReviewComments(merged)
+    if (message.requestId) vscode.postMessage({ type: "reviewCommentsAccepted", requestId: message.requestId })
+    if (message.autoSend && empty && !isDisabled() && hasModel() && !props.blocked?.()) {
+      void handleSend()
+    } else {
+      textareaRef?.focus()
+    }
+  }
   const unsubscribe = vscode.onMessage((message) => {
     if (handleSandboxMessage(message)) return
     handleSubmissionResult(message)
@@ -1365,16 +1373,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       appendPrompt(message.text)
     }
 
-    if (message.type === "appendReviewComments") {
-      const empty = !text().trim() && reviewComments().length === 0 && imageAttach.images().length === 0
-      const merged = mergeReviewComments(reviewComments(), message.comments)
-      replaceReviewComments(merged)
-      if (message.autoSend && empty && !isDisabled() && hasModel() && !props.blocked?.()) {
-        void handleSend()
-      } else {
-        textareaRef?.focus()
-      }
-    }
+    if (message.type === "appendReviewComments") receiveReview(message)
 
     if (message.type === "triggerTask") {
       if (isDisabled()) return
@@ -1935,6 +1934,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       return
     }
     if (imageAttach.reading()) return
+    const selectedModel = session.selected(sid())
+    if (imageAttach.images().length && selectedModel &&
+      provider.providers()[selectedModel.providerID]?.models[selectedModel.modelID]?.capabilities?.input?.image === false) {
+      showToast({ variant: "error", title: "当前模型不支持图片", description: "请切换到支持图片的模型，截图已保留在草稿中。" })
+      return
+    }
     if (missingAttachments()) {
       showToast({ title: language.t("prompt.attachments.needsConfirmation") })
       return
@@ -2209,6 +2214,20 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     queueMicrotask(restoreInput)
   }
 
+  const predictionHint = () => [
+    <kbd>Tab</kbd>,
+    <span>{language.t("prompt.prediction.acceptLabel")}</span>,
+  ]
+  const captureButton = () => (
+    <CaptureButton
+      scope={JSON.stringify([enterprise().accountScope, draftKey()])}
+      disabled={editBlocked()}
+      onImage={(image) => {
+        const data = Uint8Array.from(atob(image), (char) => char.charCodeAt(0))
+        imageAttach.add(new File([data], "screenshot.png", { type: "image/png" }))
+      }}
+    />
+  )
   const [sideTools, setSideTools] = createSignal(false)
   const submitButton = () => (
     <PromptSubmit stop={showStop()} label={sendLabel()} disabled={!canSend()} busy={imageAttach.reading() || submitting()}
@@ -2588,12 +2607,21 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               </Button>
               {submitButton()}
             </Show>
-            <div class="prompt-prediction-hint" aria-hidden={!prediction.text()}>
-              <Show when={prediction.text()}>
-                <kbd>Tab</kbd>
-                <span>{language.t("prompt.prediction.acceptLabel")}</span>
-              </Show>
-            </div>
+            <Show
+              when={!props.sideChat}
+              fallback={
+                <div class="prompt-prediction-hint" aria-hidden={!prediction.text()}>
+                  <Show when={prediction.text()}>{predictionHint()}</Show>
+                </div>
+              }
+            >
+              <div class="prompt-input-tools">
+                {captureButton()}
+                <Show when={prediction.text()}>
+                  <div class="prompt-prediction-hint">{predictionHint()}</div>
+                </Show>
+              </div>
+            </Show>
           </div>
           <Show when={props.blockedReason?.()} keyed>
             {(reason) => (
@@ -2618,6 +2646,7 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           </Show>
           <Show when={!props.sideChat || sideTools()}>
           <div class="prompt-input-hint" data-ui="qa-composer-footer">
+            <Show when={props.sideChat}>{captureButton()}</Show>
             <PromptReferenceActions references={references} disabled={isDisabled() || !!props.blocked?.()} />
             <div
               class="prompt-input-hint-selectors"

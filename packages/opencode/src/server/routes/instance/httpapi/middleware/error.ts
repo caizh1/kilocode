@@ -1,6 +1,7 @@
 import { NamedError } from "@opencode-ai/core/util/error"
 import { ConfigErrorV1 } from "@opencode-ai/core/v1/config/error"
 import { busyMessage, isBusy } from "@/chipmate/database/sqlite-error" // chipmate_change
+import { ProviderStateError } from "@opencode-ai/core/chipmate/diagnostics/errors" // chipmate_change
 import { Cause, Effect } from "effect"
 import { HttpRouter, HttpServerError, HttpServerRespondable, HttpServerResponse } from "effect/unstable/http"
 
@@ -17,6 +18,15 @@ export const errorLayer = HttpRouter.middleware<{ handles: unknown }>()((effect)
       if (!defect) return Effect.failCause(cause)
 
       const error = defect.defect
+      // chipmate_change start - 只公开经过分类的本机配置错误，不携带原始异常或凭据
+      const message = ProviderStateError.publicMessage(error)
+      if (message) {
+        const ref = `err_${crypto.randomUUID().slice(0, 8)}`
+        return Effect.logWarning("模型配置读取失败", { ref, message }).pipe(
+          Effect.as(HttpServerResponse.jsonUnsafe(new NamedError.Unknown({ message, ref }).toObject(), { status: 500 })),
+        )
+      }
+      // chipmate_change end
       // chipmate_change start - SQLite lock contention is expected with multiple local clients
       if (isBusy(error)) {
         const ref = `err_${crypto.randomUUID().slice(0, 8)}`

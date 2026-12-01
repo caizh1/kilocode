@@ -840,6 +840,7 @@ export type AgentManagerInMessage =
   | VisibleSessionIn
   | OpenFileIn
   | GenericOpenFileIn
+  | { type: "captureDesktop"; id: string }
   | PreviewImageIn
   | SaveImageIn
   | RenderPlantUmlIn

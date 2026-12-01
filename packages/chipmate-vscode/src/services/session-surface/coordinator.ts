@@ -5,6 +5,7 @@ import * as path from "node:path"
 import type * as vscode from "vscode"
 import {
   type ChatSurfaceKind,
+  type DraftReceiptIdentity,
   type MainEditorPanelStateV1,
   type SessionOwnershipToken,
   type SessionSurfaceDraft,
@@ -26,6 +27,15 @@ import { draftStorageVersion, withDraftCleanup, withDraftStorage, writeDraftFile
 import { draftFile, isUnownedDraft } from "./legacy-drafts"
 
 type Draft = SessionSurfaceDraft & Pick<StoredDraft["draft"], "recovery" | "accountDirectory">
+type DraftOperation = Extract<SessionSurfaceWebviewMessage, { type: "sessionSurface.draft.update" | "sessionSurface.draft.flush" }>
+
+function isDraftOperation(message: SessionSurfaceWebviewMessage): message is DraftOperation {
+  return message.type === "sessionSurface.draft.update" || message.type === "sessionSurface.draft.flush"
+}
+
+function receiptKey({ token, key, clientSeq, draftKind, operationId }: DraftReceiptIdentity) {
+  return JSON.stringify([token.generation, token.surfaceId, token.epoch, key.kind, key.id, clientSeq, draftKind, operationId])
+}
 
 function publicDraft(draft: Draft): SessionSurfaceDraft {
   const { recovery: _, accountDirectory: __, ...snapshot } = draft
@@ -36,21 +46,23 @@ function packDraft(draft: StoredDraft["draft"]): StoredDraft {
   return { draft, checksum: crypto.createHash("sha256").update(JSON.stringify(draft)).digest("hex") }
 }
 
-function preserveUnseenRestore(previous: Draft | undefined, seen: string | undefined) {
-  const recovery = previous?.recovery
-  if (!previous?.restoreId || !recovery || previous.restoreId === seen) return recovery
-  // 恢复时已经读回并核验过图片 blob。只引用现有 blob，避免再次写入图片。
-  const images = previous.content.images.map(({ dataUrl: _, sha256, ...image }) => ({ ...image, sha256: sha256! }))
-  return { ...recovery, parked: [...recovery.parked, {
-    id: `parked:${previous.restoreId}`, content: { ...previous.content, images }, missingAttachments: previous.missingAttachments,
-  }] }
-}
-
 function draftRecoveryFields(previous: Draft | undefined, seen: string | undefined, content: SessionSurfaceDraftContent) {
-  return {
-    recovery: preserveUnseenRestore(previous, seen),
+  const recovery = previous?.recovery
+  const fields = {
+    recovery,
     missingAttachments: previous?.missingAttachments,
     ...(previous?.legacyUnowned && !hasDraftContent(content) && { legacyUnowned: true }),
+  }
+  if (!previous?.restoreId || !recovery || previous.restoreId === seen) return fields
+  // 同稿回写无需另存。保留恢复标记，以便随后到达的不同草稿仍能保护原稿。
+  if (sameSubmissionDraft(previous.content, content, true)) return { ...fields, restoreId: previous.restoreId }
+  // 恢复时已经读回并核验过图片 blob。只引用现有 blob，避免再次写入图片。
+  const images = previous.content.images.map(({ dataUrl: _, sha256, ...image }) => ({ ...image, sha256: sha256! }))
+  return {
+    ...fields,
+    recovery: { ...recovery, parked: [...recovery.parked, {
+      id: `parked:${previous.restoreId}`, content: { ...previous.content, images }, missingAttachments: previous.missingAttachments,
+    }] },
   }
 }
 
@@ -134,6 +146,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
   private readonly drafts = new Map<string, Draft>()
   private readonly draftLoads = new Map<string, Promise<Draft | undefined>>()
   private readonly clients = new Map<string, Map<string, number>>()
+  private readonly draftReceipts = new Map<string, number>()
   private readonly draftWrites = new Map<string, { revision: number; elapsed: number }>()
   private readonly writes = new Map<string, Promise<void>>()
   private readonly ready = new Map<string, { key: SessionSurfaceKey; revision: number; ownershipEpoch?: number }>()
@@ -174,6 +187,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     this.drafts.clear()
     this.draftLoads.clear()
     this.draftWrites.clear()
+    this.draftReceipts.clear()
     this.clients.clear()
     this.ready.clear()
     this.draftOperations.clear()
@@ -706,6 +720,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
   }
 
   async handleMessage(surfaceId: string, message: SessionSurfaceWebviewMessage): Promise<void> {
+    if (message.type === "sessionSurface.draft.check") return this.checkDraftReceipt(surfaceId, message)
     if (message.type.startsWith("sessionSurface.submission.")) return this.handleSubmissionDraft(surfaceId, message)
     if (message.type === "sessionSurface.ready") {
       const { key: reported, draftRevision, ownershipEpoch } = message
@@ -780,7 +795,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
       await this.focusHandler?.(message.key, this.ensure(message.key).ownerSurfaceId)
       return
     }
-    if (message.type === "sessionSurface.draft.update" || message.type === "sessionSurface.draft.flush") {
+    if (isDraftOperation(message)) {
       await this.enqueueDraftOperation(surfaceId, message)
       return
     }
@@ -823,6 +838,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     this.drafts.clear()
     this.draftLoads.clear()
     this.draftWrites.clear()
+    this.draftReceipts.clear()
     for (const surfaceId of new Set([...this.readyWaiters.keys(), ...this.flushWaiters.keys()])) {
       this.rejectWaiters(surfaceId, new Error("会话协调器已关闭"))
     }
@@ -950,14 +966,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     if (draft.recovery !== previousDraft?.recovery) this.publishSubmissions(message.key)
     if (this.surfaces.get(surfaceId) !== surface) return
     trace("draft-ack")
-    surface.post({
-      type: "sessionSurface.draft.ack",
-      draftKind: "write",
-      key: message.key,
-      clientSeq: message.clientSeq,
-      ...(operationId && { operationId }),
-      revision: draft.revision,
-    })
+    this.postDraftAck(surface, message, "write", draft.revision)
     this.broadcast(record)
   }
 
@@ -966,6 +975,29 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
     for (const target of this.surfaces.values()) {
       if (sameSessionSurfaceKey(this.active.get(target.id), snapshot.key)) target.post({ type: "sessionSurface.draft.snapshot", draft: snapshot })
     }
+  }
+
+  private checkDraftReceipt(surfaceId: string, message: Extract<SessionSurfaceWebviewMessage, { type: "sessionSurface.draft.check" }>) {
+    const record = this.records.get(sessionSurfaceKey(message.key))
+    if (!record || this.storageMaintenance || !this.validToken(surfaceId, record, message.token)) return
+    this.surfaces.get(surfaceId)?.post({
+      type: "sessionSurface.draft.checked", key: message.key, clientSeq: message.clientSeq, token: message.token,
+      operationId: message.operationId, draftKind: message.draftKind, revision: this.draftReceipts.get(receiptKey(message)),
+    })
+  }
+
+  private postDraftAck(
+    surface: Surface,
+    message: DraftOperation,
+    draftKind: DraftReceiptIdentity["draftKind"],
+    revision: number,
+  ) {
+    const { key, token, clientSeq, operationId } = message
+    if (token && operationId) {
+      this.draftReceipts.set(receiptKey({ key, token, clientSeq, operationId, draftKind }), revision)
+      if (this.draftReceipts.size > 256) this.draftReceipts.delete(this.draftReceipts.keys().next().value!)
+    }
+    surface.post({ type: "sessionSurface.draft.ack", key, clientSeq, draftKind, revision, ...(operationId && { operationId, token }) })
   }
 
   private recordDraftWrite(key: string, revision: number, elapsed: number) {
@@ -988,10 +1020,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
 
   private async enqueueDraftOperation(
     surfaceId: string,
-    message: Extract<
-      SessionSurfaceWebviewMessage,
-      { type: "sessionSurface.draft.update" | "sessionSurface.draft.flush" }
-    >,
+    message: DraftOperation,
   ): Promise<void> {
     const { operationId, clientSeq } = message
     const sessionID = message.key.id
@@ -1031,10 +1060,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
 
   private async handleDraftOperation(
     surfaceId: string,
-    message: Extract<
-      SessionSurfaceWebviewMessage,
-      { type: "sessionSurface.draft.update" | "sessionSurface.draft.flush" }
-    >,
+    message: DraftOperation,
   ): Promise<void> {
     if (message.type === "sessionSurface.draft.update") {
       const record = this.records.get(sessionSurfaceKey(message.key))
@@ -1089,14 +1115,7 @@ export class SessionSurfaceCoordinator implements vscode.Disposable {
       })
     }
     trace("draft-ack")
-    surface.post({
-      type: "sessionSurface.draft.ack",
-      draftKind: "barrier",
-      key: message.key,
-      clientSeq: message.clientSeq,
-      ...(operationId && { operationId }),
-      revision: record.draftRevision,
-    })
+    this.postDraftAck(surface, message, "barrier", record.draftRevision)
     this.resolveFlushWaiters(surfaceId, message.key)
   }
 

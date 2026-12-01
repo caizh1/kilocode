@@ -17,6 +17,7 @@ import { DiagnosticsService } from "../../src/services/diagnostics/service"
 import { buildBundle } from "../../src/services/diagnostics/bundle"
 import { conversationReports, readConversation } from "../../src/services/diagnostics/conversation"
 import { SessionQueueCache } from "../../src/services/cli-backend/session-queue-cache"
+import { reviewQueueModel, verifyReviewQueue } from "../helpers/review-queue-flow"
 
 const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwaDjwHwAFBAKAPJ4DgAAAAABJRU5ErkJggg=="
 
@@ -79,6 +80,7 @@ const scenarios = [
   ["写入中断", "入库前中断真实 CLI，未确认时保留图片和正文"],
   ["写入时终止", "正文已入事务而附件尚未写入时终止进程，恢复完整草稿"],
   ["写入回滚", "附件写入失败时用户消息与入库回执一起回滚"],
+  ["推理写入失败", "推理落盘失败后，多次重发保留一份原稿，恢复后只执行一次继续"],
   ["入库重连", "完整入库后丢回执，重启后按原编号确认历史且保留后写草稿"],
   ["退避耗时", "实际 HTTP 重试退避参与摘要和 ZIP 的慢操作排名"],
   ["入库耗时", "CLI 附件入库慢时，复制摘要与 ZIP 指向入库阶段"],
@@ -91,6 +93,7 @@ const scenarios = [
   ["旧版确认整停", "旧 CLI 只在用户明确选择后停止整个会话"],
   ["按轮次停止", "停止本轮时保留上一轮的后台任务与后一条队列消息"],
   ["停止审批", "停止后过期审批自动消失，下一条消息可直接发送"],
+  ["审查建议与排队", "发送跳过可选审查，回答或批准后才继续原任务及队列"],
   ["停止后取回", "停止先送达而原发送丢失，重启后取回图文和下一稿"],
 ] as const
 type Scenario = (typeof scenarios)[number][0]
@@ -159,6 +162,8 @@ async function conversation(scenario: Scenario) {
   const txt = "同一份待确认草稿"
   const scopedStop = scenario === "按轮次停止"
   const approvalStop = scenario === "停止审批"
+  const reviewWait = scenario === "审查建议与排队"
+  const showQuestion = Promise.withResolvers<void>()
   const previousPrompt = "上一轮启动独立统计"
   let earlierChild: string | undefined
   const children = new Map(["上一轮后台统计", "本轮后台统计", "本轮追加统计"].map((text) => [text, {
@@ -176,6 +181,7 @@ async function conversation(scenario: Scenario) {
       const requestText = tail?.role === "user" ? JSON.stringify(tail) : ""
       const child = scopedStop && [...children].find(([name]) => requestText.includes(name))?.[1]
       const long = body.includes("让甲持续输出")
+      if (reviewWait && !long) return reviewQueueModel(payload.messages, join(tmp, "sample.txt"), showQuestion.promise)
       const measureB = (scopedStop ? !child && body.includes(txt) && !requestText.includes("排队的乙第二条") : body.includes(txt))
       if (measureB) {
         modelStartsB++
@@ -191,6 +197,13 @@ async function conversation(scenario: Scenario) {
           choices: [{ index: 0, delta, finish_reason }],
         }) +
         "\n\n"
+      if (scenario === "推理写入失败" && requestText.includes(txt)) {
+        return new Response(
+          chunk({ reasoning_content: "流式推理片段" }, null) + chunk({ content: "准备作答" }, null) +
+            chunk({}, "stop") + "data: [DONE]\n\n",
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      }
       const tool = (name: string, ...argumentsList: object[]) => new Response(
         chunk({ tool_calls: argumentsList.map((args, index) =>
           ({ index, id: `call_${name}_${index}`, type: "function", function: { name, arguments: JSON.stringify(args) } })) }, null) +
@@ -242,7 +255,7 @@ async function conversation(scenario: Scenario) {
     lsp: false,
     snapshot: false,
     ...(scopedStop && { permission: { "*": "allow" } }),
-    ...(approvalStop && { permission: { read: "ask" } }),
+    ...((approvalStop || reviewWait) && { permission: { read: "ask" } }),
     provider: {
       test: {
         name: "测试",
@@ -252,7 +265,7 @@ async function conversation(scenario: Scenario) {
       },
     },
   }
-  if (approvalStop) await Bun.write(join(tmp, "sample.txt"), "复审用本地样本")
+  if (approvalStop || reviewWait) await Bun.write(join(tmp, "sample.txt"), "复审用本地样本")
   const gate = join(tmp, "before-part.json")
   const preloader = join(tmp, "before-part.ts")
   const gateReached = join(tmp, "part-wait.txt")
@@ -497,8 +510,12 @@ async function conversation(scenario: Scenario) {
       return () => { submissionEvents.delete(listener) }
     },
     recordPermissionDirectory: () => undefined,
+    getPermissionDirectory: () => undefined,
+    clearPermissionDirectory: () => undefined,
     prunePermissionDirectories: () => undefined,
     recordQuestionDirectory: () => undefined,
+    getQuestionDirectory: () => undefined,
+    clearQuestionDirectory: () => undefined,
     pruneQuestionDirectories: () => undefined,
     getQuestionRevision: () => 0,
     recordMessageSessionId: () => undefined,
@@ -551,7 +568,8 @@ async function conversation(scenario: Scenario) {
         const event = unwrapSyncEvent(item.payload as Parameters<typeof unwrapSyncEvent>[0])
         if (event) for (const listener of submissionEvents) listener(event)
         if (event) queue.accept(event, tmp, () => undefined)
-        if (event && ["message.updated", "message.part.updated", "message.part.delta", "session.queue.changed", "session.status", "permission.asked"].includes(event.type))
+        if (event && (["message.updated", "message.part.updated", "message.part.delta", "session.queue.changed", "session.status", "session.error", "permission.asked"].includes(event.type) ||
+          (reviewWait && /^(question|suggestion|permission)\./.test(event.type))))
           host.handleEvent(event, tmp)
       }
     })()
@@ -600,6 +618,8 @@ async function conversation(scenario: Scenario) {
           await dispatch(m)
           if (m.type === "stopSubmission") storedStops++
         }
+        if (reviewWait && ["questionReply", "permissionResponse", "suggestionAccept", "suggestionDismiss"].includes(m.type))
+          await dispatch(m)
         if (m.type === "diagnostics.conversation") {
           traceEvents.push(...m.records)
           await service.handle(m, { directory: tmp, surfaceId: "sidebar", post: (message) => provider.postMessage(message) })
@@ -664,9 +684,59 @@ async function conversation(scenario: Scenario) {
       button = page.locator('[data-ui="qa-action-submit"]')
     await input.waitFor()
     const tab = (index: number) => page.getByRole("tab").nth(index)
+    if (reviewWait) {
+      await tab(1).click()
+      await verifyReviewQueue(page, client, idB, showQuestion.resolve)
+      return
+    }
     const read = () => readConversation(tmp, 0, Date.now(), AbortSignal.timeout(4000))
     const summaryFor = async (operation: string) =>
       conversationReports((await read()).records).find((report) => report.text.includes(operation))
+    if (scenario === "推理写入失败") {
+      await tab(1).click()
+      await expect(input).toBeEditable()
+      const db = new Database(join(tmp, "conversation.sqlite"))
+      const history = async () => (await client.session.messages({ sessionID: idB }, { throwOnError: true })).data
+      const users = async () => (await history()).filter(({ info }) => info.role === "user")
+      const parked = page.getByText("已暂存一份草稿", { exact: true })
+      try {
+        db.exec("PRAGMA busy_timeout = 3000")
+        db.exec(`CREATE TRIGGER fixture_part BEFORE INSERT ON part WHEN NEW.session_id = '${idB}' AND
+          ((json_extract(NEW.data,'$.type') = 'reasoning' AND length(json_extract(NEW.data,'$.text')) > 0) OR
+           (json_extract(NEW.data,'$.type') = 'text' AND json_extract(NEW.data,'$.text') = '继续'))
+          BEGIN SELECT RAISE(ABORT,'测试中的原始异常正文'); END`)
+        await input.fill(txt)
+        await button.click()
+        const alert = page.locator(".error-card-message").filter({ hasText: "SQLITE_CONSTRAINT" }).first()
+        await expect(alert).toBeVisible()
+        await expect(alert).not.toContainText("测试中的原始异常正文")
+        const initialCalls = modelStartsB
+        for (const expected of [2, 3]) {
+          await input.fill("继续")
+          await button.click()
+          await expect.poll(() => returned).toBe(expected)
+          const messageID = sends.at(-1)!.id
+          expect((await client.session.promptSubmission({ sessionID: idB, messageID })).data)
+            .toEqual({ state: "failed", saved: false })
+          await expect(input).toHaveValue("继续")
+          expect(await users()).toHaveLength(1)
+          expect(modelStartsB).toBe(initialCalls)
+          await expect(parked).toHaveCount(0)
+        }
+        db.exec("DROP TRIGGER fixture_part")
+        releaseB.resolve()
+        await button.click()
+        await expect.poll(async () => (await history()).filter(({ info }) =>
+          info.role === "assistant" && info.parentID === sends.at(-1)!.id && info.finish === "stop").length).toBe(1)
+        expect(await users()).toHaveLength(2)
+        expect(modelStartsB).toBe(initialCalls + 1)
+        await expect(input).toHaveValue("")
+        await expect(parked).toHaveCount(0)
+      } finally {
+        db.close()
+      }
+      return
+    }
     if (scopedStop || approvalStop) {
       const history = async (sessionID = idB) =>
         (await client.session.messages({ sessionID }, { throwOnError: true })).data
@@ -1504,6 +1574,7 @@ async function conversation(scenario: Scenario) {
     throw e
   } finally {
     for (const child of children.values()) child.release.resolve()
+    showQuestion.resolve()
     releaseA.resolve()
     releaseB.resolve()
     releaseCreation.resolve()

@@ -113,7 +113,7 @@ test("侧栏原生私聊图标位于历史和定时任务之间，企业账户�
     "chipmate.v2.sidebarTitle.chipmateClawOpen",
     "chipmate.v2.sidebarTitle.marketplaceButtonClicked",
     "chipmate.v2.sidebarTitle.settingsButtonClicked",
-    "chipmate.v2.openInTab",
+    "chipmate.v2.sidebarTitle.openInTab",
     ENTERPRISE_ACCOUNT_COMMAND,
   ])
   expect(toolbar.filter((item) => item.when !== sidebar).map((item) => item.when)).toEqual([

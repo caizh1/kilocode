@@ -149,6 +149,12 @@
 }
 .chat-view[data-ui="qa-shell"]
   .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
+  .prompt-input-tools {
+  min-height: 24px;
+  padding-block-end: 4px;
+}
+.chat-view--side.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-ui="qa-composer"][data-compact-tools]
   .prompt-prediction-hint {
   display: flex;
   flex: 0 0 24px;

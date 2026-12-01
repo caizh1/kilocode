@@ -18,6 +18,7 @@ export type ColleagueThread = Colleague & {
 
 export type ColleagueMessage = {
   id: number
+  image?: boolean
   mine: boolean
   request: string
   kind: "text" | "share"
@@ -57,7 +58,8 @@ export type ColleagueRequest = { type: "colleagueRequest"; id: string } & (
   | { action: "contacts"; query: string }
   | { action: "messages"; peer: string; after?: number; before?: number }
   | { action: "read"; peer: string; through: number }
-  | { action: "send"; peer: string; request: string; text: string }
+  | { action: "send"; peer: string; request: string; text: string; image?: string }
+  | { action: "image"; messageID: number }
   | { action: "prepare"; sessionID: string }
   | { action: "share"; peer: string; draft: string }
   | { action: "page"; archive: string; cursor: ColleagueCursor; mode?: "sections" | "last" }

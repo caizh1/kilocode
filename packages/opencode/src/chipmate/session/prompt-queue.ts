@@ -4,6 +4,8 @@ import { Effect } from "effect"
 import { MessageV2 } from "@/session/message-v2"
 import { MessageID, SessionID } from "@/session/schema"
 import { ChipMateSession } from "@/chipmate/session"
+import { isScheduledTurn } from "../scheduler/execution"
+import { Suggestion } from "../suggestion"
 
 type Slot = {
   readonly seq: number
@@ -109,6 +111,11 @@ export namespace ChipMateSessionPromptQueue {
   // current queue state (including empty) to a resubscribing client.
   export function snapshot(sessionID: SessionID): MessageID[] {
     return [...(waiting.get(sessionID) ?? [])]
+  }
+
+  /** 前一轮开始以前就已入队的用户消息，也能跳过这一轮末尾的可选建议。 */
+  export function hasWaitingInput(sessionID: SessionID) {
+    return waiting.get(sessionID)?.some((id) => !isScheduledTurn(sessionID, id)) ?? false
   }
 
   // Emit session.queue.changed when the waiting set
@@ -340,6 +347,7 @@ export namespace ChipMateSessionPromptQueue {
           const list = waiting.get(sessionID) ?? []
           publishIfChanged(sessionID, [...list, target])
         }
+        if (!isScheduledTurn(sessionID, target)) Suggestion.dismissOptional(sessionID)
         return { seq: mine, version: version(sessionID), target, previous, done, tail } satisfies Slot
       }),
       (slot) =>

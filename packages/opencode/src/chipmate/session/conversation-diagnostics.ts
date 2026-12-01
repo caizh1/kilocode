@@ -59,6 +59,9 @@ export function conversationDiagnostic(stage: string, input: {
   hasText?: boolean
   role?: "user" | "assistant"
   result?: string
+  phase?: string
+  name?: string
+  code?: string
 }) {
   const salt = process.env.CHIPMATE_DIAGNOSTICS_SALT
   if (!salt) return
@@ -72,5 +75,6 @@ export function conversationDiagnostic(stage: string, input: {
     rootSessionID: hash(input.rootSessionID), parentSessionID: hash(input.parentSessionID),
     elapsed: input.elapsed === undefined ? undefined : Math.round(input.elapsed),
     count: input.count, partCount: input.partCount, attempt: input.attempt, hasText: input.hasText, role: input.role, result: input.result,
+    phase: input.phase, name: input.name, code: input.code,
   })
 }

@@ -23,6 +23,8 @@ import { AgentRequirements } from "./AgentRequirements"
 import { PromptInput } from "./PromptInput"
 import { PermissionDock } from "./PermissionDock"
 import { PermissionDialogController } from "./PermissionDialogController"
+import { describePatterns, resolveLabel } from "./permission-dock-utils"
+import { activeQuestionTab, tr } from "./question-dock-utils"
 import { editPermission, permissionPresentation } from "./permission-presentation"
 import { StartupErrorBanner } from "./StartupErrorBanner"
 import { SessionTabStrip } from "./SessionTabStrip"
@@ -78,6 +80,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const id = () => session.currentSessionID()
   const [preparingSide, setPreparingSide] = createSignal<{ parent?: string; error?: string }>()
   const boundSideParent = createMemo(() => session.sessions().find((item) => item.id === id())?.sideChatParent)
+  const activitySessionID = () => boundSideParent() && id()
   const sideParent = () => boundSideParent() ?? preparingSide()?.parent
   const parentTitle = () => session.sessions().find(item => item.id === boundSideParent())?.title ?? language.t("chat.side.parentFallback")
   const canPredict = () => isSidebar() || (surface.kind() === "main-editor" && !worktreeMode && !!boundSideParent())
@@ -138,11 +141,24 @@ export const ChatView: Component<ChatViewProps> = (props) => {
   const standaloneQuestions = createMemo(() => familyQuestions().filter((q) => !q.tool))
   const standaloneSuggestions = createMemo(() => familySuggestions().filter((s) => !s.tool))
   const permissionRequest = () => familyPermissions().find((p) => p.sessionID === id()) ?? familyPermissions()[0]
-  // Questions and suggestions do not block input; permissions and agent requirements do.
-  // Pending questions and suggestions are auto-dismissed in sendMessage/sendCommand.
-  const blocked = () => isPromptBlocked(familyPermissions().length) || (!readonly() && requirements.blocked())
+  // 审批阻止当前操作。普通消息仍可入队，只有必需配置会阻止提交。
+  const composerBlocked = () => !readonly() && requirements.blocked()
+  const blocked = () => isPromptBlocked(familyPermissions().length) || composerBlocked()
   const requirementReason = () =>
-    !readonly() && requirements.blocked() ? language.t("agentRequirements.prompt.blocked") : undefined
+    composerBlocked() ? language.t("agentRequirements.prompt.blocked") : undefined
+  const waitReason = createMemo(() => {
+    const permission = permissionRequest()
+    if (permission) {
+      const detail = describePatterns(permission.toolName, permission.patterns, language.t)
+      const operation = detail?.kind === "single" ? detail.text : resolveLabel(permission.toolName, language.t)
+      return language.t("session.wait.permission", { operation })
+    }
+    const request = familyQuestions().find((q) => q.sessionID === id()) ?? familyQuestions()[0]
+    if (!request) return
+    const question = request.questions[activeQuestionTab(request.id)]
+    const text = question && tr(language.t, question.questionKey, question.question)
+    return text ? language.t("session.wait.question", { question: text }) : language.t("session.wait.answers")
+  })
   // Session is busy only because a suggestion tool call is pending — prompt should behave as idle
   const suggesting = () => isSuggesting(blocked(), familySuggestions().length)
   // Session is busy only because a question tool call is pending — prompt should behave as idle
@@ -481,7 +497,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
             "has-side-chat-rail": !!sideAvailable(),
             "has-side-activity": !!boundSideParent(),
           }} data-ui="qa-conversation">
-            <Show when={boundSideParent() && id()} keyed>
+            <Show when={activitySessionID()} keyed>
               {sessionID => (
                 <SideActivity sessionID={sessionID} parentTitle={parentTitle()}>
                   <TaskHeader active={props.active} readonly={readonly()} navigation={!readonly()} />
@@ -545,6 +561,14 @@ export const ChatView: Component<ChatViewProps> = (props) => {
 
           <Show when={dock()}>
             <div class="chat-input" data-ui="qa-dock">
+              <Show when={!readonly() && waitReason()}>
+                {(reason) => (
+                  <div class="chat-wait-reason" data-ui="qa-wait-reason" role="status">
+                    <span title={reason()}>{reason()}</span>
+                    <Show when={session.queue(id())?.queued.length}>{language.t("session.wait.queued")}</Show>
+                  </div>
+                )}
+              </Show>
               <PermissionDialogController
                 request={() => (readonly() ? undefined : highRiskPermission())}
                 responding={(permissionId) => session.respondingPermissions().has(permissionId)}
@@ -577,7 +601,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
                 <PromptInput
                   sideChat={!!boundSideParent()}
                   predictionEnabled={canPredict()}
-                  blocked={blocked}
+                  blocked={composerBlocked}
                   blockedReason={requirementReason}
                   suggesting={suggesting}
                   questioning={questioning}

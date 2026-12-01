@@ -7,6 +7,7 @@ import { lastUserAgent } from "@/chipmate/session/history-metadata" // chipmate_
 import { runInEditor, canAnswerInEditor, requireEditorClient, canCancelInEditor, editorOwner } from "@/chipmate/editor-ownership" // chipmate_change
 import { Image } from "@/image/image" // chipmate_change - classify user image validation defects
 import { busyMessage, isBusy } from "@/chipmate/database/sqlite-error" // chipmate_change
+import { ProviderStateError } from "@opencode-ai/core/chipmate/diagnostics/errors" // chipmate_change
 import { ChipMateSessionHttpApi } from "@/chipmate/server/httpapi/session-fork" // chipmate_change
 import { BlockedError as AgentRequirementError } from "@/chipmate/agent-requirements" // chipmate_change
 import { ChipMateSessionPromptQueue } from "@/chipmate/session/prompt-queue" // chipmate_change
@@ -428,7 +429,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
             ? error.toObject()
             : busy
               ? new NamedError.Unknown({ message: busyMessage }).toObject()
-              : new NamedError.Unknown({ message: Cause.pretty(cause) }).toObject(),
+              : new NamedError.Unknown({ message: ProviderStateError.publicMessage(error) ?? Cause.pretty(cause) }).toObject(),
         })
       }).pipe(Effect.asVoid)
       const request = yield* HttpServerRequest.HttpServerRequest

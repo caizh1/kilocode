@@ -196,7 +196,7 @@ export const layer = Layer.effect(
     const commands = yield* Command.Service
     const config = yield* Config.Service
     const permission = yield* Permission.Service
-    const question = yield* Question.Service // chipmate_change - dismiss superseded pending questions through the shared service
+    const question = yield* Question.Service // chipmate_change
     const fsys = yield* FSUtil.Service
     const mcp = yield* MCP.Service
     const lsp = yield* LSP.Service
@@ -1553,14 +1553,9 @@ export const layer = Layer.effect(
           // chipmate_change end
         }
 
-        // chipmate_change start - 排队只在轮到执行时清理旧交互，不得取消当前任务的提问。
-        const dismiss = Effect.gen(function* () {
-          if (isScheduledTurn(input.sessionID, ChipMateSessionPromptQueue.active(input.sessionID))) return // chipmate_change
-          yield* Effect.promise(() => Suggestion.dismissAll(input.sessionID)).pipe(Effect.orDie)
-          yield* question.dismissAll(input.sessionID)
-        })
+        // chipmate_change start - 只保存的输入不经过队列，也只能跳过可选建议。
         if (input.noReply === true) {
-          yield* dismiss
+          if (!isScheduledTurn(input.sessionID, message.info.id)) Suggestion.dismissOptional(input.sessionID)
           return message
         }
         // Queue tails and runner fibers can resume outside the HTTP request's
@@ -1576,7 +1571,6 @@ export const layer = Layer.effect(
                 return message
               }
               if (delivery) yield* acknowledge("started", message.info.id)
-              yield* dismiss
               if (submission && !(yield* submission.claimDispatch)) {
                 if (yield* submission.stopRequested) yield* submission.stopped
                 return message

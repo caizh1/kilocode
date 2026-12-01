@@ -329,6 +329,8 @@ export const QuestionDock: Component<{ request: QuestionRequest }> = (props) => 
     if (store.collapsed || store.editing || confirm()) return
     requestAnimationFrame(() => {
       if (!document.hasFocus()) return
+      const focused = document.activeElement
+      if (focused instanceof HTMLTextAreaElement && focused.matches(".prompt-input") && focused.value) return
       const btn = root?.querySelector<HTMLButtonElement>("button[data-slot='question-option']:not(:disabled)")
       btn?.focus({ preventScroll: true })
     })

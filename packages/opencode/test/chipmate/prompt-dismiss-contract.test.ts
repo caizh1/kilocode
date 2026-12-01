@@ -1,52 +1,95 @@
-/**
- * Contract test for prompt.ts ChipMate-specific invariants.
- *
- * prompt.ts is a shared upstream file. The ChipMate-specific "new prompt unblocks
- * pending suggestions/questions then enqueues without cancelling the in-flight
- * stream" behaviour lives inside a chipmate_change block. An upstream merge
- * that restructures the prompt handling could silently remove these calls —
- * this test catches that.
- */
+import { expect, test } from "bun:test"
+import { Effect } from "effect"
+import { markTurn, releaseTurn } from "../../src/chipmate/scheduler/execution"
+import { ChipMateSessionPromptQueue as Queue } from "../../src/chipmate/session/prompt-queue"
+import { Suggestion } from "../../src/chipmate/suggestion"
+import { MessageID, SessionID } from "../../src/session/schema"
+import { provideTestInstance, tmpdir } from "../fixture/fixture"
 
-import { describe, test, expect } from "bun:test"
-import fs from "node:fs"
-import path from "node:path"
-
-const PROMPT_FILE = path.resolve(import.meta.dir, "../../src/session/prompt.ts")
-
-describe("prompt.ts ChipMate-specific invariants", () => {
-  test("imports Suggestion from chipmate/suggestion", () => {
-    const content = fs.readFileSync(PROMPT_FILE, "utf-8")
-    expect(content).toMatch(/import\s*\{[^}]*Suggestion[^}]*\}\s*from\s*["']@\/chipmate\/suggestion["']/)
+function offer(sessionID: SessionID, blocking?: boolean, signal?: AbortSignal) {
+  return Suggestion.show({
+    sessionID, blocking, signal, text: "审查改动", actions: [{ label: "审查", prompt: "/review uncommitted" }],
+  }).then((action) => action.label, (error: unknown) => {
+    if (error instanceof Suggestion.DismissedError) return "已跳过"
+    throw error
   })
+}
 
-  test("imports Question from the question module", () => {
-    const content = fs.readFileSync(PROMPT_FILE, "utf-8")
-    expect(content).toMatch(/import\s*\{[^}]*Question[^}]*\}\s*from\s*["']@\/question["']/)
-  })
+test("新消息只跳过本会话的可选建议，过期的点击不能启动审查", async () => {
+  await using tmp = await tmpdir({ git: true })
+  const current = SessionID.descending()
+  const other = SessionID.descending()
+  const pending = await provideTestInstance({ directory: tmp.path, fn: async () => {
+    return { optional: offer(current, false), required: offer(current, true), legacy: offer(current), other: offer(other, false) }
+  } })
+  try {
+    const requests = await Suggestion.list()
+    const optional = requests.find((item) => item.sessionID === current && item.blocking === false)!
+    await Effect.runPromise(Queue.enqueue(current, MessageID.ascending(), Effect.void, Effect.void))
+    expect(await pending.optional).toBe("已跳过")
+    expect(await Suggestion.accept({ requestID: optional.id, index: 0 })).toBe(false)
+    const rest = (await Suggestion.list()).filter((item) => item.sessionID === current || item.sessionID === other)
+    expect(rest).toHaveLength(3)
+    for (const item of rest) expect(await Suggestion.accept({ requestID: item.id, index: 0 })).toBe(true)
+    expect(await Promise.all([pending.required, pending.legacy, pending.other])).toEqual(["审查", "审查", "审查"])
+  } finally {
+    await Suggestion.dismissAll(current)
+    await Suggestion.dismissAll(other)
+  }
+})
 
-  test("calls Suggestion.dismissAll before restarting the session loop", () => {
-    const content = fs.readFileSync(PROMPT_FILE, "utf-8")
-    expect(content).toContain("Suggestion.dismissAll")
-  })
+test("后台调度不代表用户跳过建议，撤回排队消息后也不再跳过迟到的建议", async () => {
+  await using tmp = await tmpdir({ git: true })
+  const sid = SessionID.descending()
+  const active = Promise.withResolvers<void>()
+  const reserved = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const scheduled = MessageID.ascending()
+  const human = MessageID.ascending()
+  const tasks: Promise<unknown>[] = []
+  try {
+    const first = Effect.sync(() => active.resolve()).pipe(Effect.andThen(Effect.promise(() => finish.promise)))
+    tasks.push(Effect.runPromise(Queue.enqueue(sid, MessageID.ascending(), first, Effect.void)))
+    await active.promise
+    const offered = await provideTestInstance({ directory: tmp.path, fn: async () => ({ answer: offer(sid, false) }) })
+    markTurn(sid, scheduled)
+    tasks.push(Effect.runPromise(Queue.enqueue(sid, scheduled, Effect.void, Effect.void, Effect.sync(() => reserved.resolve()))))
+    await reserved.promise
+    expect(Queue.hasWaitingInput(sid)).toBe(false)
+    expect((await Suggestion.list()).some((item) => item.sessionID === sid)).toBe(true)
 
-  test("enqueue reserves the follow-up before dismissing blockers, without cancelling the in-flight fiber", () => {
-    const content = fs.readFileSync(PROMPT_FILE, "utf-8")
-    // Register the queued follow-up before dismissing blockers so the old turn
-    // observes hasFollowup when the question resumes. The enqueue reservation
-    // runs both dismissals before waiting for the prior queue tail.
-    const block = content.match(
-      /chipmate_change start[^\n]*register the queued follow-up[\s\S]*?Suggestion\.dismissAll[\s\S]*?question\.dismissAll[\s\S]*?ChipMateSessionPromptQueue\.enqueue\([\s\S]*?dismiss/,
-    )
-    expect(block).not.toBeNull()
-    expect(content).not.toMatch(/state\.cancel\(input\.sessionID\)/)
-  })
+    const waiting = Promise.withResolvers<void>()
+    tasks.push(Effect.runPromise(Queue.enqueue(sid, human, Effect.void, Effect.void, Effect.sync(() => waiting.resolve()))))
+    await waiting.promise
+    expect(await offered.answer).toBe("已跳过")
+    expect(Queue.hasWaitingInput(sid)).toBe(true)
+    expect(await Effect.runPromise(Queue.drop(sid, human))).toBe(true)
+    expect(Queue.hasWaitingInput(sid)).toBe(false)
+  } finally {
+    finish.resolve()
+    await Promise.all(tasks)
+    releaseTurn(sid)
+    await Suggestion.dismissAll(sid)
+  }
+})
 
-  test("runLoop breaks out between LLM steps when a newer prompt was enqueued", () => {
-    const content = fs.readFileSync(PROMPT_FILE, "utf-8")
-    // hasFollowup has to be checked inside runLoop so the current handle.process
-    // finishes naturally (tokens + inline tool calls) and the next LLM step is
-    // skipped when a follow-up is already queued.
-    expect(content).toContain("ChipMateSessionPromptQueue.hasFollowup(sessionID)")
-  })
+test("中断已显示或尚未显示的建议，只关闭该请求", async () => {
+  await using tmp = await tmpdir({ git: true })
+  const sid = SessionID.descending()
+  await provideTestInstance({ directory: tmp.path, fn: async () => {
+    const controller = new AbortController()
+    const first = offer(sid, false, controller.signal)
+    const second = offer(sid, false)
+    try {
+      controller.abort()
+      expect(await first).toBe("已跳过")
+      expect(await offer(sid, false, controller.signal)).toBe("已跳过")
+      const requests = (await Suggestion.list()).filter((item) => item.sessionID === sid)
+      expect(requests).toHaveLength(1)
+      expect(await Suggestion.accept({ requestID: requests[0]!.id, index: 0 })).toBe(true)
+      expect(await second).toBe("审查")
+    } finally {
+      await Suggestion.dismissAll(sid)
+    }
+  } })
 })

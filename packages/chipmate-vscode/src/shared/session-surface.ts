@@ -19,6 +19,16 @@ export type SessionSurfaceCredential = {
   token: SessionOwnershipToken
 }
 
+export type DraftReceiptIdentity = SessionSurfaceCredential & {
+  clientSeq: number
+  operationId: string
+  draftKind: DraftTraceKind
+}
+
+export function sameSessionOwner(left: SessionOwnershipToken | undefined, right: SessionOwnershipToken | undefined) {
+  return !!left && !!right && left.generation === right.generation && left.surfaceId === right.surfaceId && left.epoch === right.epoch
+}
+
 export type SessionSurfaceMutationRejectionReason =
   | "target-mismatch"
   | "invalid-token"
@@ -143,6 +153,7 @@ export type SessionSurfaceWebviewMessage =
       observesWrite?: boolean
       token?: SessionOwnershipToken
     }
+  | ({ type: "sessionSurface.draft.check" } & DraftReceiptIdentity)
   | { type: "sessionSurface.draft.flushFailed"; key: SessionSurfaceKey }
   | { type: "sessionSurface.submission.restore"; key: SessionSurfaceKey; messageID: string; revision: number; operationId: string; token?: SessionOwnershipToken }
   | { type: "sessionSurface.submission.abandon"; key: SessionSurfaceKey; messageID: string; token?: SessionOwnershipToken }
@@ -166,6 +177,7 @@ export type SessionSurfaceExtensionMessage =
   | { type: "sessionSurface.select"; key: SessionSurfaceKey }
   | { type: "sessionSurface.draft.flushRequested"; key: SessionSurfaceKey }
   | { type: "sessionSurface.draft.snapshot"; draft: SessionSurfaceDraft }
+  | ({ type: "sessionSurface.draft.checked"; revision?: number } & DraftReceiptIdentity)
   | { type: "sessionSurface.draft.saving"; key: SessionSurfaceKey; clientSeq: number; operationId: string; draftKind: "write" }
   | { type: "sessionSurface.submissions"; key: SessionSurfaceKey; entries: SubmissionView[] }
   | { type: "sessionSurface.submissionResolved"; key: SessionSurfaceKey; messageID?: string; result: SubmissionResult }
@@ -175,6 +187,7 @@ export type SessionSurfaceExtensionMessage =
       key: SessionSurfaceKey
       clientSeq: number
       operationId?: string
+      token?: SessionOwnershipToken
       draftKind?: DraftTraceKind
       revision: number
     }

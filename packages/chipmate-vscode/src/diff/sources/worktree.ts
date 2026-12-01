@@ -18,6 +18,7 @@ export const WORKSPACE_DESCRIPTOR: DiffSourceDescriptor = {
 }
 
 export interface WorktreeDiffSourceOptions {
+  root?: string
   /**
    * When set, overrides the auto-resolved base branch. The HEAD side stays
    * the current branch — only the comparison target changes. Reset on dispose.
@@ -32,6 +33,7 @@ export interface WorktreeDiffSourceOptions {
  * extension host — no `chipmate serve` round-trip.
  */
 export function createWorktreeDiffSource(opts: WorktreeDiffSourceOptions = {}): DiffSource {
+  const directory = opts.root ?? getWorkspaceRoot()
   const output = vscode.window.createOutputChannel("ChipMate Diff: Workspace")
   const log = (...args: unknown[]) => appendOutput(output, "WorktreeDiffSource", ...args)
   const git = new GitOps({ log })
@@ -43,7 +45,7 @@ export function createWorktreeDiffSource(opts: WorktreeDiffSourceOptions = {}): 
   const resolveTarget = async (): Promise<DiffTarget | undefined> => {
     if (target) return target
     if (opts.baseBranchOverride) {
-      const root = getWorkspaceRoot()
+      const root = directory
       if (!root) {
         log("Local diff: no workspace root (override mode)")
         return
@@ -57,7 +59,7 @@ export function createWorktreeDiffSource(opts: WorktreeDiffSourceOptions = {}): 
         return target
       }
     }
-    target = await resolveLocalDiffTarget(git, log, getWorkspaceRoot())
+    target = await resolveLocalDiffTarget(git, log, directory)
     return target
   }
 

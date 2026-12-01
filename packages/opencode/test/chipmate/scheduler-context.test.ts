@@ -110,6 +110,8 @@ test("QA 绑定最新上下文，独立运行隔离，失效暂停及作用域�
   const requests: { messages: { role: string; content?: unknown }[]; tools?: { function: { name: string } }[] }[] = []
   let rateLimited = 0
   let limitScheduledCalls = false
+  let limitScheduledCompaction = false
+  let compactionRequests = 0
   let current: ScheduledTask | undefined
   const provider = Bun.serve({
     hostname: "127.0.0.1",
@@ -118,6 +120,16 @@ test("QA 绑定最新上下文，独立运行隔离，失效暂停及作用域�
       const body = await request.json()
       requests.push(body)
       const lastUser = body.messages.findLast((item: { role: string }) => item.role === "user")
+      const prompt = JSON.stringify(lastUser?.content) ?? ""
+      if (limitScheduledCompaction && prompt.includes("执行上下文检查")) {
+        return Response.json({ error: { code: "context_length_exceeded", message: "上下文超限" } }, { status: 400 })
+      }
+      if (limitScheduledCompaction && prompt.includes("anchored summary")) {
+        compactionRequests++
+        return Response.json({ error: { code: "rate_limit_exceeded", message: "模型限流" } }, {
+          status: 429, headers: { "retry-after-ms": "1" },
+        })
+      }
       if (limitScheduledCalls && JSON.stringify(lastUser?.content).includes("执行上下文检查")) {
         rateLimited++
         return Response.json({ error: { code: "rate_limit_exceeded", message: "模型限流" } }, {
@@ -246,6 +258,10 @@ test("QA 绑定最新上下文，独立运行隔离，失效暂停及作用域�
     expect(failed.sessionID).toBe(chat.id)
     expect(rateLimited).toBe(4)
     limitScheduledCalls = false
+    limitScheduledCompaction = true
+    expect((await execute(current!.id, "绑定会话自动压缩限流")).status).toBe("failed")
+    expect(compactionRequests).toBe(3)
+    limitScheduledCompaction = false
     await api(`/session/${chat.id}/summarize`, { ...model, auto: false })
     const compacted = await api(`/session/${chat.id}/message`)
     expect(compacted.some((item: { info: { summary?: boolean } }) => item.info.summary)).toBe(true)

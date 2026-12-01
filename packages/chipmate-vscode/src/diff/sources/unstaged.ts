@@ -45,12 +45,10 @@ function stamp(entry: FileEntry, before: string, after: string): FileEntry {
  * tracked files, plus untracked files (treated as fully-added). Read-only;
  * polls on the standard interval.
  */
-export function createUnstagedDiffSource(): DiffSource {
+export function createUnstagedDiffSource(directory = getWorkspaceRoot()): DiffSource {
   const output = vscode.window.createOutputChannel("ChipMate Diff: Unstaged")
   const log = (...args: unknown[]) => appendOutput(output, "UnstagedDiffSource", ...args)
   const git = new GitOps({ log })
-
-  const root = (): string | undefined => getWorkspaceRoot()
 
   const listTracked = async (dir: string): Promise<FileEntry[]> => {
     const [nameStatus, numstat, raw] = await Promise.all([
@@ -121,7 +119,7 @@ export function createUnstagedDiffSource(): DiffSource {
     descriptor: UNSTAGED_DESCRIPTOR,
 
     async fetch(): Promise<DiffSourceFetch> {
-      const dir = root()
+      const dir = directory
       if (!dir) {
         log("No workspace root")
         return { diffs: [] }
@@ -136,7 +134,7 @@ export function createUnstagedDiffSource(): DiffSource {
     },
 
     async fetchFile(file: string): Promise<DiffFile | null> {
-      const dir = root()
+      const dir = directory
       if (!dir || !file || !resolveInside(dir, file)) return null
 
       const entry = await fileEntry(git, dir, file, log)

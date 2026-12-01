@@ -154,6 +154,9 @@ type Posted = {
   type: string
   key?: Key
   clientSeq?: number
+  operationId?: string
+  draftKind?: "write" | "barrier"
+  token?: Token
   sessionSurfaceToken?: Token
   sessionID?: string
   sessionIDs?: string[]
@@ -161,6 +164,7 @@ type Posted = {
 }
 
 const draftSwitch = scenario.startsWith("draft-switch") || scenario === "rapid-switch-200"
+const receiptCheck = scenario === "commit-receipt" || scenario === "commit-original-receipt"
 const sidePendingRestored = scenario === "main-side-pending-restored"
 const restored = scenario === "restored" || scenario === "sidebar-stale-pinned" || draftSwitch || sidePendingRestored
 const restoredTab = sidePendingRestored ? "side-pending:work" : "session-a"
@@ -181,6 +185,7 @@ const empty = (id: string): DraftContent => ({
 })
 if (draftSwitch) serverDrafts.set("session:session-a", { revision: 1, content: empty("session-a") })
 let loaded = 0
+let verifiedWrite: Posted | undefined
 let cleared = 0
 let binding = 0
 
@@ -218,6 +223,30 @@ const api = {
       })
       return
     }
+    if (message.type === "sessionSurface.draft.check" && receiptCheck) {
+      assert(verifiedWrite?.operationId && verifiedWrite.token && message.token)
+      assert.equal(message.operationId, verifiedWrite.operationId)
+      assert.equal(message.clientSeq, verifiedWrite.clientSeq)
+      assert.deepEqual(message.token, verifiedWrite.token)
+      const reply = { ...message, type: "sessionSurface.draft.checked", revision: 3 }
+      queueMicrotask(() => {
+        if (scenario === "commit-original-receipt") {
+          const ack = { type: "sessionSurface.draft.ack", key: message.key, clientSeq: message.clientSeq, revision: 99 }
+          window.dispatchEvent(new window.MessageEvent("message", { data: ack }))
+          window.dispatchEvent(new window.MessageEvent("message", { data: { ...ack, draftKind: "write", operationId: "其他提交" } }))
+          window.dispatchEvent(new window.MessageEvent("message", { data: { ...ack, draftKind: "write", operationId: message.operationId, token: { ...message.token, epoch: -1 } } }))
+          window.dispatchEvent(new window.MessageEvent("message", { data: { ...ack, draftKind: "write", operationId: message.operationId, token: message.token, revision: 3 } }))
+          return
+        }
+        for (const wrong of [
+          { operationId: "其他请求" }, { draftKind: "barrier" }, { clientSeq: -1 },
+          { key: { kind: "session", id: "其他标签" } }, { token: { ...message.token, epoch: -1 } },
+        ]) window.dispatchEvent(new window.MessageEvent("message", { data: { ...reply, ...wrong, revision: 99 } }))
+        window.dispatchEvent(new window.MessageEvent("message", { data: reply }))
+        window.dispatchEvent(new window.MessageEvent("message", { data: reply }))
+      })
+      return
+    }
     if (message.type === "sessionSurface.draft.flush" && message.key && message.clientSeq !== undefined) {
       if (scenario === "draft-switch-timeout") return
       const key = message.key
@@ -245,6 +274,10 @@ const api = {
     )
       return
     if (scenario === "draft-switch-timeout") return
+    if (receiptCheck) {
+      verifiedWrite = message
+      return
+    }
     if (scenario === "commit-queued" || scenario === "commit-unconfirmed") {
       const reply = { key: message.key, clientSeq: message.clientSeq, operationId: "提交操作", draftKind: "write" }
       queueMicrotask(() => window.dispatchEvent(new window.MessageEvent("message", { data: { ...reply, operationId: scenario === "commit-queued" ? "提交操作" : "其他操作", type: "sessionSurface.draft.saving" } })))
@@ -470,7 +503,7 @@ const dispose = render(
     <VSCodeProvider>
       <ServerContext.Provider value={server as never}>
         <SessionContext.Provider value={session as never}>
-          <SessionSurfaceProvider ackTimeoutMs={scenario === "commit-queued" || scenario === "commit-unconfirmed" ? 100 : scenario === "draft-switch-timeout" ? 5 : undefined}>
+          <SessionSurfaceProvider ackTimeoutMs={receiptCheck ? 20 : scenario === "commit-queued" || scenario === "commit-unconfirmed" ? 100 : scenario === "draft-switch-timeout" ? 5 : undefined}>
             <LocalTabsProvider>
               <Probe />
             </LocalTabsProvider>
@@ -609,6 +642,15 @@ if (scenario === "sidebar-explicit-draft") {
   )
 }
 
+if (receiptCheck) {
+  bootstrap("sidebar")
+  await settle()
+  root.querySelector<HTMLButtonElement>("#commit")!.click()
+  for (let i = 0; i < 100 && root.dataset.commit === undefined; i++) await new Promise(resolve => setTimeout(resolve, 5))
+  assert.equal(root.dataset.commit, "ok:3", "旧窗口、错序号、错类型或重复回执错误推进了提交")
+  assert.equal(posted.filter(m => m.type === "sessionSurface.draft.check").length, 1)
+  assert.equal(posted.filter(m => m.type === "sessionSurface.draft.update" && m.operationId === "提交操作").length, 1)
+}
 if (scenario === "commit-ack" || scenario === "commit-rejected" || scenario === "commit-queued" || scenario === "commit-unconfirmed") {
   bootstrap("sidebar")
   await settle()
@@ -673,8 +715,9 @@ if (scenario === "draft-switch-clean-mirror") {
   assert.equal(probe().dataset.draftText, "", "A 会话初始空草稿异常")
 
   root.querySelector<HTMLButtonElement>("#switch-with-draft")?.click()
-  if (scenario === "draft-switch-timeout") await new Promise((resolve) => setTimeout(resolve, 20))
-  for (let index = 0; index < 30 && root.dataset.switched === undefined; index++) await Promise.resolve()
+  for (let index = 0; index < 100 && root.dataset.switched === undefined; index++) {
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
 
   if (
     scenario === "draft-switch-rejected" ||

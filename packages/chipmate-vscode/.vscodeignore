@@ -54,3 +54,6 @@ bin/.cli-version
 
 # Include WAV assets used by extension-host notification playback
 !audio-wav/**
+
+capture/**
+!dist/desktop-capture.vsix

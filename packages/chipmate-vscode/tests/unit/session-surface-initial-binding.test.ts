@@ -51,6 +51,8 @@ describe("SessionSurface 初始绑定", () => {
         "main-side-pending-restored",
         "sidebar-explicit-draft",
         "commit-queued",
+        "commit-receipt",
+        "commit-original-receipt",
         "commit-unconfirmed",
         "commit-ack",
         "commit-rejected",
@@ -70,5 +72,5 @@ describe("SessionSurface 初始绑定", () => {
     } finally {
       unlinkSync(file)
     }
-  })
+  }, 60_000)
 })

@@ -108,7 +108,8 @@ function setup(active = false, agentReady = true, tabActive = false) {
     size: 0,
   })
 
-  registerCodeActions(context, provider as never, agent as never, () => (tabActive ? (tab as never) : undefined))
+  if (active || tabActive) focusChatSurface((active ? agent : tab) as never)
+  registerCodeActions(context, provider as never, agent as never)
 
   return { commands, events, executed, posts, waits, provider, agent, tab }
 }

@@ -1,25 +1,24 @@
-import { registerEnterpriseCommand } from "../enterprise-login"
+import { chatCommand, chatKey, focusedChatSurface } from "./focused-surface"
 import * as vscode from "vscode"
 import type { ChipMateProvider } from "../../ChipMateProvider"
-import type { AgentManagerProvider } from "../../agent-manager/AgentManagerProvider"
 import { createPrompt } from "./support-prompt"
 import { getTerminalContents } from "../terminal/context"
 
 export function registerTerminalActions(
   context: vscode.ExtensionContext,
   provider: ChipMateProvider,
-  agentManager?: AgentManagerProvider,
 ): void {
-  const target = () => (agentManager?.isActive() ? agentManager : provider)
+  const target = () => focusedChatSurface() ?? provider
+  const register = chatCommand(target)
   const reveal = async () => {
     await vscode.commands.executeCommand("chipmate.v2.SidebarProvider.focus")
     await provider.waitForReady()
   }
 
   context.subscriptions.push(
-    registerEnterpriseCommand("chipmate.v2.terminalAddToContext", async (args: any) => {
+    register("chipmate.v2.terminalAddToContext", async (args: any) => {
       const view = target()
-      const session = view.getCurrentSessionId?.()
+      const session = chatKey(view)
       let content = args?.selection as string | undefined
       if (!content) {
         content = (await getTerminalContents(-1)).content
@@ -32,18 +31,17 @@ export function registerTerminalActions(
         terminalContent: content,
         userInput: "",
       })
-      if (target() !== view || view.getCurrentSessionId?.() !== session) return
-      if (view === provider) {
-        await reveal()
-        if (target() !== view || view.getCurrentSessionId?.() !== session) return
-      }
+      if (target() !== view || chatKey(view) !== session) return
+      if (view === provider) await reveal()
+      else if ((await view.waitForReady()) === false) return
+      if (target() !== view || chatKey(view) !== session) return
       view.postMessage({ type: "appendChatBoxMessage", text: prompt })
       view.postMessage({ type: "action", action: "focusInput" })
     }),
 
-    registerEnterpriseCommand("chipmate.v2.terminalFixCommand", async (args: any) => {
+    register("chipmate.v2.terminalFixCommand", async (args: any) => {
       const view = target()
-      const session = view.getCurrentSessionId?.()
+      const session = chatKey(view)
       let content = args?.selection as string | undefined
       if (!content) {
         content = (await getTerminalContents(1)).content
@@ -56,17 +54,16 @@ export function registerTerminalActions(
         terminalContent: content,
         userInput: "",
       })
-      if (target() !== view || view.getCurrentSessionId?.() !== session) return
-      if (view === provider) {
-        await reveal()
-        if (target() !== view || view.getCurrentSessionId?.() !== session) return
-      }
+      if (target() !== view || chatKey(view) !== session) return
+      if (view === provider) await reveal()
+      else if ((await view.waitForReady()) === false) return
+      if (target() !== view || chatKey(view) !== session) return
       view.postMessage({ type: "triggerTask", text: prompt })
     }),
 
-    registerEnterpriseCommand("chipmate.v2.terminalExplainCommand", async (args: any) => {
+    register("chipmate.v2.terminalExplainCommand", async (args: any) => {
       const view = target()
-      const session = view.getCurrentSessionId?.()
+      const session = chatKey(view)
       let content = args?.selection as string | undefined
       if (!content) {
         content = (await getTerminalContents(1)).content
@@ -79,11 +76,10 @@ export function registerTerminalActions(
         terminalContent: content,
         userInput: "",
       })
-      if (target() !== view || view.getCurrentSessionId?.() !== session) return
-      if (view === provider) {
-        await reveal()
-        if (target() !== view || view.getCurrentSessionId?.() !== session) return
-      }
+      if (target() !== view || chatKey(view) !== session) return
+      if (view === provider) await reveal()
+      else if ((await view.waitForReady()) === false) return
+      if (target() !== view || chatKey(view) !== session) return
       view.postMessage({ type: "triggerTask", text: prompt })
     }),
   )

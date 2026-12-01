@@ -1,5 +1,4 @@
-import { registerEnterpriseCommand } from "../enterprise-login"
-import { focusedChatSurface, clearChatSurface } from "./focused-surface"
+import { chatCommand, chatKey, focusedChatSurface } from "./focused-surface"
 import * as vscode from "vscode"
 import type { ChipMateProvider } from "../../ChipMateProvider"
 import type { AgentManagerProvider } from "../../agent-manager/AgentManagerProvider"
@@ -38,10 +37,10 @@ export function registerCodeActions(
   context: vscode.ExtensionContext,
   provider: ChipMateProvider,
   agentManager?: AgentManagerProvider,
-  activeTabProvider?: () => ChipMateProvider | undefined,
 ): void {
   const target = () =>
-    focusedChatSurface() ?? (agentManager?.isActive() ? agentManager : (activeTabProvider?.() ?? provider))
+    focusedChatSurface() ?? provider
+  const register = chatCommand(target)
   const reveal = async () => {
     await vscode.commands.executeCommand("chipmate.v2.SidebarProvider.focus")
     await provider.waitForReady()
@@ -71,10 +70,7 @@ export function registerCodeActions(
   }
 
   context.subscriptions.push(
-    vscode.window.onDidChangeActiveTextEditor((editor) => {
-      if (editor) clearChatSurface()
-    }),
-    registerEnterpriseCommand("chipmate.v2.explainCode", async () => {
+    register("chipmate.v2.explainCode", async () => {
       const ctx = getEditorContext()
       if (!ctx) return
       const prompt = createPrompt("EXPLAIN", {
@@ -84,11 +80,13 @@ export function registerCodeActions(
         selectedText: ctx.selectedText,
         userInput: "",
       })
-      await reveal()
-      provider.postMessage({ type: "triggerTask", text: prompt })
+      const view = target()
+      const session = chatKey(view)
+      if (!(await revealTarget(view)) || session !== chatKey(view)) return
+      view.postMessage({ type: "triggerTask", text: prompt })
     }),
 
-    registerEnterpriseCommand("chipmate.v2.fixCode", async () => {
+    register("chipmate.v2.fixCode", async () => {
       const ctx = getEditorContext()
       if (!ctx) return
       const prompt = createPrompt("FIX", {
@@ -99,11 +97,13 @@ export function registerCodeActions(
         diagnostics: ctx.diagnostics,
         userInput: "",
       })
-      await reveal()
-      provider.postMessage({ type: "triggerTask", text: prompt })
+      const view = target()
+      const session = chatKey(view)
+      if (!(await revealTarget(view)) || session !== chatKey(view)) return
+      view.postMessage({ type: "triggerTask", text: prompt })
     }),
 
-    registerEnterpriseCommand("chipmate.v2.improveCode", async () => {
+    register("chipmate.v2.improveCode", async () => {
       const ctx = getEditorContext()
       if (!ctx) return
       const prompt = createPrompt("IMPROVE", {
@@ -113,11 +113,13 @@ export function registerCodeActions(
         selectedText: ctx.selectedText,
         userInput: "",
       })
-      await reveal()
-      provider.postMessage({ type: "triggerTask", text: prompt })
+      const view = target()
+      const session = chatKey(view)
+      if (!(await revealTarget(view)) || session !== chatKey(view)) return
+      view.postMessage({ type: "triggerTask", text: prompt })
     }),
 
-    registerEnterpriseCommand("chipmate.v2.addToContext", async () => {
+    register("chipmate.v2.addToContext", async () => {
       const ctx = getEditorContext()
       if (!ctx) return
       const folder = vscode.workspace.getWorkspaceFolder(ctx.uri)
@@ -128,27 +130,37 @@ export function registerCodeActions(
         selectedText: ctx.selectedText,
       })
       const view = target()
-      if (!(await revealTarget(view))) return
+      const session = chatKey(view)
+      if (!(await revealTarget(view)) || session !== chatKey(view)) return
       view.postMessage({ type: "appendChatBoxMessage", text: prompt, workspaceFolder: folder?.uri.fsPath })
     }),
 
-    registerEnterpriseCommand(
+    register(
       "chipmate.v2.addExplorerPathsToQa",
       async (resource?: vscode.Uri, selected?: vscode.Uri[]) => {
+        const view = target()
+        const session = chatKey(view)
         const paths = await references(resource, selected)
         if (paths.length === 0) {
           void vscode.window.showInformationMessage("未找到可引用的工作区文件或文件夹。")
           return
         }
-        const view = target()
-        if (!(await revealTarget(view))) return
+        if (!(await revealTarget(view)) || session !== chatKey(view)) return
         view.postMessage({ type: "appendChatBoxMessage", text: paths.map(inline).join("\n") })
       },
     ),
 
-    registerEnterpriseCommand("chipmate.v2.focusChatInput", async () => {
+    register("chipmate.v2.captureDesktop", async () => {
       const view = target()
-      if (!(await revealTarget(view))) return
+      const session = chatKey(view)
+      if (!(await revealTarget(view)) || session !== chatKey(view)) return
+      view.postMessage({ type: "captureShortcut" })
+    }),
+
+    register("chipmate.v2.focusChatInput", async () => {
+      const view = target()
+      const session = chatKey(view)
+      if (!(await revealTarget(view)) || session !== chatKey(view)) return
       view.postMessage({ type: "action", action: "focusInput" })
     }),
 
@@ -158,9 +170,10 @@ export function registerCodeActions(
     // focus; invoking straight from the palette sidesteps that path
     // entirely, the same way terminalAddToContext etc. do. Toggles: the
     // webview closes the search bar itself if it's already open.
-    registerEnterpriseCommand("chipmate.v2.toggleChatSearch", async () => {
+    register("chipmate.v2.toggleChatSearch", async () => {
       const view = target()
-      if (!(await revealTarget(view))) return
+      const session = chatKey(view)
+      if (!(await revealTarget(view)) || session !== chatKey(view)) return
       view.postMessage({ type: "action", action: "focusSearch" })
     }),
   )

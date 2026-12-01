@@ -4,6 +4,7 @@ const evidence = path.resolve(import.meta.dirname, "../../../.runtime/header-red
 async function load(page: Page, width = 640, theme = "dark-modern") {
   await page.setViewportSize({ width, height: 900 })
   await page.addInitScript(() => {
+    if ("headerRequests" in window) return
     Object.assign(window, { headerRequests: [] })
     window.addEventListener("headerHostRequest", (event) =>
       (window as unknown as { headerRequests: unknown[] }).headerRequests.push((event as CustomEvent).detail),
@@ -228,6 +229,91 @@ test("Tab 接受位置稳定，键盘接受后仅发送一次", async ({ page })
   )
   await expect(page.getByTestId("header-design")).toHaveAttribute("data-send-count", "1")
 })
+test("Windows 截图按钮与 Tab 接受分列，模型选择器不受挤压", async ({ page }, testInfo) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", { value: "Windows" }))
+  const composer = page.locator('[data-ui="qa-composer"]')
+  const editor = composer.locator('[data-ui="qa-composer-input"]')
+  const tools = editor.locator(".prompt-input-tools")
+  const capture = composer.getByRole("button", { name: "截图并标注", exact: true })
+  const hint = editor.locator(".prompt-prediction-hint")
+  const input = editor.locator("textarea")
+
+  for (const { width, theme, zoom } of [
+    { width: 300, theme: "dark-modern", zoom: 1 },
+    { width: 420, theme: "light-modern", zoom: 1.25 },
+    { width: 200, theme: "hc-black", zoom: 1 },
+  ]) {
+    await load(page, width, theme)
+    await page.evaluate((value) => (document.documentElement.style.zoom = String(value)), zoom)
+    await state(page, { empty: true, longModel: true })
+    await expect(composer).toHaveAttribute("data-compact-tools", "true")
+    await expect(capture).toBeEnabled()
+    expect(await capture.evaluate((button) => !!button.closest('[data-ui="qa-composer-input"]'))).toBe(true)
+
+    const height = (await tools.boundingBox())!.height
+    await state(page, { predict: true })
+    await expect(hint).toHaveText("Tab接受")
+    await composer.scrollIntoViewIfNeeded()
+    await expect(capture).toBeInViewport()
+    await expect(hint).toBeInViewport()
+    const [editorBox, captureBox, hintBox] = await Promise.all([
+      editor.boundingBox(),
+      capture.boundingBox(),
+      hint.boundingBox(),
+    ])
+    expect((await tools.boundingBox())!.height).toBe(height)
+    const left = captureBox!.x - editorBox!.x
+    const right = editorBox!.x + editorBox!.width - hintBox!.x - hintBox!.width
+    expect(left).toBeGreaterThanOrEqual(0)
+    expect(left).toBeLessThanOrEqual(12 * zoom)
+    expect(right).toBeGreaterThanOrEqual(0)
+    expect(right).toBeLessThanOrEqual(12 * zoom)
+    expect(captureBox!.x + captureBox!.width).toBeLessThan(hintBox!.x)
+    expect(Math.abs(captureBox!.y + captureBox!.height / 2 - hintBox!.y - hintBox!.height / 2)).toBeLessThanOrEqual(1)
+    await expect(capture).not.toHaveCSS("position", "absolute")
+    await expect(capture.locator(".codicon")).not.toHaveCSS("position", "absolute")
+
+    const [withCapture, withoutCapture] = await capture.evaluate((button) => {
+      const model = button.closest('[data-ui="qa-composer"]')!.querySelector(".prompt-selector-trigger--model")!
+      const bounds = () => {
+        const { x, width } = model.getBoundingClientRect()
+        return { x, width }
+      }
+      const before = bounds()
+      const display = button.style.display
+      button.style.display = "none"
+      const after = bounds()
+      button.style.display = display
+      return [before, after]
+    })
+    expect(withCapture).toEqual(withoutCapture)
+
+    if (theme === "dark-modern") {
+      const proof = testInfo.outputPath("composer-layout.png")
+      await composer.screenshot({ path: proof, animations: "disabled" })
+      await testInfo.attach("composer-layout", { path: proof, contentType: "image/png" })
+    }
+    await input.focus()
+    await page.keyboard.press("Tab")
+    await expect(input).toHaveValue("请继续补充边界条件测试，并运行相关用例验证。")
+    await expect(input).toBeFocused()
+    await expect(hint).toHaveCount(0)
+    await page.keyboard.press("Tab")
+    await expect(capture).toBeFocused()
+    await expect(capture).toHaveCSS("outline-style", "solid")
+    await page.keyboard.press("Enter")
+    await expect(capture).toBeDisabled()
+    expect(
+      await page.evaluate(
+        () =>
+          (window as unknown as { headerRequests: { type: string }[] }).headerRequests.filter(
+            (request) => request.type === "captureDesktop",
+          ).length,
+      ),
+    ).toBe(1)
+  }
+})
+
 test("各主题和缩放等效宽度无溢出、按钮同排且图标处于正常流", async ({ page }) => {
   for (const theme of ["dark-modern", "light-modern", "hc-black"]) {
     for (const width of [200, 280, 320, 420, 640, 1024]) {

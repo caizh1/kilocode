@@ -52,6 +52,7 @@ export function bindAppearance(
     onDidChangeViewState?: vscode.Event<vscode.WebviewPanelOnDidChangeViewStateEvent>
     onDidChangeVisibility?: vscode.Event<void>
   },
+  chatAction?: (action: "new" | "history") => void,
 ) {
   const webview = owner.webview
   bindings.get(webview)?.dispose()
@@ -79,10 +80,14 @@ export function bindAppearance(
     if (message.type === "requestAppearance") notify()
     if (message.type !== "appearanceAction" || !message.action) return
     if (!Object.hasOwn(APPEARANCE_ACTIONS, message.action)) return
+    if (chatAction && (message.action === "new" || message.action === "history")) {
+      chatAction(message.action)
+      return
+    }
     const command = APPEARANCE_ACTIONS[message.action as keyof typeof APPEARANCE_ACTIONS]
     const view = "viewType" in owner ? owner.viewType : "sidebar"
     void vscode.commands
-      .executeCommand(command, ...(message.action === "new" ? [view] : []))
+      .executeCommand(command, ...(message.action === "new" || message.action === "history" ? [view] : []))
       .then(undefined, (error) => {
         console.warn("[ChipMate New] 皮肤导航执行失败：", error)
         void vscode.window.showErrorMessage("无法打开所选 ChipMate 页面，请重试。")

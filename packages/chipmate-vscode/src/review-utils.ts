@@ -36,8 +36,7 @@ export function openFileInEditor(
     .then(undefined, (err) => console.error(`[ChipMate New] ${prefix}: Failed to open file:`, uri.fsPath, err))
 }
 
-export function openWorkspaceRelativeFile(relativePath: string, line?: number, column?: number): void {
-  const root = getWorkspaceRoot()
+export function openWorkspaceRelativeFile(relativePath: string, line?: number, column?: number, root = getWorkspaceRoot()): void {
   if (!root) return
   const resolved = path.resolve(root, relativePath)
   if (!resolved.startsWith(root + path.sep) && resolved !== root) return

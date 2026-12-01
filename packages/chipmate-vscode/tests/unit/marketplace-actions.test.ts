@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, mock } from "bun:test"
+import { afterEach, describe, expect, it, mock, spyOn } from "bun:test"
 import * as path from "path"
 import * as vscode from "vscode"
 import {
@@ -226,6 +226,7 @@ describe("Marketplace Skill cache refresh", () => {
             })),
           },
           chipmate: { refreshSkills: mock(async () => ({ data: true })) },
+          session: { status: mock(async () => ({ data: {} })) },
           instance: { dispose },
         })),
       },
@@ -277,6 +278,9 @@ describe("Marketplace Skill cache refresh", () => {
     const location = `${project}/.chipmate-v2/skills/${skill.id}/SKILL.md`
     const state = { calls: 0 }
     const dispose = mock(async () => ({ data: true }))
+    const status = mock(async ({ directory }: { directory: string }) => ({
+      data: directory === project ? {} : { other: { type: "busy" } },
+    }))
     const skills = mock(async () => {
       state.calls += 1
       return {
@@ -288,6 +292,7 @@ describe("Marketplace Skill cache refresh", () => {
         getClientAsync: mock(async () => ({
           app: { skills },
           chipmate: { refreshSkills: mock(async () => ({ data: true })) },
+          session: { status },
           instance: { dispose },
         })),
       },
@@ -299,8 +304,33 @@ describe("Marketplace Skill cache refresh", () => {
     const result = await installMarketplaceItem(ctx, skill, { target: "project" }, project, project)
 
     expect(result.success).toBe(true)
+    expect(status).toHaveBeenCalledWith({ directory: project }, { throwOnError: true })
     expect(dispose).toHaveBeenCalledWith({ directory: project }, { throwOnError: true })
     expect(skills).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([false, true])("目标工作区仍在运行时，重载遵循用户的选择（确认=%s）", async (confirm) => {
+    const dispose = mock(async () => ({ data: true }))
+    const client = {
+      app: { skills: mock(async () => ({ data: dispose.mock.calls.length ? [{ name: skill.id }] : [] })) },
+      chipmate: { refreshSkills: mock(async () => ({ data: true })) },
+      session: { status: mock(async () => ({ data: { current: { type: "retry" } } })) },
+      instance: { dispose },
+    }
+    const ctx = { connection: { getClientAsync: async () => client } } as unknown as MarketplaceActionContext
+    const warning = spyOn(vscode.window, "showWarningMessage").mockImplementation(
+      async (_message, _options, reload) => (confirm ? reload : undefined),
+    )
+    try {
+      const result = await activateMarketplaceSkills(ctx, "global", project, [skill.id])
+      expect(warning).toHaveBeenCalledTimes(1)
+      expect(warning.mock.calls[0]?.[1]).toEqual({ modal: true, detail: project })
+      expect(client.session.status).toHaveBeenCalledWith({ directory: project }, { throwOnError: true })
+      expect(dispose).toHaveBeenCalledTimes(confirm ? 1 : 0)
+      expect(result.status).toBe(confirm ? "ready" : "failed")
+    } finally {
+      warning.mockRestore()
+    }
   })
 
   it("revalidates the selected physical instance and scope before update", async () => {

@@ -1,0 +1,38 @@
+{
+  "name": "desktop-capture",
+  "displayName": "ChipMate 本机截图",
+  "description": "为 ChipMate 提供离线 Windows 桌面截图和标注。",
+  "publisher": "chipmate",
+  "version": "1.0.2",
+  "engines": {
+    "vscode": "^1.93.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "main": "./extension.cjs",
+  "activationEvents": [
+    "onCommand:chipmate.desktop.capture",
+    "onCommand:chipmate.desktop.captureVersion"
+  ],
+  "files": [
+    "extension.cjs",
+    "Capture.cs"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "chipmate.desktop.capture",
+        "title": "ChipMate 内部截图"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "chipmate.desktop.capture",
+          "when": "false"
+        }
+      ]
+    }
+  }
+}

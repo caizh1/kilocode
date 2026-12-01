@@ -23,6 +23,8 @@ export function ColleagueComposer(props: {
   value: string
   sessions: ShareableSession[]
   onInput: (value: string) => void
+  screenshot?: import("solid-js").JSX.Element
+  hasImage?: boolean
   onSend: () => void
   onShare: (id: string, draft: string, remainder: string, restore: () => void) => void
   formatTime: (time: number) => string
@@ -163,7 +165,8 @@ export function ColleagueComposer(props: {
         />
       </label>
       <div class="colleague-actions">
-        <Button type="submit" size="small" disabled={!props.value.trim()}>
+        {props.screenshot}
+        <Button type="submit" size="small" disabled={!props.value.trim() && !props.hasImage}>
           发送
         </Button>
       </div>

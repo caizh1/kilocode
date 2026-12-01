@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { lstat, mkdir, open, readFile, realpath, rename, stat, unlink } from "node:fs/promises"
 import path from "node:path"
 import { Global } from "@opencode-ai/core/global"
+import { ProviderStateError } from "@opencode-ai/core/chipmate/diagnostics/errors"
 import { Flock } from "@opencode-ai/core/util/flock"
 import { Effect } from "effect"
 import { Filesystem } from "@/util/filesystem"
@@ -136,9 +137,17 @@ export async function withProviderConfigState<T>(work: () => Promise<T>, signal?
   }, { ...providerLockOptions, signal })
 }
 
-export async function providerConfigRevision() {
-  if (await read(journalPath())) return withProviderConfigState(async () => (await read(revisionPath())) ?? "")
-  return (await read(revisionPath())) ?? ""
+export function providerLockError(error: unknown) {
+  return error instanceof Flock.TimeoutError ? new ProviderStateError("PROVIDER_CONFIG_LOCK_TIMEOUT") : error
+}
+
+export async function providerConfigRevision(signal?: AbortSignal) {
+  if (!(await read(journalPath()))) return (await read(revisionPath())) ?? ""
+  try {
+    return await withProviderConfigState(async () => (await read(revisionPath())) ?? "", signal)
+  } catch (error) {
+    throw providerLockError(error)
+  }
 }
 
 /** 在读取期间若提交了新版本，丢弃这次组合出来的快照。 */

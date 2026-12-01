@@ -40,6 +40,11 @@
     line-height: 1.4;
   }
 
+  [data-slot="suggest-bar-hint"] {
+    display: block;
+    color: var(--vscode-descriptionForeground);
+  }
+
   [data-slot="suggest-bar-actions"] {
     display: flex;
     align-items: center;

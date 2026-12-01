@@ -5,11 +5,13 @@ import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { SqliteClient } from "@effect/sql-sqlite-bun"
 import { eq, sql } from "drizzle-orm"
+import { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors" // chipmate_change
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import { Effect } from "effect"
 import type { SqlClient as SqlClientService } from "effect/unstable/sql/SqlClient"
-import { isSqlError } from "effect/unstable/sql/SqlError"
+import { classifySqliteError, isSqlError, SqlError } from "effect/unstable/sql/SqlError" // chipmate_change
 import { EffectDrizzleSqlite } from "../src"
+import { SqliteQueryError } from "../src/chipmate/query-error" // chipmate_change
 
 const users = sqliteTable("users", {
   id: integer().primaryKey({ autoIncrement: true }),
@@ -140,11 +142,24 @@ test("redacts bound values from query errors", async () => {
 
       const error = yield* db.insert(users).values({ id: 1, name: secret }).pipe(Effect.flip)
 
+      expect(error).toBeInstanceOf(EffectDrizzleQueryError)
+      expect(error.message).toContain("SQLITE_CONSTRAINT")
       expect(error.message).not.toContain(secret)
       expect(error.params).not.toContain(secret)
       expect(error.params.every((param) => param === "<redacted>")).toBe(true)
     }),
   )
+})
+
+test("保留 Node SQLite 的数值码，仅使用驱动的结构化错误码", () => {
+  const query = "insert into sample values (?)"
+  const driver = Object.assign(new Error("原始异常正文"), { code: "ERR_SQLITE_ERROR", errcode: 275 })
+  const error = new SqliteQueryError(query, ["绑定正文"], new SqlError({ reason: classifySqliteError(driver) }))
+  expect(error.message).toStartWith("SQLite 数据库操作失败（275）")
+  expect(error.message).not.toContain(driver.message)
+  expect(error.message).not.toContain("绑定正文")
+  const fallback = new SqliteQueryError(query, [], new Error("普通错误，正文含有 SQLITE_FULL"))
+  expect(fallback.message).toBe(`Failed query: ${query}\nparams: `)
 })
 // chipmate_change end
 

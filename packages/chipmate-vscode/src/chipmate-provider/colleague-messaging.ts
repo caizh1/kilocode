@@ -74,9 +74,9 @@ function peerPath(peer: string) {
   return `/threads/${peer}`
 }
 
-function messagePath(id: number) {
+function messagePath(id: number, resource: "shares" | "images" = "shares") {
   if (!Number.isSafeInteger(id) || id < 1) throw new Error("消息编号无效")
-  return `/shares/${id}`
+  return `/${resource}/${id}`
 }
 
 export class ColleagueMessaging {
@@ -549,8 +549,10 @@ export class ColleagueMessaging {
         case "read":
           if (!visible() || !vscode.window.state.focused) throw new HttpError(409, "私聊当前未在前台显示")
           return remote(`${peerPath(request.peer)}/read?v=2`, "POST", { through: request.through })
+        case "image":
+          return remote(messagePath(request.messageID, "images"))
         case "send":
-          return remote(`${peerPath(request.peer)}/messages`, "POST", { request: request.request, text: request.text })
+          return remote(`${peerPath(request.peer)}/messages`, "POST", { request: request.request, text: request.text, image: request.image })
         case "prepare":
           return prepare(request.sessionID)
         case "share":

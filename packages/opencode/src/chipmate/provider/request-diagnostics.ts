@@ -23,6 +23,12 @@ type Budget = { stage: string; budget?: number; enabled?: boolean }
 const current = new AsyncLocalStorage<RequestTrace>()
 const failures = new WeakMap<object, Record<string, string>>()
 const log = Log.create({ service: "provider.chat" })
+// 精简对话日志只接受已知异常名。第三方错误名、错误码和正文可能包含任意文本。
+const knownNames = new Set([
+  "Error", "TypeError", "SyntaxError", "RangeError", "AuthError", "ProviderStateError",
+  "AI_MissingToolResultsError", "AI_UnsupportedFunctionalityError", "AI_InvalidPromptError",
+  "AI_JSONParseError", "AI_TypeValidationError", "AI_InvalidResponseDataError", "AI_APICallError",
+])
 
 export function requestDiagnostic(
   event: string,
@@ -220,9 +226,9 @@ export class RequestTrace {
     }
   }
 
-  private trace(stage: string, result?: string, hasText?: boolean) {
+  private trace(stage: string, result?: string, hasText?: boolean, failure?: { phase: string; name?: string; code?: string }) {
     conversationDiagnostic(stage, {
-      ...this.context, requestId: this.requestId, elapsed: performance.now() - this.changed, result, hasText,
+      ...this.context, requestId: this.requestId, elapsed: performance.now() - this.changed, result, hasText, ...failure,
     })
   }
 
@@ -259,7 +265,8 @@ export class RequestTrace {
       this.stage === "等待首字节" && /no response data within/i.test(String((error as Error).message))
         ? "请求超时"
         : errorCategory(error)
-    const code = errorChain(error).find((entry) => typeof entry.code === "string")?.code
+    const chain = errorChain(error)
+    const code = chain.find((entry) => typeof entry.code === "string")?.code
     failures.set(error, {
       requestId: this.requestId,
       operationId: this.context.operationId ?? this.requestId,
@@ -273,7 +280,11 @@ export class RequestTrace {
     })
     if (!this.failed) {
       this.failed = true
-      this.trace("provider-failed", category === "用户取消" ? "已取消，发起方待核对" : category, this.shown)
+      const name = chain.map((entry) => entry.name).find((value): value is string => typeof value === "string" && knownNames.has(value))
+      this.trace("provider-failed", category === "用户取消" ? "已取消，发起方待核对" : category, this.shown, {
+        phase: this.stage, name,
+        code: this.authCode ?? (code === "PROVIDER_CONFIG_LOCK_TIMEOUT" || code === "PROVIDER_AUTH_READ_FAILED" ? code : undefined),
+      })
       this.record(
         category === "用户取消" ? "模型请求已取消" : "模型请求失败",
         {

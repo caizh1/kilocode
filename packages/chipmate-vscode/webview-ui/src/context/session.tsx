@@ -77,7 +77,7 @@ import { resolveMessagePrefs } from "./session-preferences"
 import { isColleagueCopy } from "../../../src/shared/colleague-messaging"
 import { errorIDs, sessionErrorMessage } from "./session-errors"
 import { PartStash } from "./part-stash"
-import { mergeParts } from "./session-parts"
+import { confirmedParts, mergeParts } from "./session-parts"
 import { mergeMessages, sameReconcileShape } from "./session-reconcile"
 import { state as todoState } from "./todo-revert"
 import { getVariant, sessionVariantKeys, transferVariants, variantKey } from "./session-variant-store"
@@ -635,7 +635,12 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
   })
   const agentNames = createMemo(() => new Set(agents().map((agent) => agent.name)))
 
-  const { pendingCloudPrune, prune: pruneCloudOrphans } = createCloudPrune((m) => setStore("parts", produce(m)), stash)
+  const { pendingCloudPrune, prune: pruneCloudOrphans } = createCloudPrune((m) => setStore("parts", produce(m)), {
+    remove(id) {
+      stash.remove(id)
+      enforceHistoryBudget({ part: id })
+    },
+  })
 
   /** Per-mode model from config (e.g. config.agent.code.model). */
   function getModeModel(agentName: string): ModelSelection | null {
@@ -1272,6 +1277,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
       case "cloudSessionImportFailed": {
         const failedKey = `cloud:${message.cloudSessionId}`
         pruneCloudOrphans(failedKey)
+        enforceHistoryBudget({ session: failedKey })
         setStore(
           "sessions",
           produce((sessions) => {
@@ -1363,6 +1369,8 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
           }),
         )
 
+        enforceHistoryBudget({ session: draftID })
+        enforceHistoryBudget({ session: session.id })
         const pending = pendingOptimistic.get(draftID)
         if (pending) {
           const merged = pendingOptimistic.get(session.id) ?? new Set<string>()
@@ -1642,11 +1650,14 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
             for (const id of cloudIDs) if (!live.has(id)) delete p[id]
           }),
         )
-        for (const id of cloudIDs) stash.remove(id)
+        for (const id of cloudIDs) {
+          stash.remove(id)
+          enforceHistoryBudget({ part: id })
+        }
         pendingCloudPrune.delete(sessionID)
       }
     })
-    enforceHistoryBudget(mode === "prepend" ? sessionID : undefined)
+    enforceHistoryBudget({ session: sessionID, older: mode === "prepend" })
     if (reset) requestAnimationFrame(() => patchPage(sessionID, { lastMutation: undefined }))
   }
 
@@ -1654,37 +1665,19 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     if (closedSessions.has(message.sessionID) && !retainSessionBody(message.sessionID)) return
     if (message.parts) message = { ...message, parts: foldHistoryParts(message.parts) }
     if (message.role === "assistant") clearSessionDraftDiscarded(message.sessionID)
-    // Message confirmed by server — no longer optimistic.
-    // Clear placeholder parts so they don't duplicate alongside real parts
-    // arriving via individual part.updated events (the server's message.updated
-    // SSE event does NOT include parts).
-    const pending = pendingOptimistic.get(message.sessionID)
-    const wasOptimistic = pending?.has(message.id)
-    pending?.delete(message.id)
-
-    if (wasOptimistic) {
-      setStore(
-        "parts",
-        produce((p) => {
-          delete p[message.id]
-        }),
-      )
+    pendingOptimistic.get(message.sessionID)?.delete(message.id)
+    // A file update can precede message confirmation. Retain those real parts.
+    if (store.parts[message.id]?.some((part) => part.id.startsWith("optimistic:"))) {
+      setStore("parts", message.id, confirmedParts(store.parts[message.id]!))
     }
 
-    const exists = (store.messages[message.sessionID] ?? []).some((msg) => msg.id === message.id)
-    setStore("messages", message.sessionID, (msgs = []) => {
-      // Check if message already exists (optimistic or update case).
-      // Since we now use the same messageID for optimistic and server messages,
-      // this naturally handles the optimistic→real transition.
-      const idx = msgs.findIndex((m) => m.id === message.id)
-      if (idx >= 0) {
-        const updated = [...msgs]
-        updated[idx] = { ...msgs[idx], ...message }
-        return updated
-      }
-      return [...msgs, message]
-    })
-    patchPage(message.sessionID, { initialLoaded: true, lastMutation: exists ? "update" : "append" })
+    const current = store.messages[message.sessionID] ?? []
+    const index = current.findIndex(item => item.id === message.id)
+    const next = [...current]
+    const position = index < 0 ? current.length : index
+    next[position] = index < 0 ? message : { ...current[index], ...message }
+    setStore("messages", message.sessionID, next)
+    patchPage(message.sessionID, { initialLoaded: true, lastMutation: index < 0 ? "append" : "update" })
 
     recoverPrefs(message.sessionID, [message])
 
@@ -1693,7 +1686,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
       setStore("parts", message.id, foldHistoryParts(message.parts))
     }
     rebuildToolParts(message.sessionID, store.messages[message.sessionID] ?? [])
-    enforceHistoryBudget()
+    enforceHistoryBudget({ session: message.sessionID, message: store.messages[message.sessionID]![position]! })
   }
 
   function handleCommandCompletion(message: ExtensionMessage): void {
@@ -1710,9 +1703,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     }
     if (!messageID) return
     if (result === "failed" && pendingOptimistic.get(key.id)?.delete(messageID)) {
-      stash.remove(messageID)
-      setStore("messages", key.id, (messages = []) => messages.filter((item) => item.id !== messageID))
-      setStore("parts", produce((parts) => { delete parts[messageID] }))
+      handleMessageRemoved(key.id, messageID)
     }
     if (result !== "saved") finishSubmission(messageID)
     if (result === "stopped" && (currentSessionID() ?? draftSessionID()) === key.id) {
@@ -1739,7 +1730,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     part = foldHistoryPart(part)
     if (part !== originalPart) dropToolPart(sessionID ?? part.sessionID, part.id)
     if (part.type === "text" && part.metadata?.chipmateBody) delta = undefined
-    enforceHistoryBudget()
+    enforceHistoryBudget({ part: effectiveMessageID })
     if (sessionID) patchPage(sessionID, { lastMutation: "update" })
     patchToolPart(sessionID, effectiveMessageID, part)
 
@@ -1754,8 +1745,9 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     setStore(
       "parts",
       produce((parts) => {
-        if (!parts[effectiveMessageID]) {
-          parts[effectiveMessageID] = []
+        const current = parts[effectiveMessageID]
+        if (!current || current[0]?.id.startsWith("optimistic:")) {
+          parts[effectiveMessageID] = confirmedParts(current ?? [])
         }
 
         const existingIndex = parts[effectiveMessageID].findIndex((p) => p.id === part.id)
@@ -1796,6 +1788,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     if (sessionID) patchPage(sessionID, { lastMutation: "update" })
     dropToolPart(sessionID, partID)
     stash.removePart(messageID, partID)
+    enforceHistoryBudget({ part: messageID })
 
     setStore(
       "parts",
@@ -1966,17 +1959,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     if (!message.messageID && sid) aborts.clear(sid)
     if (sid && message.messageID) {
       pendingOptimistic.get(sid)?.delete(message.messageID)
-      stash.remove(message.messageID)
-      batch(() => {
-        setStore("messages", sid, (msgs = []) => msgs.filter((m) => m.id !== message.messageID))
-        dropMessageTools(sid, message.messageID!)
-        setStore(
-          "parts",
-          produce((parts) => {
-            delete parts[message.messageID!]
-          }),
-        )
-      })
+      handleMessageRemoved(sid, message.messageID)
     }
 
     showToast({
@@ -2134,7 +2117,9 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     historyGenerations.set(id, generation)
     vscode.postMessage({ type: "releaseSessionCache", sessionID: id, generation })
     const ids = [...new Set([...(store.messages[id] ?? []).map((message) => message.id), ...Object.keys(store.parts).filter((message) => store.parts[message]?.some((part) => part.sessionID === id))])]
+    enforceHistoryBudget({ session: id })
     for (const message of ids) {
+      enforceHistoryBudget({ part: message })
       stash.remove(message)
       compactions.remove(message)
     }
@@ -2224,26 +2209,22 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
       // prettier-ignore
       if (draftSessionID() === sessionID) { setDraftSessionID(undefined) }
     })
+    enforceHistoryBudget({ session: sessionID })
     deleteDraftsForSession(sessionID)
     pruneCloudOrphans(sessionID)
   }
 
   // Splices the message from the store and deletes its parts.
   function handleMessageRemoved(sessionID: string, messageID: string) {
-    compactions.remove(messageID)
-    setStore("messages", sessionID, (msgs = []) => msgs.filter((m) => m.id !== messageID))
-    dropMessageTools(sessionID, messageID)
-    clearHiddenErrors([messageID])
-    setStore(
-      "parts",
-      produce((parts) => {
-        delete parts[messageID]
-      }),
-    )
-    // Also clear any stashed parts for this message. Without this, a
-    // removed-before-hydrated message leaks parts in the stash and can
-    // resurface them via getParts() after the message is gone.
     stash.remove(messageID)
+    compactions.remove(messageID)
+    batch(() => {
+      setStore("messages", sessionID, (messages = []) => messages.filter(item => item.id !== messageID))
+      setStore("parts", produce(parts => { delete parts[messageID] }))
+      dropMessageTools(sessionID, messageID)
+      clearHiddenErrors([messageID])
+    })
+    enforceHistoryBudget({ session: sessionID, removed: messageID })
   }
 
   function handleCloudSessionDataLoaded(cloudSessionId: string, title: string, messages: Message[]) {
@@ -2266,6 +2247,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
       })
       patchPage(key, { initialLoaded: true, hasMore: false, lastMutation: "replace" })
       setStore("messages", key, messages)
+      enforceHistoryBudget({ session: key })
       for (const msg of messages) {
         if (msg.parts && msg.parts.length > 0) {
           setStore("parts", msg.id, msg.parts)
@@ -2326,6 +2308,8 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
         }),
       )
     })
+    enforceHistoryBudget({ session: cloudKey })
+    enforceHistoryBudget({ session: session.id })
     const cloudPruneIDs = pendingCloudPrune.get(cloudKey)
     if (cloudPruneIDs) {
       pendingCloudPrune.set(session.id, cloudPruneIDs)
@@ -2392,7 +2376,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     if (text) {
       parts.push({
         type: "text" as const,
-        id: Identifier.ascending("part"),
+        id: `optimistic:${Identifier.ascending("part")}`,
         messageID,
         text,
         metadata: messageContextMetadata(review, selections),
@@ -2401,7 +2385,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     for (const file of files ?? []) {
       parts.push({
         type: "file" as const,
-        id: Identifier.ascending("part"),
+        id: `optimistic:${Identifier.ascending("part")}`,
         messageID,
         mime: file.mime,
         url: file.url,
@@ -2412,6 +2396,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
 
     setStore("messages", sid, (msgs = []) => [...msgs, temp])
     setStore("parts", messageID, parts)
+    enforceHistoryBudget({ session: sid, message: temp })
     patchPage(sid, { initialLoaded: true, lastMutation: "append" })
     queueMicrotask(() => window.dispatchEvent(new CustomEvent("resumeAutoScroll")))
   }
@@ -2801,7 +2786,10 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     setStore(
       "parts",
       produce((p) => {
-        for (const [id, parts] of Object.entries(pending)) p[id] = parts
+        for (const [id, parts] of Object.entries(pending)) {
+          p[id] = parts
+          enforceHistoryBudget({ part: id })
+        }
       }),
     )
   }

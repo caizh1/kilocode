@@ -2,6 +2,7 @@ import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { NamedError } from "@opencode-ai/core/util/error"
 import { describe, expect } from "bun:test"
 import { ConfigErrorV1 } from "@opencode-ai/core/v1/config/error"
+import { ProviderStateError } from "@opencode-ai/core/chipmate/diagnostics/errors" // chipmate_change
 import { Effect, Layer } from "effect"
 import { HttpClient, HttpClientRequest, HttpRouter } from "effect/unstable/http"
 import { errorLayer } from "../../src/server/routes/instance/httpapi/middleware/error"
@@ -19,6 +20,25 @@ function expectUnknownErrorBody(body: unknown) {
 }
 
 describe("HttpApi error middleware", () => {
+  // chipmate_change start - 早于模型请求的本机错误仅显示固定说明
+  it.live("配置锁超时保留诊断码但不公开外层错误或堆栈", () =>
+    Effect.gen(function* () {
+      const cause = new ProviderStateError("PROVIDER_CONFIG_LOCK_TIMEOUT")
+      cause.message = "模拟原始异常中的私有字段"
+      yield* HttpRouter.add("GET", "/provider-state", Effect.die(new Error("模拟私有配置", { cause }))).pipe(
+        Layer.provide(errorLayer), HttpRouter.serve, Layer.build,
+      )
+      const response = yield* HttpClientRequest.get("/provider-state").pipe(HttpClient.execute)
+      const body = yield* response.json
+      expect(response.status).toBe(500)
+      expect(body).toMatchObject({ name: "UnknownError", data: {
+        message: "等待本机模型配置更新超时，请在设置保存完成后重试（PROVIDER_CONFIG_LOCK_TIMEOUT）",
+      } })
+      expect(JSON.stringify(body)).not.toContain("私有")
+    }),
+  )
+  // chipmate_change end
+
   it.live("returns a safe body for unknown 500 defects", () =>
     Effect.gen(function* () {
       yield* HttpRouter.add("GET", "/boom", Effect.die(new Error("secret stack marker"))).pipe(

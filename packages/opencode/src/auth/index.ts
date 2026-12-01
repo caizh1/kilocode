@@ -3,8 +3,8 @@ import { Effect, Layer, Record, Result, Schema, Context } from "effect"
 import { NonNegativeInt } from "@opencode-ai/core/schema"
 import { FSUtil } from "@opencode-ai/core/fs-util"
 import { Telemetry } from "@chipmate/chipmate-telemetry" // chipmate_change
-import { readProviderAuth, updateProviderAuth } from "../chipmate/provider/auth-storage" // chipmate_change
-import { providerAuthFile, withProviderConfigState } from "../chipmate/provider/config-transaction" // chipmate_change
+import { readCommittedProviderAuth, updateProviderAuth } from "../chipmate/provider/auth-storage" // chipmate_change
+import { providerAuthFile } from "../chipmate/provider/config-transaction" // chipmate_change
 
 export const OAUTH_DUMMY_KEY = "chipmate-oauth-dummy-key" // chipmate_change
 
@@ -53,10 +53,9 @@ const layer = Layer.effect(
 
     // chipmate_change start - 配置与凭据替换期间只读取完成恢复后的内容
     const all = Effect.fn("Auth.all")(function* () {
-      const data = yield* Effect.tryPromise({
-        try: (signal) => withProviderConfigState(() => readProviderAuth(), signal),
-        catch: () => new AuthError({ message: "Failed to read auth data" }),
-      })
+      const data = yield* readCommittedProviderAuth().pipe(
+        Effect.mapError((cause) => new AuthError({ message: cause.message, cause })),
+      )
       return Record.filterMap(data, (value) => Result.fromOption(decode(value), () => undefined))
     })
     // chipmate_change end

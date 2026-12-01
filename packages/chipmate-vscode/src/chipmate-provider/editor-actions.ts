@@ -1,9 +1,11 @@
 import * as vscode from "vscode"
+import { version as captureVersion } from "../../capture/package.json"
 import { buildPreviewPath, getPreviewCommand, getPreviewDir, parseImage, trimEntries } from "../image-preview"
 import { escapeGlob, isAbsolutePath } from "../path-utils"
 import { validateFiles } from "./file-links"
 import type { DiffVirtualFile, DiffVirtualProvider } from "../DiffVirtualProvider"
 import { storedPath } from "../chipmate/storage"
+import { compareVersions, parseVersion } from "../services/update-check/version"
 
 type EditorOpenMessage = {
   type?: string
@@ -84,6 +86,15 @@ export function handleEditorAction(
     post?: (msg: unknown) => void
   },
 ): boolean {
+  if (message.type === "captureDesktop" && message.id && opts.post) {
+    const id = message.id
+    const post = opts.post
+    void captureDesktop().then(image => post({ type: "captureResult", id, image }), error => {
+      post({ type: "captureResult", id })
+      void vscode.window.showErrorMessage(error instanceof Error ? error.message : "截图失败")
+    })
+    return true
+  }
   if (message.type === "openFile") {
     if (message.filePath) openFile(opts.dir(), storedPath(message.filePath, opts.storage), message.line, message.column)
     return true
@@ -117,6 +128,34 @@ export function handleEditorAction(
     return true
   }
   return false
+}
+
+let captureInstall: Promise<void> | undefined
+
+function hasCurrentCapture() {
+  // Remote-SSH 的工作区扩展宿主通过命令查询 Windows 本机组件。
+  return vscode.commands.executeCommand<unknown>("chipmate.desktop.captureVersion").then(
+    (version) => typeof version === "string" && !!parseVersion(version) && compareVersions(version, captureVersion) >= 0,
+    () => false,
+  )
+}
+
+async function installCapture() {
+  const main = vscode.extensions.getExtension("chipmate.chipmate")
+  if (!main) throw new Error("未找到 ChipMate 安装目录")
+  await vscode.commands.executeCommand(
+    "workbench.extensions.installExtension",
+    vscode.Uri.joinPath(main.extensionUri, "dist", "desktop-capture.vsix"),
+  )
+}
+
+async function captureDesktop() {
+  if (!(await hasCurrentCapture())) {
+    captureInstall ??= installCapture().finally(() => { captureInstall = undefined })
+    await captureInstall
+    if (!(await hasCurrentCapture())) throw new Error("请重新加载 VS Code，以启用新版截图组件。")
+  }
+  return vscode.commands.executeCommand<string>("chipmate.desktop.capture")
 }
 
 function openContent(content: string, language?: string): void {

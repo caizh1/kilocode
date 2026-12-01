@@ -826,7 +826,7 @@ describe("session prompt queue", () => {
     }
   })
 
-  test("new prompt dismisses a pending suggestion", async () => {
+  test("只保存的新消息也会跳过正在等待的可选建议", async () => {
     const shown = Promise.withResolvers<void>()
     const dismissed = Promise.withResolvers<void>()
     await using tmp = await tmpdir({
@@ -849,6 +849,7 @@ describe("session prompt queue", () => {
           try {
             const base = Suggestion.show({
               sessionID: session.id,
+              blocking: false,
               text: "Continue with the task?",
               actions: [{ label: "Continue", prompt: "Continue with the task" }],
             }).catch((err) => {
@@ -877,7 +878,7 @@ describe("session prompt queue", () => {
     })
   })
 
-  test("已有排队消息时仍保留当前任务的新建议供用户处理", async () => {
+  test("已有排队消息时仍保留显式阻塞的建议供用户处理", async () => {
     await using tmp = await tmpdir({ git: true })
     await provideTestInstance({
       directory: tmp.path,
@@ -920,6 +921,7 @@ describe("session prompt queue", () => {
         try {
           const answer = Suggestion.show({
             sessionID,
+            blocking: true,
             text: "是否继续当前任务？",
             actions: [{ label: "继续", prompt: "继续当前任务" }],
           })

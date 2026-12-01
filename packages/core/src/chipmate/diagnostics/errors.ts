@@ -1,6 +1,29 @@
 const fields = ["name", "message", "stack", "code", "errno", "syscall", "hostname", "address", "port"] as const
 export type ErrorDetail = Record<string, string | number | boolean>
 
+const providerStateMessages = {
+  PROVIDER_CONFIG_LOCK_TIMEOUT: "等待本机模型配置更新超时，请在设置保存完成后重试",
+  PROVIDER_AUTH_READ_FAILED: "无法读取本机模型凭据，请检查凭据文件格式和访问权限",
+} as const
+
+/** 仅携带预定义的本机错误，不把配置路径、凭据内容或解析异常传给模型请求日志。 */
+export class ProviderStateError extends Error {
+  override readonly name = "ProviderStateError"
+
+  constructor(readonly code: keyof typeof providerStateMessages) {
+    super(providerStateMessages[code])
+  }
+
+  static publicMessage(error: unknown) {
+    for (let depth = 0; depth <= 8 && error instanceof Error; depth++) {
+      if (error instanceof ProviderStateError && Object.hasOwn(providerStateMessages, error.code)) {
+        return `${providerStateMessages[error.code]}（${error.code}）`
+      }
+      error = read(error, "cause")
+    }
+  }
+}
+
 function read(value: object, key: string): unknown {
   try {
     return Reflect.get(value, key)
@@ -66,6 +89,9 @@ export function errorChain(error: unknown): ErrorDetail[] {
 /** 分类只使用实际响应状态和底层错误证据，不能从连接提示推断网关内部原因。 */
 export function errorCategory(error: unknown) {
   const entries = errorChain(error)
+  for (const [code, message] of Object.entries(providerStateMessages)) {
+    if (entries.some((entry) => entry.name === "ProviderStateError" && entry.code === code)) return message
+  }
   const status = entries.find((entry) => typeof entry.httpStatus === "number")?.httpStatus
   if (status === 401 || status === 403) return "鉴权失败"
   if (status === 429) return "请求限流"

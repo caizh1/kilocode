@@ -1,8 +1,10 @@
 import { readFile } from "node:fs/promises"
 import { Flock } from "@opencode-ai/core/util/flock"
+import { ProviderStateError } from "@opencode-ai/core/chipmate/diagnostics/errors"
+import { Effect } from "effect"
 import { Filesystem } from "@/util/filesystem"
 import { isRecord } from "@/util/record"
-import { providerAuthFile, providerLockOptions, withProviderConfigState } from "./config-transaction"
+import { providerAuthFile, providerLockOptions, readConsistentProviderState, withProviderConfigState } from "./config-transaction"
 import type { Config } from "@/config/config"
 
 export function providerOrigin(value: unknown) {
@@ -68,6 +70,14 @@ export async function readProviderAuth(file = providerAuthFile(), options?: { pe
     if (!(error instanceof SyntaxError)) throw error
   }
   throw new Error("提供商鉴权存储格式无效")
+}
+
+/** 单文件替换是原子的。跨文件保存用事务日志和前后版本校验，普通读取无需占写锁。 */
+export function readCommittedProviderAuth() {
+  return readConsistentProviderState(Effect.tryPromise({
+    try: () => readProviderAuth(),
+    catch: () => new ProviderStateError("PROVIDER_AUTH_READ_FAILED"),
+  }))
 }
 
 export async function updateProviderAuth(file: string, change: (data: Record<string, unknown>) => void, signal?: AbortSignal) {

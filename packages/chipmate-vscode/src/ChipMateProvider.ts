@@ -1,3 +1,4 @@
+import { acceptReviewDelivery } from "./diff/comment-delivery"
 import { ColleagueMessaging } from "./chipmate-provider/colleague-messaging"
 import { setColleagueToolbarUnread } from "./chipmate-provider/colleague-toolbar"
 import { promptObservations, submissionTiming, unmeasured, type SubmissionTiming } from "./services/diagnostics/submission"
@@ -973,7 +974,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       localResourceRoots: [this.extensionUri],
     }
 
-    bindAppearance(panel)
+    bindAppearance(panel, this.opts.surface ? (action) => {
+      void this.waitForReady().then(() => this.postMessage({ type: "action", action: action === "new" ? "plusButtonClicked" : "historyButtonClicked" }))
+    } : undefined)
     bindRemoteSound(panel, this.extensionUri)
     this.setupWebviewMessageHandler(panel.webview)
 
@@ -1351,6 +1354,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       if (
         surface && auth?.phase === "recovering" && !auth.loggedOut && auth.accountScope && accountScope === auth.accountScope &&
         (message.type === "sessionSurface.draft.flush" ||
+          (message.type === "sessionSurface.draft.check" && message.draftKind === "barrier") ||
           (message.type === "sessionSurface.draft.update" && message.submissionId === undefined)) &&
         surface.coordinator.isAccount(auth.accountScope)
       ) {
@@ -1412,6 +1416,10 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       })
       if (intercepted === null) return
       message = intercepted
+      if (message.type === "reviewCommentsAccepted") {
+        acceptReviewDelivery(this, String(message.requestId))
+        return
+      }
       if (message.type === "chatSurfaceFocused") {
         focusChatSurface(this)
         return
@@ -1473,7 +1481,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           openAgentManager: () => vscode.commands.executeCommand("chipmate.v2.agentManagerOpen"),
           openAdvancedWorktree: () => vscode.commands.executeCommand("chipmate.v2.agentManager.advancedWorktree"),
           openChanges: (sessionId?: string, turnId?: string) =>
-            vscode.commands.executeCommand("chipmate.v2.showChanges", { sessionId, turnId }),
+            vscode.commands.executeCommand("chipmate.v2.showChanges", { sessionId, turnId, directory: this.getWorkspaceDirectory(sessionId), origin: this.getSurfaceId() }),
           currentSessionId: this.currentSession?.id,
           createWorktree: async (baseBranch, branchName) => {
             await this.createWorktreeHandler?.(baseBranch, branchName)
