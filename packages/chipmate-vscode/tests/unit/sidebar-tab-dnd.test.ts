@@ -4,6 +4,7 @@ import { join } from "node:path"
 
 const root = join(__dirname, "..", "..", "webview-ui", "src")
 const strip = readFileSync(join(root, "components", "chat", "SessionTabStrip.tsx"), "utf8")
+const list = readFileSync(join(root, "components", "chat", "SessionTabList.tsx"), "utf8")
 const tabs = readFileSync(join(root, "context", "local-tabs.tsx"), "utf8")
 
 describe("sidebar tab drag ordering", () => {
@@ -11,7 +12,8 @@ describe("sidebar tab drag ordering", () => {
     expect(strip).toContain("<DragDropProvider")
     expect(strip).toContain("<DragDropSensors />")
     expect(strip).toContain("<ConstrainDragYAxis />")
-    expect(strip).toContain("<SortableProvider ids={tabs.ids()}>")
+    expect(strip).toContain("<SessionTabList")
+    expect(list).toContain("<SortableProvider ids={props.ids()}>")
     expect(strip).toContain("<SortableTabContainer id={id}>")
   })
 

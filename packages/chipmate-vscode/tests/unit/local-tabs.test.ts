@@ -81,11 +81,14 @@ describe("local session tabs", () => {
     expect(tabsForCreatedSession(state(["s1"], "s1"), "s2", "sidebar-pending:gone", undefined)).toBeUndefined()
   })
 
-  it("hides the tab strip when only one tab remains", () => {
+  it("只在没有已打开会话且最多一个草稿时隐藏标签栏", () => {
+    expect(showTabStrip([])).toBe(false)
     expect(showTabStrip([pending()])).toBe(false)
+    expect(showTabStrip(["main-pending:1"])).toBe(false)
     expect(showTabStrip([pending(), "sidebar-pending:2"])).toBe(true)
-    expect(showTabStrip(["s1"])).toBe(false)
+    expect(showTabStrip(["s1"])).toBe(true)
     expect(showTabStrip(["s1", "s2"])).toBe(true)
+    expect(showTabStrip(["surface-draft"], (id) => id === "surface-draft")).toBe(false)
   })
 
   it("restores a fresh pending tab when no sessions were persisted", () => {

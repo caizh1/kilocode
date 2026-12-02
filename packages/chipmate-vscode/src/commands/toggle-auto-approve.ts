@@ -19,7 +19,7 @@ type Asked = Extract<Event, { type: "permission.asked" }>
 export interface AutoApproveController {
   active(): boolean
   approve(event: Asked, directory?: string): Promise<boolean>
-  toggle(): Promise<boolean>
+  toggle(desired?: boolean): Promise<boolean>
   onChange(listener: (active: boolean) => void): { dispose(): void }
 }
 
@@ -48,23 +48,27 @@ export function registerToggleAutoApprove(
     for (const listener of listeners) listener(active)
   }
 
-  const setActive = async (next: boolean) => {
+  const toggle = async (desired?: boolean) => {
+    const next = desired ?? !active
+    if (next === active) return active
+    const snapshot = ++generation
     active = next
-    generation++
     notify()
-    await vscode.workspace.getConfiguration(CONFIG).update(KEY, active, target())
-  }
-
-  const toggle = async () => {
-    await setActive(!active)
-    const snapshot = generation
-
-    if (!active) {
-      vscode.window.showInformationMessage("Auto-approve disabled")
-      return active
+    try {
+      await vscode.workspace.getConfiguration(CONFIG).update(KEY, next, target())
+    } catch (err) {
+      if (snapshot === generation) {
+        active = readActive()
+        generation++
+        notify()
+      }
+      throw err
     }
+    if (snapshot !== generation) return active
 
-    vscode.window.showInformationMessage("Auto-approve enabled")
+    // 主输入框直接显示宿主确认的策略，命令面板仍使用原生通知。
+    if (desired === undefined) vscode.window.showInformationMessage(active ? "Auto-approve enabled" : "Auto-approve disabled")
+    if (!active) return active
     // Drain any already-pending permission requests across all tracked directories
     const client = tryGetClient(connectionService)
     if (!client) return active
@@ -116,7 +120,7 @@ export function registerToggleAutoApprove(
     }),
   )
 
-  context.subscriptions.push(registerEnterpriseCommand("chipmate.v2.toggleAutoApprove", toggle))
+  context.subscriptions.push(registerEnterpriseCommand("chipmate.v2.toggleAutoApprove", () => toggle()))
 
   return {
     active: () => active,

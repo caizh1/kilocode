@@ -8,6 +8,7 @@ export const SessionTab: Component<{
   active: boolean
   busy: boolean
   selecting?: boolean
+  pinnedLabel?: string
   closeTitle: string
   closeLabel: string
   keybind?: string
@@ -22,13 +23,14 @@ export const SessionTab: Component<{
   onKeyDown?: JSX.EventHandlerUnion<HTMLDivElement, KeyboardEvent>
   onClose: () => void
 }> = (props) => (
-  <div class={`am-tab ${props.active ? "am-tab-active" : ""}`}>
+  <div class={`am-tab ${props.active ? "am-tab-active" : ""}`} data-pinned={props.pinnedLabel ? "true" : undefined}>
     <div
       class="am-tab-target"
       role={props.role}
       aria-selected={props.selected}
       aria-busy={props.selecting || undefined}
-      aria-keyshortcuts={props.keyShortcuts}
+      aria-keyshortcuts={props.keyShortcuts ? `Shift+F10 ${props.keyShortcuts}` : "Shift+F10"}
+      aria-description={props.pinnedLabel}
       tabIndex={props.tabIndex}
       onClick={props.onSelect}
       onMouseDown={props.onMiddleClick}
@@ -43,7 +45,12 @@ export const SessionTab: Component<{
         openDelay={0}
       >
         <span class="am-tab-title">
-          <Show when={!props.busy && !props.selecting}>
+          <Show when={props.pinnedLabel}>
+            <span class="am-tab-icon">
+              <span class="codicon codicon-pinned" aria-hidden="true" />
+            </span>
+          </Show>
+          <Show when={!props.pinnedLabel && !props.busy && !props.selecting}>
             <span class="am-tab-icon night-city-tab-icon">
               <span class="codicon codicon-comment" aria-hidden="true" />
             </span>
@@ -57,26 +64,28 @@ export const SessionTab: Component<{
         </span>
       </TooltipKeybind>
     </div>
-    <TooltipKeybind
-      title={props.closeTitle}
-      keybind={props.closeKeybind ?? ""}
-      placement="top"
-      gutter={8}
-      class="am-tab-close-wrap"
-      openDelay={0}
-    >
-      <IconButton
-        icon="close-small"
-        size="small"
-        variant="ghost"
-        aria-label={props.closeLabel}
-        tabIndex={props.closeTabIndex}
-        class="am-tab-close"
-        onClick={(event) => {
-          event.stopPropagation()
-          props.onClose()
-        }}
-      />
-    </TooltipKeybind>
+    <Show when={!props.pinnedLabel}>
+      <TooltipKeybind
+        title={props.closeTitle}
+        keybind={props.closeKeybind ?? ""}
+        placement="top"
+        gutter={8}
+        class="am-tab-close-wrap"
+        openDelay={0}
+      >
+        <IconButton
+          icon="close-small"
+          size="small"
+          variant="ghost"
+          aria-label={props.closeLabel}
+          tabIndex={props.closeTabIndex}
+          class="am-tab-close"
+          onClick={(event) => {
+            event.stopPropagation()
+            props.onClose()
+          }}
+        />
+      </TooltipKeybind>
+    </Show>
   </div>
 )

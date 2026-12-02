@@ -13,6 +13,7 @@ interface SessionTabSwitcherItem {
   active: boolean
   busy: boolean
   pending: boolean
+  pinned?: boolean
 }
 
 interface SessionTabSwitcherProps {
@@ -24,6 +25,7 @@ interface SessionTabSwitcherProps {
     current: string
     pending: string
     busy: string
+    pinned?: string
   }
   onSelect: (id: string, event?: MouseEvent | KeyboardEvent) => void
   onRestore: () => void
@@ -58,6 +60,7 @@ export const SessionTabSwitcher: Component<SessionTabSwitcherProps> = (props) =>
   }
 
   const remove = (item: SessionTabSwitcherItem) => {
+    if (item.pinned) return
     const last = props.items().length === 2
     props.onClose(item.id)
     setNotice(`${props.labels.close}: ${item.title}`)
@@ -89,18 +92,20 @@ export const SessionTabSwitcher: Component<SessionTabSwitcherProps> = (props) =>
   const wrap = (item: SessionTabSwitcherItem, node: JSX.Element) => (
     <div class="session-tab-switcher-item">
       {node}
-      <IconButton
-        icon="close-small"
-        size="normal"
-        variant="ghost"
-        aria-label={`${props.labels.close}: ${item.title}`}
-        class="session-tab-switcher-close"
-        onClick={(event) => {
-          event.preventDefault()
-          event.stopPropagation()
-          remove(item)
-        }}
-      />
+      <Show when={!item.pinned}>
+        <IconButton
+          icon="close-small"
+          size="normal"
+          variant="ghost"
+          aria-label={`${props.labels.close}: ${item.title}`}
+          class="session-tab-switcher-close"
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            remove(item)
+          }}
+        />
+      </Show>
     </div>
   )
 
@@ -144,11 +149,18 @@ export const SessionTabSwitcher: Component<SessionTabSwitcherProps> = (props) =>
           >
             {(item) => (
               <span class="search-menu-row">
-                <span class="search-menu-icon">
-                  <Show when={!item.busy} fallback={<Spinner class="search-menu-spinner" />}>
-                    <Icon name="speech-bubble" size="small" />
-                  </Show>
-                </span>
+                <Show when={item.pinned}>
+                  <span class="search-menu-icon" role="img" aria-label={props.labels.pinned}>
+                    <span class="codicon codicon-pinned" aria-hidden="true" />
+                  </span>
+                </Show>
+                <Show when={!item.pinned || item.busy}>
+                  <span class="search-menu-icon">
+                    <Show when={!item.busy} fallback={<Spinner class="search-menu-spinner" />}>
+                      <Icon name="speech-bubble" size="small" />
+                    </Show>
+                  </span>
+                </Show>
                 <span class="search-menu-copy">
                   <span class="search-menu-title" dir="auto">
                     {item.title}

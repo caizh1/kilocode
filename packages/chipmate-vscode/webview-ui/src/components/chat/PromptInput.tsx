@@ -26,7 +26,7 @@ import {
 import { Button } from "@chipmate/chipmate-ui/button"
 import { IconButton } from "@chipmate/chipmate-ui/icon-button"
 import { Tooltip } from "@chipmate/chipmate-ui/tooltip"
-import { DropdownMenu } from "@chipmate/chipmate-ui/dropdown-menu"
+import { ComposerApproval } from "./ComposerApproval"
 import { FileIcon } from "@chipmate/chipmate-ui/file-icon"
 import { Icon } from "@chipmate/chipmate-ui/icon"
 import { showToast } from "@chipmate/chipmate-ui/toast"
@@ -45,10 +45,8 @@ import { useProvider } from "../../context/provider"
 import { ModelSelector } from "../shared/ModelSelector"
 import { ModeSwitcher } from "../shared/ModeSwitcher"
 import { SandboxButtonBase, SandboxTooltipContent } from "../shared/SandboxButton"
-import { PromptStatusIcon } from "../shared/PromptStatusIcon"
 import { speechAction, SpeechToTextButton } from "../speech-to-text/SpeechToTextButton"
 import { canUseSpeechToText, selectedSpeechToTextModel } from "../speech-to-text/availability"
-import { ThinkingSelector, thinkingVariantLabel } from "../shared/ThinkingSelector"
 import { useFileMention } from "../../hooks/useFileMention"
 import type { MentionResult } from "../../hooks/file-mention-utils"
 import { useTerminalContext } from "../../hooks/useTerminalContext"
@@ -371,33 +369,10 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
   })
   const history = usePromptHistory()
   let composerRef: HTMLDivElement | undefined
-  const [thinkingOpen, setThinkingOpen] = createSignal(false)
-  const [moreOpen, setMoreOpen] = createSignal(false)
-  createEffect(
-    on(
-      sid,
-      () => {
-        setMoreOpen(false)
-        setThinkingOpen(false)
-      },
-      { defer: true },
-    ),
-  )
-  let moreMenu: HTMLDivElement | undefined
-  const [composerWidth, setComposerWidth] = createSignal(640)
-  const compactTools = () =>
-    composerWidth() < 560 + (documentAgent() ? 120 : 0) + (sandboxVisible() ? 36 : 0) + (canUseSpeech() ? 36 : 0)
-  const observeComposer = (element: HTMLDivElement) => {
-    composerRef = element
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setComposerWidth(entry.contentRect.width)
-    })
-    observer.observe(element)
-    onCleanup(() => observer.disconnect())
-  }
   let textareaRef: HTMLTextAreaElement | undefined
   let highlightRef: HTMLDivElement | undefined
   let dropdownRef: HTMLDivElement | undefined
+  let addReferenceRef: HTMLButtonElement | undefined
   let slashDropdownRef: HTMLDivElement | undefined
   let expandRef: HTMLButtonElement | undefined
   let cursor: { start: number; end: number; direction: "forward" | "backward" | "none" } | undefined
@@ -1472,6 +1447,18 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
 
   const syncGhost = () => ghost.sync(textareaRef)
 
+  createEffect(() => {
+    if (!mention.fromButton()) return
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Node) || dropdownRef?.contains(target) || addReferenceRef?.contains(target)) return
+      if (target instanceof Element && target.closest(".night-city-context-menu")) return
+      mention.closeMention()
+    }
+    document.addEventListener("pointerdown", dismiss, true)
+    onCleanup(() => document.removeEventListener("pointerdown", dismiss, true))
+  })
+
   const scrollToActiveItem = () => {
     if (!dropdownRef) return
     const items = dropdownRef.querySelectorAll(".file-mention-item")
@@ -2214,10 +2201,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
     queueMicrotask(restoreInput)
   }
 
-  const predictionHint = () => [
-    <kbd>Tab</kbd>,
-    <span>{language.t("prompt.prediction.acceptLabel")}</span>,
-  ]
   const captureButton = () => (
     <CaptureButton
       scope={JSON.stringify([enterprise().accountScope, draftKey()])}
@@ -2262,11 +2245,12 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
       />
     </Show>,
     <div
-      ref={observeComposer}
+      ref={(element) => (composerRef = element)}
       class="prompt-input-container"
       data-ui="qa-composer"
       inert={surface.recoveringSubmission()}
-      data-compact-tools={compactTools() ? "true" : "false"}
+      data-composer-layout="unified"
+      data-compact-tools={props.sideChat ? "" : undefined}
       data-state={collapsed() ? "collapsed" : "expanded"}
       classList={{
         "prompt-input-container--dragging": !collapsed() && imageAttach.dragging(),
@@ -2367,97 +2351,6 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               onRemove={removeReviewComment}
               onClear={clearReviewComments}
             />
-          </Show>
-          <Show when={mention.showMention()}>
-            <PromptSuggestions
-              anchor={() => composerRef}
-              class="file-mention-dropdown"
-              ref={(element) => (dropdownRef = element)}
-            >
-              <Show when={mention.sessionPicker()}>
-                <SessionMentionPicker
-                  sessions={mention.sessionCandidates()}
-                  loading={mention.sessionLoading()}
-                  error={mention.sessionError()}
-                  hasMore={mention.sessionHasMore()}
-                  includeArchived={mention.includeArchived()}
-                  onSearch={mention.searchSessions}
-                  onIncludeArchived={mention.setIncludeArchived}
-                  onLoadMore={mention.loadMoreSessions}
-                  onRetry={mention.retrySessions}
-                  onClose={() => {
-                    mention.closeMention()
-                    textareaRef?.focus()
-                  }}
-                  onSelect={(item) => {
-                    if (textareaRef) mention.selectSession(item, textareaRef, setText, adjustHeight)
-                  }}
-                />
-              </Show>
-              <Show
-                when={!mention.sessionPicker() && mention.mentionResults().length > 0}
-                fallback={
-                  <Show when={!mention.sessionPicker()}>
-                    <div class="file-mention-empty">No files or folders found</div>
-                  </Show>
-                }
-              >
-                <For each={mention.mentionResults()}>
-                  {(item, index) => (
-                    <>
-                      <div
-                        class="file-mention-item"
-                        classList={{ "file-mention-item--active": index() === mention.mentionIndex() }}
-                        onMouseDown={(e) => {
-                          e.preventDefault()
-                          if (textareaRef) mention.selectMention(item, textareaRef, setText, adjustHeight)
-                        }}
-                        onMouseEnter={() => mention.setMentionIndex(index())}
-                      >
-                        {item.type === "terminal" ? (
-                          <>
-                            <Icon name="console" class="file-mention-icon" />
-                            <span class="file-mention-name">{item.label}</span>
-                            <span class="file-mention-dir">{item.description}</span>
-                          </>
-                        ) : item.type === "git-changes" ? (
-                          <>
-                            <Icon name="branch" class="file-mention-icon" />
-                            <span class="file-mention-name">{item.label}</span>
-                            <span class="file-mention-dir">{item.description}</span>
-                          </>
-                        ) : item.type === "past-chats" ? (
-                          <>
-                            <Icon name="history" class="file-mention-icon" />
-                            <span class="file-mention-name">{language.t("prompt.pastChats.title")}</span>
-                          </>
-                        ) : item.type === "file-picker" ? (
-                          <>
-                            <Icon name="folder" class="file-mention-icon" />
-                            <span class="file-mention-name">{item.label}</span>
-                            <span class="file-mention-dir">{item.description}</span>
-                          </>
-                        ) : (
-                          <>
-                            <FileIcon
-                              node={{ path: item.value, type: item.type === "folder" ? "directory" : "file" }}
-                              class="file-mention-icon"
-                            />
-                            <span class="file-mention-name">
-                              {item.type === "folder" ? `${fileName(item.value)}/` : fileName(item.value)}
-                            </span>
-                            <span class="file-mention-dir">{dirName(item.value)}</span>
-                          </>
-                        )}
-                      </div>
-                      <Show when={item.type === "file-picker" && index() < mention.mentionResults().length - 1}>
-                        <div class="file-mention-separator" />
-                      </Show>
-                    </>
-                  )}
-                </For>
-              </Show>
-            </PromptSuggestions>
           </Show>
           <Show when={slash.show()}>
             <PromptSuggestions
@@ -2607,21 +2500,14 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
               </Button>
               {submitButton()}
             </Show>
-            <Show
-              when={!props.sideChat}
-              fallback={
-                <div class="prompt-prediction-hint" aria-hidden={!prediction.text()}>
-                  <Show when={prediction.text()}>{predictionHint()}</Show>
+            <div class={props.sideChat ? "side-prediction" : "prompt-input-tools"}>
+              <Show when={prediction.text()}>
+                <div class="prompt-prediction-hint">
+                  <kbd>Tab</kbd>
+                  <span>{language.t("prompt.prediction.acceptLabel")}</span>
                 </div>
-              }
-            >
-              <div class="prompt-input-tools">
-                {captureButton()}
-                <Show when={prediction.text()}>
-                  <div class="prompt-prediction-hint">{predictionHint()}</div>
-                </Show>
-              </div>
-            </Show>
+              </Show>
+            </div>
           </div>
           <Show when={props.blockedReason?.()} keyed>
             {(reason) => (
@@ -2644,15 +2530,220 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           <Show when={surface.saveFailed()}>
             <div role="status">草稿未保存 <Button size="small" variant="ghost" disabled={!surface.canMutate()} onClick={surface.retrySave}>重试</Button></div>
           </Show>
-          <Show when={!props.sideChat || sideTools()}>
-          <div class="prompt-input-hint" data-ui="qa-composer-footer">
-            <Show when={props.sideChat}>{captureButton()}</Show>
-            <PromptReferenceActions references={references} disabled={isDisabled() || !!props.blocked?.()} />
+          <Show when={mention.showMention()}>
             <div
-              class="prompt-input-hint-selectors"
-              data-ui="qa-composer-selectors"
-              data-document-agent={documentAgent() ? "true" : undefined}
+              class="composer-references"
+              ref={(element) => (dropdownRef = element)}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" || event.defaultPrevented) return
+                event.preventDefault()
+                event.stopPropagation()
+                mention.closeMention()
+                textareaRef?.focus()
+              }}
             >
+              <Show when={mention.fromButton() && !mention.sessionPicker()}>
+                <label class="composer-reference-search">
+                  <span class="codicon codicon-search" aria-hidden="true" />
+                  <input
+                    aria-label={language.t("prompt.reference.search")}
+                    placeholder={language.t("prompt.reference.search")}
+                    value={mention.query() ?? ""}
+                    onInput={(event) => mention.search(event.currentTarget.value)}
+                    ref={(node) => queueMicrotask(() => node.isConnected && node.focus({ preventScroll: true }))}
+                    onKeyDown={(event) => {
+                      if (mention.onKeyDown(event, textareaRef, setText, adjustHeight)) {
+                        if (event.key === "Escape") textareaRef?.focus()
+                      }
+                    }}
+                  />
+                </label>
+                <Show when={night()}>
+                  <PromptReferenceActions references={references} disabled={isDisabled() || !!props.blocked?.()} />
+                  <PromptReferenceSummary references={references} disabled={isDisabled() || !!props.blocked?.()} />
+                </Show>
+              </Show>
+              <Show when={mention.sessionPicker()}>
+                <SessionMentionPicker
+                  sessions={mention.sessionCandidates()}
+                  loading={mention.sessionLoading()}
+                  error={mention.sessionError()}
+                  hasMore={mention.sessionHasMore()}
+                  includeArchived={mention.includeArchived()}
+                  onSearch={mention.searchSessions}
+                  onIncludeArchived={mention.setIncludeArchived}
+                  onLoadMore={mention.loadMoreSessions}
+                  onRetry={mention.retrySessions}
+                  onClose={() => {
+                    mention.closeMention()
+                    textareaRef?.focus()
+                  }}
+                  onSelect={(item) => {
+                    if (textareaRef) mention.selectSession(item, textareaRef, setText, adjustHeight)
+                  }}
+                />
+              </Show>
+              <Show
+                when={!mention.sessionPicker() && mention.mentionResults().length > 0}
+                fallback={
+                  <Show when={!mention.sessionPicker()}>
+                    <div class="file-mention-empty">{language.t("prompt.reference.empty")}</div>
+                  </Show>
+                }
+              >
+                <For each={mention.mentionResults()}>
+                  {(item, index) => (
+                    <>
+                      <button
+                        type="button"
+                        class="file-mention-item"
+                        classList={{ "file-mention-item--active": index() === mention.mentionIndex() }}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          if (textareaRef) mention.selectMention(item, textareaRef, setText, adjustHeight)
+                        }}
+                        onMouseEnter={() => mention.setMentionIndex(index())}
+                      >
+                        {item.type === "terminal" ? (
+                          <>
+                            <Icon name="console" class="file-mention-icon" />
+                            <span class="file-mention-name">{language.t("prompt.reference.terminal")}</span>
+                            <span class="file-mention-dir">{language.t("prompt.reference.terminal.description")}</span>
+                          </>
+                        ) : item.type === "git-changes" ? (
+                          <>
+                            <Icon name="branch" class="file-mention-icon" />
+                            <span class="file-mention-name">{language.t("prompt.reference.git")}</span>
+                            <span class="file-mention-dir">{language.t("prompt.reference.git.description")}</span>
+                          </>
+                        ) : item.type === "past-chats" ? (
+                          <>
+                            <Icon name="history" class="file-mention-icon" />
+                            <span class="file-mention-name">{language.t("prompt.pastChats.title")}</span>
+                          </>
+                        ) : item.type === "file-picker" ? (
+                          <>
+                            <Icon name="folder" class="file-mention-icon" />
+                            <span class="file-mention-name">{language.t("prompt.reference.browse")}</span>
+                            <span class="file-mention-dir">{language.t("prompt.reference.browse.description")}</span>
+                          </>
+                        ) : (
+                          <>
+                            <FileIcon
+                              node={{ path: item.value, type: item.type === "folder" ? "directory" : "file" }}
+                              class="file-mention-icon"
+                            />
+                            <span class="file-mention-name">
+                              {item.type === "folder" ? `${fileName(item.value)}/` : fileName(item.value)}
+                            </span>
+                            <span class="file-mention-dir">{dirName(item.value)}</span>
+                          </>
+                        )}
+                      </button>
+                      <Show when={item.type === "file-picker" && index() < mention.mentionResults().length - 1}>
+                        <div class="file-mention-separator" />
+                      </Show>
+                    </>
+                  )}
+                </For>
+              </Show>
+            </div>
+          </Show>
+          <Show when={!props.sideChat || sideTools()}>
+          <div class="composer-controls" data-ui="qa-composer-footer">
+            <div class="composer-leading">
+              <Button
+                ref={addReferenceRef}
+                size="small"
+                variant="ghost"
+                class="composer-add"
+                data-ui="qa-action-add-reference"
+                aria-label={language.t("prompt.reference.add")}
+                title={language.t("prompt.reference.add")}
+                aria-expanded={mention.showMention()}
+                disabled={editBlocked()}
+                onMouseDown={(event: MouseEvent) => event.preventDefault()}
+                onClick={() => {
+                  if (!textareaRef) return
+                  if (mention.showMention()) {
+                    mention.closeMention()
+                    textareaRef.focus()
+                    return
+                  }
+                  slash.close()
+                  mention.openFromButton(textareaRef)
+                }}
+              >
+                <span class="codicon codicon-add" aria-hidden="true" />
+              </Button>
+              <ComposerApproval
+                active={autoApprove()}
+                select={(enabled) => vscode.postMessage({ type: "toggleAutoApprove", enabled })}
+              />
+            </div>
+            <div class="composer-tools" role="group" data-ui="qa-utility-actions">
+              {captureButton()}
+              <Tooltip value={language.t("prompt.action.enhance")} placement="top">
+                <Button
+                  variant="ghost"
+                  size="small"
+                  onClick={handleEnhance}
+                  disabled={!canEnhance()}
+                  aria-label={language.t("prompt.action.enhance")}
+                  data-ui="qa-action-enhance"
+                >
+                  <WandSparkles size={16} class={enhancing() ? "enhance-spinner" : ""} />
+                </Button>
+              </Tooltip>
+              <Show when={showIndexing()}>
+                <div class="composer-index-actions" data-ui="qa-indexing-actions">
+                  <IndexingProgressButton
+                    title="RAG index"
+                    label="RAG"
+                    icon="database"
+                    fillAxis="vertical"
+                    status={() => indexing.pipelines().rag}
+                    onClick={handleOpenIndexingSettings}
+                  />
+                  <IndexingProgressButton
+                    title="Documents index"
+                    label="Documents"
+                    icon="book"
+                    fillAxis="horizontal"
+                    status={() => indexing.pipelines().documents}
+                    onClick={handleOpenIndexingSettings}
+                  />
+                </div>
+              </Show>
+              <Tooltip value={language.t("prompt.panel.collapse")} placement="top">
+                <IconButton
+                  icon="layout-bottom-partial"
+                  variant="ghost"
+                  size="small"
+                  onClick={collapse}
+                  disabled={speech.active()}
+                  aria-label={language.t("prompt.panel.collapse")}
+                  aria-expanded="true"
+                  class="prompt-collapse-button"
+                  data-ui="qa-action-collapse-input"
+                />
+              </Tooltip>
+              <Show when={sandboxVisible()}>
+                <SandboxButtonBase
+                  enabled={sandboxEnabled()}
+                  available={sandboxReady() ? sandboxAvailable() : undefined}
+                  reason={sandboxReason()}
+                  disabled={sandboxDisabled()}
+                  tooltip={<SandboxTooltipContent enabled={sandboxEnabled()} network={sandboxNetworkEnabled()} />}
+                  tooltipClass="prompt-sandbox-tooltip-content"
+                  onToggle={toggleSandbox}
+                />
+              </Show>
+              <Show when={canUseSpeech()}>
+                <SpeechToTextButton speech={speech} disabled={isDisabled()} start={startSpeech} label={language.t} />
+              </Show>
+            </div>
+            <div class="composer-settings" data-ui="qa-composer-selectors">
               <ModeSwitcher sessionID={sid} />
               <Show when={documentAgent()}>
                 <Tooltip
@@ -2680,316 +2771,47 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
                   </Button>
                 </Tooltip>
               </Show>
-              <ModelSelector sessionID={sid} />
-              <ThinkingSelector class="night-city-thinking" sessionID={sid} />
-              <Show when={session.hasModelOverride(sid())}>
-                <Tooltip value={language.t("prompt.action.resetModel")} placement="top">
-                  <Button
-                    variant="ghost"
-                    size="small"
-                    onClick={() => session.clearModelOverride(sid())}
-                    aria-label={language.t("prompt.action.resetModel")}
-                    class="prompt-selector-reset"
-                    data-ui="qa-selector-reset"
-                  >
-                    <span class="codicon codicon-close prompt-action-codicon" aria-hidden="true" />
-                  </Button>
-                </Tooltip>
-              </Show>
+              <ModelSelector combined sessionID={sid} />
             </div>
-            <div class="prompt-input-hint-actions" data-ui="qa-composer-actions">
-              <PromptReferenceSummary references={references} disabled={isDisabled() || !!props.blocked?.()} />
-              <Show when={showIndexing()}>
-                <div class="prompt-input-indexing-actions" data-ui="qa-indexing-actions">
-                  <IndexingProgressButton
-                    title="RAG index"
-                    label="RAG"
-                    icon="database"
-                    fillAxis="vertical"
-                    status={() => indexing.pipelines().rag}
-                    onClick={handleOpenIndexingSettings}
-                  />
-                  <IndexingProgressButton
-                    title="Documents index"
-                    label="Documents"
-                    icon="book"
-                    fillAxis="horizontal"
-                    status={() => indexing.pipelines().documents}
-                    onClick={handleOpenIndexingSettings}
-                  />
-                </div>
-              </Show>
-              <span class="night-city-send-hint">Enter 发送 · Shift+Enter 换行</span>
-              <div
-                class="prompt-input-utility-actions"
-                data-ui="qa-utility-actions"
-                data-night-auto-approve={autoApprove()}
-                data-night-sandbox={sandboxEnabled()}
-                data-night-speech={speech.active() || speechAction.busy(speech) || speech.state() === "error"}
-              >
-                <Tooltip value={language.t("prompt.panel.collapse")} placement="top">
-                  <IconButton
-                    icon="layout-bottom-partial"
-                    variant="ghost"
-                    size="small"
-                    onClick={collapse}
-                    disabled={speech.active()}
-                    aria-label={language.t("prompt.panel.collapse")}
-                    aria-expanded="true"
-                    class="prompt-collapse-button"
-                    data-ui="qa-action-collapse-input"
-                  />
-                </Tooltip>
-                <Tooltip
-                  value={
-                    autoApprove()
-                      ? language.t("prompt.action.autoApprove.enabled")
-                      : language.t("prompt.action.autoApprove.disabled")
-                  }
-                  placement="top"
-                >
-                  <Button
-                    variant="ghost"
-                    size="small"
-                    onClick={() => vscode.postMessage({ type: "toggleAutoApprove" })}
-                    aria-label={
-                      autoApprove()
-                        ? language.t("prompt.action.autoApprove.disable")
-                        : language.t("prompt.action.autoApprove.enable")
-                    }
-                    aria-pressed={autoApprove()}
-                    class={`prompt-status-button ${autoApprove() ? "prompt-status-button--active" : ""}`}
-                    data-ui="qa-action-auto-approve"
-                  >
-                    <PromptStatusIcon name="shield" />
-                  </Button>
-                </Tooltip>
-                <Show when={sandboxVisible()}>
-                  <SandboxButtonBase
-                    enabled={sandboxEnabled()}
-                    available={sandboxReady() ? sandboxAvailable() : undefined}
-                    reason={sandboxReason()}
-                    disabled={sandboxDisabled()}
-                    tooltip={<SandboxTooltipContent enabled={sandboxEnabled()} network={sandboxNetworkEnabled()} />}
-                    tooltipClass="prompt-sandbox-tooltip-content"
-                    onToggle={toggleSandbox}
-                  />
-                </Show>
-                <Tooltip value={language.t("prompt.action.enhance")} placement="top">
-                  <Button
-                    variant="ghost"
-                    size="small"
-                    onClick={handleEnhance}
-                    disabled={!canEnhance()}
-                    aria-label={language.t("prompt.action.enhance")}
-                    data-ui="qa-action-enhance"
-                  >
-                    <WandSparkles size={16} class={enhancing() ? "enhance-spinner" : ""} />
-                  </Button>
-                </Tooltip>
-                <Show when={canUseSpeech()}>
-                  <SpeechToTextButton speech={speech} disabled={isDisabled()} start={startSpeech} label={language.t} />
-                </Show>
-                <DropdownMenu
-                  gutter={6}
-                  placement="top-end"
-                  slide
-                  fitViewport
-                  overflowPadding={8}
-                  open={moreOpen()}
-                  onOpenChange={(open) => {
-                    setMoreOpen(open)
-                    setThinkingOpen(false)
-                  }}
-                >
-                  <Tooltip value={language.t("common.moreOptions")} placement="top">
-                    <DropdownMenu.Trigger
-                      class={`prompt-overflow-button prompt-overflow-button--${speech.state()}`}
-                      data-ui="qa-action-more"
-                      aria-label={language.t("common.moreOptions")}
-                      aria-busy={speechAction.busy(speech)}
-                      aria-pressed={sandboxEnabled() || speech.active()}
+            <Show when={!props.sideChat}>
+            <div class="composer-submit" data-ui="qa-composer-actions">
+              <Show
+                when={showStop()}
+                fallback={
+                  <Tooltip value={sendLabel()} placement="top">
+                    <Button
+                      variant="ghost"
+                      size="small"
+                      onClick={handleSendClick}
+                      aria-disabled={!canSend()}
+                      aria-busy={imageAttach.reading() || submitting()}
+                      aria-describedby={props.blockedReason?.() ? blockedHelpId() : undefined}
+                      aria-label={sendLabel()}
+                      class="prompt-send-button"
+                      data-ui="qa-action-submit"
                     >
-                      <span class="codicon codicon-ellipsis" aria-hidden="true" />
-                      <Show
-                        when={speechAction.busy(speech) || speech.state() === "recording" || speech.state() === "error"}
-                      >
-                        <span
-                          class={`codicon codicon-${speech.state() === "error" ? "error" : speechAction.busy(speech) ? "sync" : "record"} prompt-overflow-state`}
-                          aria-hidden="true"
-                        />
+                      <Show when={submitting()} fallback={<span class="codicon codicon-arrow-up" aria-hidden="true" />}>
+                        <span class="codicon codicon-loading codicon-modifier-spin" aria-hidden="true" />
                       </Show>
-                    </DropdownMenu.Trigger>
+                    </Button>
                   </Tooltip>
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.Content
-                      class="prompt-compact-menu prompt-overflow-menu"
-                      data-ui="qa-action-more-menu"
-                      ref={moreMenu}
-                    >
-                      <Show
-                        when={thinkingOpen()}
-                        fallback={
-                          <>
-                            <Show when={compactTools() || night()}>
-                              <Show when={showIndexing()}>
-                                <For
-                                  each={[
-                                    { label: "RAG", icon: "database", status: indexing.pipelines().rag },
-                                    { label: "Documents", icon: "book", status: indexing.pipelines().documents },
-                                  ]}
-                                >
-                                  {(item) => (
-                                    <DropdownMenu.Item onSelect={handleOpenIndexingSettings}>
-                                      <span class={`codicon codicon-${item.icon}`} aria-hidden="true" />
-                                      <DropdownMenu.ItemLabel>
-                                        {item.label} {language.t("prompt.indexing.label")}
-                                      </DropdownMenu.ItemLabel>
-                                      <span
-                                        class={`codicon codicon-${indexingMark(item.status)}`}
-                                        data-tone={indexingPipelineTone(item.status)}
-                                        aria-hidden="true"
-                                      />
-                                    </DropdownMenu.Item>
-                                  )}
-                                </For>
-                              </Show>
-                              <Show when={session.variantList(sid()).length > 0}>
-                                <DropdownMenu.Item
-                                  class="prompt-thinking-menu-trigger"
-                                  closeOnSelect={false}
-                                  onSelect={() => {
-                                    setThinkingOpen(true)
-                                    requestAnimationFrame(() =>
-                                      moreMenu
-                                        ?.querySelector<HTMLElement>('[data-ui="qa-thinking-menu"] [role="menuitem"]')
-                                        ?.focus(),
-                                    )
-                                  }}
-                                >
-                                  <span class="codicon codicon-lightbulb" aria-hidden="true" />
-                                  <DropdownMenu.ItemLabel>
-                                    {language.t("prompt.thinking.tooltip")}
-                                  </DropdownMenu.ItemLabel>
-                                  <span>
-                                    {thinkingVariantLabel(
-                                      session.currentVariant(sid()) ?? "",
-                                      language.t("prompt.thinking.variant.none"),
-                                    )}
-                                  </span>
-                                  <Icon name="chevron-right" size="small" />
-                                </DropdownMenu.Item>
-                              </Show>
-                              <DropdownMenu.Separator />
-                              <DropdownMenu.Item onSelect={() => vscode.postMessage({ type: "toggleAutoApprove" })}>
-                                <span class="codicon codicon-shield" aria-hidden="true" />
-                                <DropdownMenu.ItemLabel>
-                                  {autoApprove() ? "关闭自动审批" : "开启自动审批"}
-                                </DropdownMenu.ItemLabel>
-                              </DropdownMenu.Item>
-                              <DropdownMenu.Item disabled={!canEnhance()} onSelect={handleEnhance}>
-                                <span class="codicon codicon-sparkle" aria-hidden="true" />
-                                <DropdownMenu.ItemLabel>{language.t("prompt.action.enhance")}</DropdownMenu.ItemLabel>
-                              </DropdownMenu.Item>
-                              <Show when={documentAgent()}>
-                                <DropdownMenu.Item onSelect={restoreDocumentOnly} disabled={!documentCodeEnabled()}>
-                                  <span class="codicon codicon-book" aria-hidden="true" />
-                                  <DropdownMenu.ItemLabel>
-                                    {language.t(
-                                      documentCodeEnabled()
-                                        ? "documentAgent.scope.documentsAndCode"
-                                        : "documentAgent.scope.documentsOnly",
-                                    )}
-                                  </DropdownMenu.ItemLabel>
-                                </DropdownMenu.Item>
-                              </Show>
-                            </Show>
-                            <DropdownMenu.Item disabled={speech.active()} onSelect={collapse}>
-                              <Icon name="layout-bottom-partial" size="small" />
-                              <DropdownMenu.ItemLabel>{language.t("prompt.panel.collapse")}</DropdownMenu.ItemLabel>
-                              <span class="prompt-compact-menu-state" aria-hidden="true" />
-                            </DropdownMenu.Item>
-                            <Show when={session.hasModelOverride(sid())}>
-                              <DropdownMenu.Item onSelect={() => session.clearModelOverride(sid())}>
-                                <span class="codicon codicon-close prompt-compact-menu-icon" aria-hidden="true" />
-                                <DropdownMenu.ItemLabel>
-                                  {language.t("prompt.action.resetModel")}
-                                </DropdownMenu.ItemLabel>
-                              </DropdownMenu.Item>
-                            </Show>
-                            <Show when={sandboxVisible()}>
-                              <DropdownMenu.Item disabled={sandboxDisabled()} onSelect={toggleSandbox}>
-                                <Icon name="lock" size="small" />
-                                <DropdownMenu.ItemLabel>
-                                  {language.t(
-                                    sandboxEnabled() ? "prompt.action.sandbox.disable" : "prompt.action.sandbox.enable",
-                                  )}
-                                </DropdownMenu.ItemLabel>
-                                <span
-                                  class={`codicon codicon-${sandboxEnabled() ? "check" : "circle-outline"} prompt-compact-menu-state`}
-                                  aria-hidden="true"
-                                />
-                              </DropdownMenu.Item>
-                            </Show>
-                            <Show when={canUseSpeech()}>
-                              <DropdownMenu.Item
-                                disabled={speechAction.locked(speech, isDisabled())}
-                                onSelect={() => speechAction.run(speech, isDisabled(), startSpeech)}
-                              >
-                                <span class="codicon codicon-mic prompt-compact-menu-icon" aria-hidden="true" />
-                                <DropdownMenu.ItemLabel>
-                                  {speechAction.label(speech, language.t)}
-                                </DropdownMenu.ItemLabel>
-                                <Show when={speechAction.busy(speech) || speech.state() === "recording"}>
-                                  <span
-                                    class={`codicon codicon-${speechAction.busy(speech) ? "sync" : "record"} prompt-compact-menu-state`}
-                                    aria-hidden="true"
-                                  />
-                                </Show>
-                              </DropdownMenu.Item>
-                            </Show>
-                          </>
-                        }
-                      >
-                        <DropdownMenu.Item
-                          closeOnSelect={false}
-                          onSelect={() => {
-                            setThinkingOpen(false)
-                            requestAnimationFrame(() =>
-                              moreMenu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus(),
-                            )
-                          }}
-                        >
-                          <Icon name="chevron-left" size="small" />
-                          <DropdownMenu.ItemLabel>{language.t("common.goBack")}</DropdownMenu.ItemLabel>
-                        </DropdownMenu.Item>
-                        <DropdownMenu.Separator />
-                        <div data-ui="qa-thinking-menu">
-                          <For each={session.variantList(sid())}>
-                            {(variant) => (
-                              <DropdownMenu.Item
-                                onSelect={() => {
-                                  session.selectVariant(variant, sid())
-                                  requestAnimationFrame(focusInput)
-                                }}
-                              >
-                                <DropdownMenu.ItemLabel>
-                                  {thinkingVariantLabel(variant, language.t("prompt.thinking.variant.none"))}
-                                </DropdownMenu.ItemLabel>
-                                <Show when={session.currentVariant(sid()) === variant}>
-                                  <Icon name="check" size="small" />
-                                </Show>
-                              </DropdownMenu.Item>
-                            )}
-                          </For>
-                        </div>
-                      </Show>
-                    </DropdownMenu.Content>
-                  </DropdownMenu.Portal>
-                </DropdownMenu>
-                <Show when={!props.sideChat}>{submitButton()}</Show>
-              </div>
+                }
+              >
+                <Tooltip value={language.t("prompt.action.stop")} placement="top">
+                  <Button
+                    variant="ghost"
+                    size="small"
+                    onClick={stopPrompt}
+                    aria-label={language.t("prompt.action.stop")}
+                    class="prompt-stop-button"
+                    data-ui="qa-action-submit"
+                  >
+                    <span class="codicon codicon-debug-stop prompt-action-codicon" aria-hidden="true" />
+                  </Button>
+                </Tooltip>
+              </Show>
             </div>
+            </Show>
           </div>
           </Show>
         </>

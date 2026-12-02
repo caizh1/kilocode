@@ -13,8 +13,8 @@ type Message = {
   projects?: unknown[]
 }
 
-async function open(page: Page, firstConfig: "configLoaded" | "configUpdated" = "configLoaded") {
-  await page.addInitScript((firstConfig) => {
+async function open(page: Page, firstConfig: "configLoaded" | "configUpdated" = "configLoaded", fromComposer = false) {
+  await page.addInitScript(({ firstConfig, fromComposer }) => {
     const messages: Message[] = []
     Object.defineProperty(window, "__chipmateIndexingMessages", { configurable: true, value: messages })
     const send = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data }))
@@ -105,16 +105,17 @@ async function open(page: Page, firstConfig: "configLoaded" | "configUpdated" = 
                 autoDownload: true,
               })
             }
-          }, 0)
+          }, fromComposer && message.type === "requestConfig" ? 150 : 0)
         },
         getState: () => undefined,
         setState: () => {},
       }),
     })
-  }, firstConfig)
-  await page.goto(STORY, { waitUntil: "load" })
+  }, { firstConfig, fromComposer })
+  const entry = fromComposer ? STORY.replace("settings--settings-panel", "settings--composer-indexing-entry") : STORY
+  await page.goto(entry, { waitUntil: "load" })
   await page.waitForSelector("[data-ui='settings-shell']", { state: "visible" })
-  await navigate(page, "Indexing")
+  if (!fromComposer) await navigate(page, "Indexing")
   await expect(page.getByRole("tabpanel", { name: "Indexing" })).toBeVisible()
 }
 
@@ -131,6 +132,13 @@ async function navigate(page: Page, name: string) {
 async function messages(page: Page) {
   return page.evaluate(() => (window as unknown as { __chipmateIndexingMessages: Message[] }).__chipmateIndexingMessages)
 }
+
+test("从对话框冷启动索引页，等待功能配置后仍选中索引", async ({ page }) => {
+  await open(page, "configLoaded", true)
+  const navigations = (await messages(page)).filter((item) => item.type === "settingsTabChanged")
+  expect(navigations).not.toContainEqual(expect.objectContaining({ tab: "models" }))
+  expect(navigations).not.toContainEqual(expect.objectContaining({ tab: "providers" }))
+})
 
 test("首次收到完整配置更新后，宿主就绪不会重复读取配置", async ({ page }) => {
   await open(page, "configUpdated")

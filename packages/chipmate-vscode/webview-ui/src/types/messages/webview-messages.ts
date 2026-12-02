@@ -132,6 +132,7 @@ export interface ReleaseSessionCacheRequest {
 }
 
 export interface LoadMessagesRequest {
+  around?: string
   type: "loadMessages"
   sessionID: string
   mode?: MessageLoadMode
@@ -1190,6 +1191,7 @@ export interface RequestAutoApproveStateMessage {
 
 export interface ToggleAutoApproveMessage {
   type: "toggleAutoApprove"
+  enabled?: boolean
 }
 
 export interface RequestSandboxStatusMessage {
@@ -1502,6 +1504,8 @@ export type WebviewMessage =
   | { type: "cancelHistorySearch" }
   | { type: "cancelHistoryBody"; requestId: string }
   | HistorySearchPageRequest
+  | { type: "inputDirectory"; sessionID: string; requestId: string; before?: string; search?: string }
+  | { type: "cancelInputDirectory"; requestId: string }
   | HistoryBodyRequest
   | ReleaseSessionCacheRequest
   | LoadSessionsRequest

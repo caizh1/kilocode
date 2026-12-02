@@ -23,6 +23,8 @@ import {
 import type { Accessor, Component } from "solid-js"
 import { Virtualizer, type VirtualizerHandle } from "virtua/solid"
 import { PopupSelector } from "./PopupSelector"
+import { ComposerEffort, type ComposerVariants } from "./ComposerEffort"
+import { thinkingVariantLabel } from "./ThinkingSelector"
 import { Button } from "@chipmate/chipmate-ui/button"
 import { IconButton } from "@chipmate/chipmate-ui/icon-button"
 import { Tag } from "@chipmate/chipmate-ui/tag"
@@ -115,6 +117,9 @@ interface ScrollAnchor {
 // ---------------------------------------------------------------------------
 
 export interface ModelSelectorBaseProps {
+  /** 主输入框在同一浮层内切换档位和模型名单。 */
+  composer?: ComposerVariants
+  resetOverride?: () => void
   /** Current selection (null = nothing selected) */
   value: ModelSelection | null
   /** Called when the user picks a model */
@@ -208,9 +213,36 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   })
 
   const [open, setOpen] = createSignal(false)
-  // Shared, host-persisted expand/collapse preference (see VSCodeProvider).
-  const expanded = vscode.getModelSelectorExpanded
-  const setExpanded = vscode.setModelSelectorExpanded
+  const [page, setPage] = createSignal<"models" | "effort">("models")
+  const supportsEffort = () => (props.composer?.list().length ?? 0) > 1
+  const effortPage = () => page() === "effort" && supportsEffort()
+  const effortLabel = () => {
+    const value = props.composer?.current()
+    return value ? thinkingVariantLabel(value, language.t("prompt.thinking.variant.none")) : ""
+  }
+  function changeOpen(next: boolean) {
+    if (next) {
+      setComposerDetails(false)
+      setPage(supportsEffort() ? "effort" : "models")
+    }
+    setOpen(next)
+  }
+  function showEffort() {
+    setPage("effort")
+  }
+  let previousScope = props.composer?.scope()
+  createEffect(() => {
+    const scope = props.composer?.scope()
+    if (scope === previousScope) return
+    previousScope = scope
+    setOpen(false)
+  })
+  const [composerDetails, setComposerDetails] = createSignal(false)
+  const expanded = () => (props.composer ? composerDetails() : vscode.getModelSelectorExpanded())
+  const setExpanded = (value: boolean) => {
+    if (props.composer) setComposerDetails(value)
+    else vscode.setModelSelectorExpanded(value)
+  }
   const [search, setSearch] = createSignal("")
   const [debouncedSearch, setDebouncedSearch] = createSignal("")
   const [selectedKey, setSelectedKey] = createSignal(CLEAR_KEY)
@@ -283,6 +315,10 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   // Debounce search input to avoid re-filtering on every keystroke
   createEffect(() => {
     const q = search()
+    if (props.composer) {
+      setDebouncedSearch(q)
+      return
+    }
     const t = setTimeout(() => setDebouncedSearch(q), 250)
     onCleanup(() => clearTimeout(t))
   })
@@ -419,6 +455,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
 
   // Collapse state is honored even during search so users can skip past
   // large providers (e.g. ChipMate Gateway) without scrolling through every match.
+  const flat = () => !!props.composer && groups().length === 1 && !collapsed().has(groups()[0].key)
   const isGroupOpen = (key: string) => !collapsed().has(key)
 
   function toggleGroup(key: string) {
@@ -446,7 +483,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
     const result: ModelNode[] = []
     if (props.allowClear) result.push({ key: CLEAR_KEY, kind: "row", row: { key: CLEAR_KEY, kind: "clear" } })
     for (const group of groups()) {
-      result.push({ key: groupKey(group.key), kind: "group", group })
+      if (!flat()) result.push({ key: groupKey(group.key), kind: "group", group })
       if (!isGroupOpen(group.key)) continue
       result.push(...group.rows.map((row) => ({ key: row.key, kind: "row" as const, row, group })))
     }
@@ -551,7 +588,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   })
 
   createEffect(() => {
-    if (open()) {
+    if (open() && !effortPage()) {
       const active = activeModel()
       const snap = active ? modelKey(active.providerID, active.id) : null
       setOpenSnapshot(snap)
@@ -565,8 +602,10 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
         setPreActiveKey(next)
         setPreviewKey(next)
         requestAnimationFrame(() => {
-          searchRef?.focus()
-          scrollRow(next ?? CLEAR_KEY, "center")
+          if (open() && !effortPage()) {
+            searchRef?.focus()
+            scrollRow(next ?? CLEAR_KEY, "center")
+          }
         })
       })
       return
@@ -581,17 +620,24 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
 
   // Register before the popover mounts so programmatic slash-command opens
   // always restore the prompt before the popover's own Escape handler runs.
-  const onTrigger = () => setOpen(true)
+  const onTrigger = () => {
+    setPage("models")
+    setOpen(true)
+  }
+  const onVariantTrigger = () => changeOpen(true)
   const onEscape = (e: KeyboardEvent) => {
     if (!open() || e.key !== "Escape") return
     e.preventDefault()
     e.stopImmediatePropagation()
-    cancel()
+    if (props.composer && !effortPage() && supportsEffort()) showEffort()
+    else cancel()
   }
   window.addEventListener("openModelPicker", onTrigger)
+  if (props.composer) window.addEventListener("openVariantPicker", onVariantTrigger)
   window.addEventListener("keydown", onEscape, true)
   onCleanup(() => {
     window.removeEventListener("openModelPicker", onTrigger)
+    window.removeEventListener("openVariantPicker", onVariantTrigger)
     window.removeEventListener("keydown", onEscape, true)
     clearTimeout(previewTimer)
   })
@@ -602,6 +648,10 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
       return
     }
     props.onSelect(model.providerID, model.id)
+    if (supportsEffort()) {
+      showEffort()
+      return
+    }
     setOpen(false)
     props.onPick?.()
   }
@@ -624,7 +674,11 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
   function configure() {
     setOpen(false)
     if (internalOfflineProviderDefaults()) {
-      dialog.show(() => <Suspense fallback={<p role="status">{language.t("common.loading")}</p>}><CustomProviderDialog /></Suspense>)
+      dialog.show(() => (
+        <Suspense fallback={<p role="status">{language.t("common.loading")}</p>}>
+          <CustomProviderDialog />
+        </Suspense>
+      ))
       return
     }
     vscode.postMessage({ type: "openSettingsPanel", tab: "providers" })
@@ -804,9 +858,16 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
     )
   }
   const label = () => props.label ?? language.t("dialog.model.select.title")
-  const controlLabel = () => `${label()}: ${triggerLabel()}`
+  const controlLabel = () =>
+    `${props.composer ? language.t("prompt.modelAndEffort") : label()}: ${triggerLabel()}${effortLabel() ? " " + effortLabel() : ""}`
   const searchLabel = () => `${controlLabel()}. ${language.t("dialog.model.search.placeholder")}`
   const describedBy = () => (props.description ? descriptionID : undefined)
+  // Keep the search field and first result in place while the filtered list changes.
+  const listHeight = createMemo((previous: number) => {
+    if (!props.composer) return 300
+    if (search().trim() && previous) return previous
+    return Math.min(300, Math.max(setup() ? 124 : 60, nodes().length * 29 + 34))
+  }, 0)
   const freeLabel = () => language.t("model.tag.free")
   const dataLabel = () => freeDataLabel(language.t("model.tag.free"), language.t("model.tag.dataCollected"))
   const autoLabel = (model: EnrichedModel) => autoSummary(model)
@@ -824,22 +885,24 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
         </span>
       </Show>
       <PopupSelector
-        expanded={details()}
-        preferredWidth={350}
+        expanded={!effortPage() && details()}
+        preferredWidth={props.composer ? 254 : 350}
         preferredExpandedWidth={450}
-        preferredHeight={300}
+        preferredHeight={listHeight()}
         preferredExpandedHeight={800}
-        minHeight={200}
+        minHeight={props.composer ? 75 : 200}
+        gutter={props.composer ? 5 : 4}
         placement={props.placement ?? "top-start"}
         deferDismiss={props.deferDismiss}
         portal={props.portal}
         open={open()}
-        onOpenChange={setOpen}
+        onOpenChange={changeOpen}
         triggerAs={Button}
         triggerProps={{
           variant: "secondary",
           size: "normal",
-          class: "prompt-selector-trigger prompt-selector-trigger--model",
+          class: props.composer ? "composer-model-trigger" : "prompt-selector-trigger prompt-selector-trigger--model",
+          "data-ui": props.composer ? "qa-composer-model" : undefined,
           get disabled() {
             return !canOpen()
           },
@@ -859,19 +922,30 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
               <span class="model-selector-trigger-status" aria-hidden="true" />
             </Show>
             <span class="model-selector-trigger-label">{triggerLabel()}</span>
-            <Show when={activeCollectsData()}>
+            <Show when={effortLabel()}>
+              <span class="composer-selected-effort">{effortLabel()}</span>
+            </Show>
+            <Show when={!props.composer && activeCollectsData()}>
               <Tooltip value={dataLabel()} placement="top">
                 <span class="model-selector-trigger-free-data" aria-label={dataLabel()}>
                   <Icon name="book-open-check" size="small" />
                 </span>
               </Tooltip>
             </Show>
-            <svg class="model-selector-trigger-chevron" width="10" height="10" viewBox="0 0 16 16" fill="currentColor">
-              <path d="M8 4l4 5H4l4-5z" />
-            </svg>
+            <Show when={!props.composer}>
+              <svg
+                class="model-selector-trigger-chevron"
+                width="10"
+                height="10"
+                viewBox="0 0 16 16"
+                fill="currentColor"
+              >
+                <path d="M8 4l4 5H4l4-5z" />
+              </svg>
+            </Show>
           </>
         }
-        class={`model-selector-popover${details() ? " model-selector-popover--expanded" : ""}`}
+        class={`model-selector-popover${props.composer ? " composer-model-popover" : ""}${!effortPage() && details() ? " model-selector-popover--expanded" : ""}`}
       >
         {(bodyH) => {
           createEffect(() => {
@@ -882,303 +956,338 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
             setPreviewHeight((h - chrome) / 2)
           })
           return (
-            <div
-              onKeyDown={handleKeyDown}
-              class={`model-selector-body${details() ? " model-selector-body--expanded" : ""}`}
-              style={{ height: `${bodyH()}px` }}
-              ref={bodyRef}
-            >
-              <div class="model-selector-search-wrapper" ref={searchWrapperRef}>
-                <input
-                  ref={searchRef}
-                  data-autofocus
-                  class="model-selector-search"
-                  type="text"
-                  role="combobox"
-                  aria-label={searchLabel()}
-                  aria-describedby={describedBy()}
-                  aria-autocomplete="list"
-                  aria-haspopup="tree"
-                  aria-expanded={open()}
-                  aria-controls={listID}
-                  aria-activedescendant={activeOptionID()}
-                  placeholder={language.t("dialog.model.search.placeholder")}
-                  value={search()}
-                  onInput={(e) => {
-                    setBrowsing(false)
-                    setNavigating(false)
-                    setSearch(e.currentTarget.value)
-                  }}
-                  onMouseDown={(e) => {
-                    const input = e.currentTarget
-                    if (input.selectionStart !== input.selectionEnd || input.selectionStart !== input.value.length) {
-                      setBrowsing(false)
-                      setNavigating(false)
-                    }
-                  }}
-                />
-                <Show when={previewable() && preview()}>
-                  <Tooltip
-                    value={expanded() ? language.t("dialog.model.collapse") : language.t("dialog.model.expand")}
-                    placement="top"
-                  >
-                    <IconButton
-                      icon={expanded() ? "collapse" : "expand"}
-                      size="small"
-                      variant="ghost"
-                      aria-label={expanded() ? language.t("dialog.model.collapse") : language.t("dialog.model.expand")}
-                      aria-expanded={expanded()}
-                      aria-controls={previewID}
-                      onClick={() => {
-                        if (expanded()) {
-                          setPreActiveKey(null)
-                          setPreviewKey(null)
+            <Show
+              when={effortPage() ? props.composer : undefined}
+              fallback={
+                <div
+                  onKeyDown={handleKeyDown}
+                  data-navigating={navigating() ? "true" : undefined}
+                  class={`model-selector-body${details() ? " model-selector-body--expanded" : ""}`}
+                  style={{ height: `${bodyH()}px` }}
+                  ref={bodyRef}
+                >
+                  <div class="model-selector-search-wrapper" ref={searchWrapperRef}>
+                    <input
+                      ref={searchRef}
+                      data-autofocus
+                      class="model-selector-search"
+                      type="text"
+                      role="combobox"
+                      aria-label={searchLabel()}
+                      aria-describedby={describedBy()}
+                      aria-autocomplete="list"
+                      aria-haspopup="tree"
+                      aria-expanded={open()}
+                      aria-controls={listID}
+                      aria-activedescendant={activeOptionID()}
+                      placeholder={language.t(
+                        props.composer ? "dialog.model.select.title" : "dialog.model.search.placeholder",
+                      )}
+                      value={search()}
+                      onInput={(e) => {
+                        setBrowsing(false)
+                        setNavigating(false)
+                        setSearch(e.currentTarget.value)
+                      }}
+                      onMouseDown={(e) => {
+                        const input = e.currentTarget
+                        if (
+                          input.selectionStart !== input.selectionEnd ||
+                          input.selectionStart !== input.value.length
+                        ) {
+                          setBrowsing(false)
+                          setNavigating(false)
                         }
-                        setExpanded(!expanded())
-                        requestAnimationFrame(() => {
-                          searchRef?.focus()
-                          scrollRow(preActiveKey() ?? selectedKey(), "nearest")
-                        })
                       }}
                     />
-                  </Tooltip>
-                </Show>
-              </div>
-
-              <Show when={setup()}>
-                <div class="model-selector-setup" role="note">
-                  <span>{language.t("settings.providers.custom.description")}</span>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="small"
-                    class="model-selector-setup-action"
-                    onClick={configure}
-                  >
-                    <Icon name="settings-gear" size="small" />
-                    <span>{language.t("dialog.model.manage")}</span>
-                  </Button>
-                </div>
-              </Show>
-
-              <div id={listID} class="model-selector-list" role="tree" aria-label={label()} ref={listRef}>
-                <Show when={groups().length === 0}>
-                  <div class="model-selector-empty" role="status" aria-live="polite">
-                    {language.t("dialog.model.empty")}
+                    <Show when={props.composer && props.resetOverride}>
+                      <Button
+                        class="composer-model-reset"
+                        size="small"
+                        variant="ghost"
+                        aria-label={language.t("prompt.action.resetModel")}
+                        title={language.t("prompt.action.resetModel")}
+                        onClick={() => {
+                          props.resetOverride?.()
+                          cancel()
+                        }}
+                      >
+                        <span class="codicon codicon-discard" aria-hidden="true" />
+                      </Button>
+                    </Show>
+                    <Show when={previewable() && preview()}>
+                      <Tooltip
+                        value={expanded() ? language.t("dialog.model.collapse") : language.t("dialog.model.expand")}
+                        placement="top"
+                      >
+                        <IconButton
+                          icon={expanded() ? "collapse" : "expand"}
+                          size="small"
+                          variant="ghost"
+                          aria-label={
+                            expanded() ? language.t("dialog.model.collapse") : language.t("dialog.model.expand")
+                          }
+                          aria-expanded={expanded()}
+                          aria-controls={previewID}
+                          onClick={() => {
+                            if (expanded()) {
+                              setPreActiveKey(null)
+                              setPreviewKey(null)
+                            }
+                            setExpanded(!expanded())
+                            requestAnimationFrame(() => {
+                              searchRef?.focus()
+                              scrollRow(preActiveKey() ?? selectedKey(), "nearest")
+                            })
+                          }}
+                        />
+                      </Tooltip>
+                    </Show>
                   </div>
-                </Show>
 
-                <Show when={nodes().length > 0}>
-                  <Virtualizer
-                    ref={setVirtualizer}
-                    data={nodes()}
-                    keepMounted={mounted()}
-                    bufferSize={120}
-                    itemSize={30}
-                  >
-                    {
-                      // eslint-disable-next-line complexity
-                      (node) => {
-                        if (node.kind === "group" && node.group) {
-                          const group = node.group
-                          const key = groupKey(group.key)
-                          const shown = () => isGroupOpen(group.key)
-                          return (
-                            <div
-                              id={optionID(key)}
-                              class={`model-selector-group-label${props.allowClear || group.key !== groups()[0]?.key ? " model-selector-group-label--divided" : ""}${isSelected(key) ? " selected" : ""}${isSelected(key) && !pointer() ? " keyboard-focused" : ""}`}
-                              role="treeitem"
-                              aria-level={1}
-                              aria-expanded={shown()}
-                              onMouseDown={(e) => e.preventDefault()}
-                              onClick={() => toggleGroup(group.key)}
-                              onMouseMove={() => setPointer(true)}
-                              onMouseEnter={() => {
-                                if (pointer()) setSelectedKey(key)
-                              }}
-                            >
-                              <svg
-                                class={`model-selector-group-chevron${shown() ? "" : " model-selector-group-chevron--collapsed"}`}
-                                width="10"
-                                height="10"
-                                viewBox="0 0 16 16"
-                                fill="currentColor"
-                                aria-hidden="true"
+                  <Show when={setup()}>
+                    <div class="model-selector-setup" role="note">
+                      <span>{language.t("settings.providers.custom.description")}</span>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="small"
+                        class="model-selector-setup-action"
+                        onClick={configure}
+                      >
+                        <Icon name="settings-gear" size="small" />
+                        <span>{language.t("dialog.model.manage")}</span>
+                      </Button>
+                    </div>
+                  </Show>
+
+                  <div id={listID} class="model-selector-list" role="tree" aria-label={label()} ref={listRef}>
+                    <Show when={groups().length === 0}>
+                      <div class="model-selector-empty" role="status" aria-live="polite">
+                        {language.t("dialog.model.empty")}
+                      </div>
+                    </Show>
+
+                    <Show when={nodes().length > 0}>
+                      <Virtualizer
+                        ref={setVirtualizer}
+                        data={nodes()}
+                        keepMounted={mounted()}
+                        bufferSize={120}
+                        itemSize={30}
+                      >
+                        {
+                          // eslint-disable-next-line complexity
+                          (node) => {
+                            if (node.kind === "group" && node.group) {
+                              const group = node.group
+                              const key = groupKey(group.key)
+                              const shown = () => isGroupOpen(group.key)
+                              return (
+                                <div
+                                  id={optionID(key)}
+                                  class={`model-selector-group-label${props.allowClear || group.key !== groups()[0]?.key ? " model-selector-group-label--divided" : ""}${isSelected(key) ? " selected" : ""}${isSelected(key) && !pointer() ? " keyboard-focused" : ""}`}
+                                  role="treeitem"
+                                  aria-level={1}
+                                  aria-expanded={shown()}
+                                  onMouseDown={(e) => e.preventDefault()}
+                                  onClick={() => toggleGroup(group.key)}
+                                  onMouseMove={() => setPointer(true)}
+                                  onMouseEnter={() => {
+                                    if (pointer()) setSelectedKey(key)
+                                  }}
+                                >
+                                  <svg
+                                    class={`model-selector-group-chevron${shown() ? "" : " model-selector-group-chevron--collapsed"}`}
+                                    width="10"
+                                    height="10"
+                                    viewBox="0 0 16 16"
+                                    fill="currentColor"
+                                    aria-hidden="true"
+                                  >
+                                    <path d="M4 6l4 5 4-5H4z" />
+                                  </svg>
+                                  <span>{group.label}</span>
+                                  <Show when={!shown() && !!debouncedSearch()}>
+                                    <span class="model-selector-group-match-dot" aria-hidden="true" />
+                                  </Show>
+                                </div>
+                              )
+                            }
+
+                            const row = node.row
+                            if (!row) return null
+                            if (row.kind === "clear") {
+                              return (
+                                <div
+                                  id={optionID(CLEAR_KEY)}
+                                  class={`model-selector-item${isSelected(CLEAR_KEY) && !pointer() ? " keyboard-focused" : ""}${isSelected(CLEAR_KEY) ? " selected" : ""}${!selection()?.providerID ? " active" : ""}`}
+                                  role="treeitem"
+                                  aria-level={1}
+                                  aria-selected={!selection()?.providerID}
+                                  onClick={() => pickClear()}
+                                  onMouseMove={() => setPointer(true)}
+                                  onMouseEnter={() => {
+                                    if (pointer()) setSelectedKey(CLEAR_KEY)
+                                  }}
+                                >
+                                  <span
+                                    class="model-selector-item-name"
+                                    style={{ "font-style": "italic", opacity: 0.7 }}
+                                  >
+                                    {props.clearLabel ?? language.t("dialog.model.notSet")}
+                                  </span>
+                                </div>
+                              )
+                            }
+                            if (!row.model) return null
+
+                            const model = row.model
+                            const disabledReason = () => props.disabledModelReason?.(model.providerID, model.id)
+                            const hovered = () => isSelected(row.key)
+                            const preActive = () => isPreActive(row.key)
+                            const starred = () => favoriteKeys().has(modelKey(model.providerID, model.id))
+                            const showSelect = () => expanded() && preActive() && !isActive(model) && !disabledReason()
+                            const starLabel = () =>
+                              `${starred() ? language.t("model.favorite.remove") : language.t("model.favorite.add")}: ${sanitizeName(model.name)}`
+                            return (
+                              <div
+                                role="presentation"
+                                class={`model-selector-row${hovered() || preActive() ? " selected" : ""}${disabledReason() ? " model-selector-row--disabled" : ""}`}
                               >
-                                <path d="M4 6l4 5 4-5H4z" />
-                              </svg>
-                              <span>{group.label}</span>
-                              <Show when={!shown() && !!debouncedSearch()}>
-                                <span class="model-selector-group-match-dot" aria-hidden="true" />
-                              </Show>
-                            </div>
-                          )
-                        }
-
-                        const row = node.row
-                        if (!row) return null
-                        if (row.kind === "clear") {
-                          return (
-                            <div
-                              id={optionID(CLEAR_KEY)}
-                              class={`model-selector-item${isSelected(CLEAR_KEY) && !pointer() ? " keyboard-focused" : ""}${isSelected(CLEAR_KEY) ? " selected" : ""}${!selection()?.providerID ? " active" : ""}`}
-                              role="treeitem"
-                              aria-level={1}
-                              aria-selected={!selection()?.providerID}
-                              onClick={() => pickClear()}
-                              onMouseMove={() => setPointer(true)}
-                              onMouseEnter={() => {
-                                if (pointer()) setSelectedKey(CLEAR_KEY)
-                              }}
-                            >
-                              <span class="model-selector-item-name" style={{ "font-style": "italic", opacity: 0.7 }}>
-                                {props.clearLabel ?? language.t("dialog.model.notSet")}
-                              </span>
-                            </div>
-                          )
-                        }
-                        if (!row.model) return null
-
-                        const model = row.model
-                        const disabledReason = () => props.disabledModelReason?.(model.providerID, model.id)
-                        const hovered = () => isSelected(row.key)
-                        const preActive = () => isPreActive(row.key)
-                        const starred = () => favoriteKeys().has(modelKey(model.providerID, model.id))
-                        const showSelect = () => expanded() && preActive() && !isActive(model) && !disabledReason()
-                        const starLabel = () =>
-                          `${starred() ? language.t("model.favorite.remove") : language.t("model.favorite.add")}: ${sanitizeName(model.name)}`
-                        return (
-                          <div
-                            role="presentation"
-                            class={`model-selector-row${hovered() || preActive() ? " selected" : ""}${disabledReason() ? " model-selector-row--disabled" : ""}`}
-                          >
-                            <div
-                              id={optionID(row.key)}
-                              class={`model-selector-item${(hovered() && !pointer()) || preActive() ? " keyboard-focused" : ""}${hovered() || preActive() ? " selected" : ""}${chosen(row) ? " active" : ""}`}
-                              role="treeitem"
-                              aria-level={2}
-                              aria-selected={chosen(row)}
-                              aria-disabled={disabledReason() ? "true" : undefined}
-                              onClick={() => {
-                                if (!expanded()) {
-                                  selectRow(row)
-                                  return
-                                }
-                                setRow(row.key)
-                                setPreviewKey(row.key)
-                                searchRef?.focus()
-                              }}
-                              onDblClick={() => {
-                                if (expanded()) selectRow(row)
-                              }}
-                              onMouseMove={() => setPointer(true)}
-                              onMouseEnter={() => {
-                                if (pointer()) setSelectedKey(row.key)
-                              }}
-                            >
-                              <span class="model-selector-item-check" aria-hidden="true">
-                                <Show when={chosen(row)}>
-                                  <Icon name="check" size="small" />
-                                </Show>
-                              </span>
-                              <div class="model-selector-item-left">
-                                <span class="model-selector-item-name">
-                                  {(() => {
-                                    const full = sanitizeName(model.name)
-                                    const sep = full.indexOf(": ")
-                                    if (sep < 0) return <span class="model-selector-item-name-main">{full}</span>
-                                    return (
-                                      <>
-                                        <span class="model-selector-item-name-provider">{full.slice(0, sep)}</span>
-                                        <span class="model-selector-item-name-main">{full.slice(sep + 2)}</span>
-                                      </>
-                                    )
-                                  })()}
-                                </span>
-                                <Show when={isAuto(model)}>
-                                  <Tooltip value={autoLabel(model)} placement="top">
-                                    <span class="model-selector-auto-icon" aria-label={autoLabel(model)}>
-                                      <Icon name="models" size="small" />
+                                <div
+                                  id={optionID(row.key)}
+                                  class={`model-selector-item${(hovered() && !pointer()) || preActive() ? " keyboard-focused" : ""}${hovered() || preActive() ? " selected" : ""}${chosen(row) ? " active" : ""}`}
+                                  role="treeitem"
+                                  aria-level={2}
+                                  aria-selected={chosen(row)}
+                                  aria-disabled={disabledReason() ? "true" : undefined}
+                                  onClick={() => {
+                                    if (props.composer || !expanded()) {
+                                      selectRow(row)
+                                      return
+                                    }
+                                    setRow(row.key)
+                                    setPreviewKey(row.key)
+                                    searchRef?.focus()
+                                  }}
+                                  onDblClick={() => {
+                                    if (expanded()) selectRow(row)
+                                  }}
+                                  onMouseMove={() => setPointer(true)}
+                                  onMouseEnter={() => {
+                                    if (pointer()) setSelectedKey(row.key)
+                                  }}
+                                >
+                                  <span class="model-selector-item-check" aria-hidden="true">
+                                    <Show when={chosen(row)}>
+                                      <Icon name="check" size="small" />
+                                    </Show>
+                                  </span>
+                                  <div class="model-selector-item-left">
+                                    <span class="model-selector-item-name">
+                                      {(() => {
+                                        const full = sanitizeName(model.name)
+                                        const sep = full.indexOf(": ")
+                                        if (sep < 0) return <span class="model-selector-item-name-main">{full}</span>
+                                        return (
+                                          <>
+                                            <span class="model-selector-item-name-provider">{full.slice(0, sep)}</span>
+                                            <span class="model-selector-item-name-main">{full.slice(sep + 2)}</span>
+                                          </>
+                                        )
+                                      })()}
                                     </span>
-                                  </Tooltip>
-                                </Show>
-                                <Show when={isFree(model) || hasByok(model) || isDataCollectedModel(model)}>
-                                  <span class="model-selector-free-data">
-                                    <Show when={isFree(model) && !hasByok(model)}>
-                                      <span class="model-selector-data-badge">
-                                        <Tag data-variant="member">{freeLabel()}</Tag>
-                                      </span>
-                                    </Show>
-                                    <Show when={hasByok(model)}>
-                                      <span class="model-selector-data-badge model-selector-data-badge--byok">
-                                        <Tag data-variant="member">BYOK</Tag>
-                                      </span>
-                                    </Show>
-                                    <Show when={isDataCollectedModel(model)}>
-                                      <Tooltip value={dataLabel()} placement="top">
-                                        <span class="model-selector-free-data-icon" aria-label={dataLabel()}>
-                                          <Icon name="book-open-check" size="small" />
+                                    <Show when={isAuto(model)}>
+                                      <Tooltip value={autoLabel(model)} placement="top">
+                                        <span class="model-selector-auto-icon" aria-label={autoLabel(model)}>
+                                          <Icon name="models" size="small" />
                                         </span>
                                       </Tooltip>
                                     </Show>
-                                  </span>
+                                    <Show when={isFree(model) || hasByok(model) || isDataCollectedModel(model)}>
+                                      <span class="model-selector-free-data">
+                                        <Show when={isFree(model) && !hasByok(model)}>
+                                          <span class="model-selector-data-badge">
+                                            <Tag data-variant="member">{freeLabel()}</Tag>
+                                          </span>
+                                        </Show>
+                                        <Show when={hasByok(model)}>
+                                          <span class="model-selector-data-badge model-selector-data-badge--byok">
+                                            <Tag data-variant="member">BYOK</Tag>
+                                          </span>
+                                        </Show>
+                                        <Show when={isDataCollectedModel(model)}>
+                                          <Tooltip value={dataLabel()} placement="top">
+                                            <span class="model-selector-free-data-icon" aria-label={dataLabel()}>
+                                              <Icon name="book-open-check" size="small" />
+                                            </span>
+                                          </Tooltip>
+                                        </Show>
+                                      </span>
+                                    </Show>
+                                    <Show when={props.hideProviderInTrigger || row.kind === "favorite"}>
+                                      <span class="model-selector-item-provider-tag">{model.providerName}</span>
+                                    </Show>
+                                    <Show when={disabledReason()}>
+                                      {(reason) => <span class="model-selector-item-disabled-reason">{reason()}</span>}
+                                    </Show>
+                                  </div>
+                                </div>
+                                <Show when={session && props.favorites !== false}>
+                                  <button
+                                    type="button"
+                                    class={`model-selector-star${starred() ? " model-selector-star--active" : ""}`}
+                                    aria-label={starLabel()}
+                                    aria-pressed={starred()}
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onClick={(e) => {
+                                      e.stopPropagation()
+                                      toggleFavorite(model, row)
+                                      searchRef?.focus()
+                                    }}
+                                  >
+                                    <Icon name={starred() ? "star-filled" : "star"} size="small" />
+                                  </button>
                                 </Show>
-                                <Show when={props.hideProviderInTrigger || row.kind === "favorite"}>
-                                  <span class="model-selector-item-provider-tag">{model.providerName}</span>
-                                </Show>
-                                <Show when={disabledReason()}>
-                                  {(reason) => <span class="model-selector-item-disabled-reason">{reason()}</span>}
+                                <Show when={showSelect()}>
+                                  <button
+                                    type="button"
+                                    class="model-selector-item-select-btn"
+                                    aria-label={`${language.t("dialog.model.select")}: ${sanitizeName(model.name)}`}
+                                    onClick={() => selectRow(row)}
+                                  >
+                                    {language.t("dialog.model.select")}
+                                  </button>
                                 </Show>
                               </div>
-                            </div>
-                            <Show when={session && props.favorites !== false}>
-                              <button
-                                type="button"
-                                class={`model-selector-star${starred() ? " model-selector-star--active" : ""}`}
-                                aria-label={starLabel()}
-                                aria-pressed={starred()}
-                                onMouseDown={(e) => e.preventDefault()}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  toggleFavorite(model, row)
-                                  searchRef?.focus()
-                                }}
-                              >
-                                <Icon name={starred() ? "star-filled" : "star"} size="small" />
-                              </button>
-                            </Show>
-                            <Show when={showSelect()}>
-                              <button
-                                type="button"
-                                class="model-selector-item-select-btn"
-                                aria-label={`${language.t("dialog.model.select")}: ${sanitizeName(model.name)}`}
-                                onClick={() => selectRow(row)}
-                              >
-                                {language.t("dialog.model.select")}
-                              </button>
-                            </Show>
-                          </div>
-                        )
-                      }
-                    }
-                  </Virtualizer>
-                </Show>
-              </div>
+                            )
+                          }
+                        }
+                      </Virtualizer>
+                    </Show>
+                  </div>
 
-              <Show when={details()}>
-                <div class="model-selector-splitter" ref={splitterRef} onMouseDown={onSplitterMouseDown} />
-              </Show>
-              <div
-                id={previewID}
-                aria-hidden={!details()}
-                class={`model-selector-preview${details() ? " model-selector-preview--visible" : ""}`}
-                style={details() ? { height: `${previewHeight()}px` } : {}}
-              >
-                <Show when={details()}>
-                  <ModelPreview model={preview()} models={visibleModels()} />
-                </Show>
-              </div>
-            </div>
+                  <Show when={details()}>
+                    <div class="model-selector-splitter" ref={splitterRef} onMouseDown={onSplitterMouseDown} />
+                  </Show>
+                  <div
+                    id={previewID}
+                    aria-hidden={!details()}
+                    class={`model-selector-preview${details() ? " model-selector-preview--visible" : ""}`}
+                    style={details() ? { height: `${previewHeight()}px` } : {}}
+                  >
+                    <Show when={details()}>
+                      <ModelPreview model={preview()} models={visibleModels()} />
+                    </Show>
+                  </div>
+                </div>
+              }
+            >
+              {(variants) => (
+                <ComposerEffort variants={variants()} model={triggerLabel()} openModels={() => setPage("models")} />
+              )}
+            </Show>
           )
         }}
       </PopupSelector>
@@ -1192,6 +1301,7 @@ export const ModelSelectorBase: Component<ModelSelectorBaseProps> = (props) => {
 
 interface ModelSelectorProps {
   sessionID?: Accessor<string | undefined>
+  combined?: boolean
 }
 
 export const ModelSelector: Component<ModelSelectorProps> = (props) => {
@@ -1208,6 +1318,20 @@ export const ModelSelector: Component<ModelSelectorProps> = (props) => {
 
   return (
     <ModelSelectorBase
+      composer={
+        props.combined
+          ? {
+              list: () => session.variantList(id()),
+              current: () => session.currentVariant(id()),
+              select: (value) => session.selectVariant(value, id()),
+              scope: id,
+            }
+          : undefined
+      }
+      resetOverride={
+        props.combined && session.hasModelOverride(id()) ? () => session.clearModelOverride(id()) : undefined
+      }
+      placement={props.combined ? "top-end" : "top-start"}
       value={session.selected(id())}
       emptyLabel={language.t("dialog.model.noneSelected")}
       onSelect={(providerID, modelID) => {

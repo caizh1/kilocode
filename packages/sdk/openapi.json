@@ -7782,6 +7782,15 @@
             "required": false
           },
           {
+            "name": "around",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^msg"
+            },
+            "required": false
+          },
+          {
             "name": "bodyLimit",
             "in": "query",
             "schema": {
@@ -8107,6 +8116,157 @@
           {
             "lang": "js",
             "source": "import { createChipMateClient } from \"@chipmate/sdk\"\n\nconst client = createChipMateClient()\nawait client.session.prompt({\n  ...\n})"
+          }
+        ]
+      }
+    },
+    "/session/{sessionID}/inputs": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "session.inputPage",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "pattern": "^ses.*"
+            },
+            "required": true
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "workspace",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "messageID": {
+                            "type": "string"
+                          },
+                          "timestamp": {
+                            "anyOf": [
+                              {
+                                "type": "number"
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["NaN"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["Infinity"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["-Infinity"]
+                              },
+                              {
+                                "type": "string",
+                                "enum": ["Infinity", "-Infinity", "NaN"]
+                              }
+                            ]
+                          },
+                          "preview": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["messageID", "timestamp", "preview"],
+                        "additionalProperties": false
+                      }
+                    },
+                    "cursor": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["items"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "BadRequest | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/effect_HttpApiError_BadRequest"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestError"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictError"
+                }
+              }
+            }
+          }
+        },
+        "summary": "分页读取可见的用户提问目录",
+        "x-codeSamples": [
+          {
+            "lang": "js",
+            "source": "import { createChipMateClient } from \"@chipmate/sdk\"\n\nconst client = createChipMateClient()\nawait client.session.inputPage({\n  ...\n})"
           }
         ]
       }
@@ -37015,6 +37175,15 @@
             "$ref": "#/components/schemas/EventSessionQueueChanged"
           },
           {
+            "$ref": "#/components/schemas/EventSuggestionShown"
+          },
+          {
+            "$ref": "#/components/schemas/EventSuggestionAccepted"
+          },
+          {
+            "$ref": "#/components/schemas/EventSuggestionDismissed"
+          },
+          {
             "$ref": "#/components/schemas/EventSessionNetworkAsked"
           },
           {
@@ -37043,15 +37212,6 @@
           },
           {
             "$ref": "#/components/schemas/EventSandboxStatusChanged"
-          },
-          {
-            "$ref": "#/components/schemas/EventSuggestionShown"
-          },
-          {
-            "$ref": "#/components/schemas/EventSuggestionAccepted"
-          },
-          {
-            "$ref": "#/components/schemas/EventSuggestionDismissed"
           },
           {
             "$ref": "#/components/schemas/EventChipmateAgent_managerStart"
@@ -37555,6 +37715,63 @@
         "required": ["name", "data"],
         "additionalProperties": false
       },
+      "SuggestionRequest": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^sug"
+          },
+          "sessionID": {
+            "type": "string",
+            "pattern": "^ses"
+          },
+          "text": {
+            "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "description": "Button or option label (1-5 words)"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "prompt": {
+                  "type": "string",
+                  "description": "Synthetic user prompt to inject when this action is accepted"
+                }
+              },
+              "required": ["label", "prompt"],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 2
+          },
+          "blocking": {
+            "type": "boolean"
+          },
+          "tool": {
+            "type": "object",
+            "properties": {
+              "messageID": {
+                "type": "string"
+              },
+              "callID": {
+                "type": "string"
+              }
+            },
+            "required": ["messageID", "callID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "sessionID", "text", "actions"],
+        "additionalProperties": false
+      },
       "SessionNetworkWait": {
         "type": "object",
         "properties": {
@@ -37749,63 +37966,6 @@
           }
         },
         "required": ["id", "sessionID", "pid", "command", "cwd", "status", "cols", "rows", "time"],
-        "additionalProperties": false
-      },
-      "SuggestionRequest": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "pattern": "^sug"
-          },
-          "sessionID": {
-            "type": "string",
-            "pattern": "^ses"
-          },
-          "text": {
-            "type": "string"
-          },
-          "actions": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "label": {
-                  "type": "string",
-                  "description": "Button or option label (1-5 words)"
-                },
-                "description": {
-                  "type": "string"
-                },
-                "prompt": {
-                  "type": "string",
-                  "description": "Synthetic user prompt to inject when this action is accepted"
-                }
-              },
-              "required": ["label", "prompt"],
-              "additionalProperties": false
-            },
-            "minItems": 1,
-            "maxItems": 2
-          },
-          "blocking": {
-            "type": "boolean"
-          },
-          "tool": {
-            "type": "object",
-            "properties": {
-              "messageID": {
-                "type": "string"
-              },
-              "callID": {
-                "type": "string"
-              }
-            },
-            "required": ["messageID", "callID"],
-            "additionalProperties": false
-          }
-        },
-        "required": ["id", "sessionID", "text", "actions"],
         "additionalProperties": false
       },
       "AgentManagerRequestID": {
@@ -41206,6 +41366,15 @@
                 "$ref": "#/components/schemas/EventSessionQueueChanged"
               },
               {
+                "$ref": "#/components/schemas/EventSuggestionShown"
+              },
+              {
+                "$ref": "#/components/schemas/EventSuggestionAccepted"
+              },
+              {
+                "$ref": "#/components/schemas/EventSuggestionDismissed"
+              },
+              {
                 "$ref": "#/components/schemas/EventSessionNetworkAsked"
               },
               {
@@ -41234,15 +41403,6 @@
               },
               {
                 "$ref": "#/components/schemas/EventSandboxStatusChanged"
-              },
-              {
-                "$ref": "#/components/schemas/EventSuggestionShown"
-              },
-              {
-                "$ref": "#/components/schemas/EventSuggestionAccepted"
-              },
-              {
-                "$ref": "#/components/schemas/EventSuggestionDismissed"
               },
               {
                 "$ref": "#/components/schemas/EventChipmateAgent_managerStart"
@@ -54271,6 +54431,103 @@
         "required": ["id", "type", "properties"],
         "additionalProperties": false
       },
+      "EventSuggestionShown": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["suggestion.shown"]
+          },
+          "properties": {
+            "$ref": "#/components/schemas/SuggestionRequest"
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
+      "EventSuggestionAccepted": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["suggestion.accepted"]
+          },
+          "properties": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "type": "string",
+                "pattern": "^ses"
+              },
+              "requestID": {
+                "type": "string",
+                "pattern": "^sug"
+              },
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "action": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "description": "Button or option label (1-5 words)"
+                  },
+                  "description": {
+                    "type": "string"
+                  },
+                  "prompt": {
+                    "type": "string",
+                    "description": "Synthetic user prompt to inject when this action is accepted"
+                  }
+                },
+                "required": ["label", "prompt"],
+                "additionalProperties": false
+              }
+            },
+            "required": ["sessionID", "requestID", "index", "action"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
+      "EventSuggestionDismissed": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["suggestion.dismissed"]
+          },
+          "properties": {
+            "type": "object",
+            "properties": {
+              "sessionID": {
+                "type": "string",
+                "pattern": "^ses"
+              },
+              "requestID": {
+                "type": "string",
+                "pattern": "^sug"
+              }
+            },
+            "required": ["sessionID", "requestID"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["id", "type", "properties"],
+        "additionalProperties": false
+      },
       "EventSessionNetworkAsked": {
         "type": "object",
         "properties": {
@@ -54557,103 +54814,6 @@
               }
             },
             "required": ["sessionID", "directory", "enabled", "available", "version"],
-            "additionalProperties": false
-          }
-        },
-        "required": ["id", "type", "properties"],
-        "additionalProperties": false
-      },
-      "EventSuggestionShown": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string",
-            "enum": ["suggestion.shown"]
-          },
-          "properties": {
-            "$ref": "#/components/schemas/SuggestionRequest"
-          }
-        },
-        "required": ["id", "type", "properties"],
-        "additionalProperties": false
-      },
-      "EventSuggestionAccepted": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string",
-            "enum": ["suggestion.accepted"]
-          },
-          "properties": {
-            "type": "object",
-            "properties": {
-              "sessionID": {
-                "type": "string",
-                "pattern": "^ses"
-              },
-              "requestID": {
-                "type": "string",
-                "pattern": "^sug"
-              },
-              "index": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "action": {
-                "type": "object",
-                "properties": {
-                  "label": {
-                    "type": "string",
-                    "description": "Button or option label (1-5 words)"
-                  },
-                  "description": {
-                    "type": "string"
-                  },
-                  "prompt": {
-                    "type": "string",
-                    "description": "Synthetic user prompt to inject when this action is accepted"
-                  }
-                },
-                "required": ["label", "prompt"],
-                "additionalProperties": false
-              }
-            },
-            "required": ["sessionID", "requestID", "index", "action"],
-            "additionalProperties": false
-          }
-        },
-        "required": ["id", "type", "properties"],
-        "additionalProperties": false
-      },
-      "EventSuggestionDismissed": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "type": {
-            "type": "string",
-            "enum": ["suggestion.dismissed"]
-          },
-          "properties": {
-            "type": "object",
-            "properties": {
-              "sessionID": {
-                "type": "string",
-                "pattern": "^ses"
-              },
-              "requestID": {
-                "type": "string",
-                "pattern": "^sug"
-              }
-            },
-            "required": ["sessionID", "requestID"],
             "additionalProperties": false
           }
         },

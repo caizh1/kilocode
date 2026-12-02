@@ -24,15 +24,16 @@ export async function fetchMessagePage(
     limit: number
     ownOnly?: boolean
     before?: string
+    around?: string
     signal?: AbortSignal
   },
 ) {
   // limit: 0 is the server contract for "return every message".
   const full = input.limit === 0
-  const read = async (before?: string) => {
+  const read = async (before?: string, around?: string) => {
     const result = await retry(() =>
       client.session.messages(
-        { sessionID: input.sessionID, directory: input.workspaceDir, limit: input.limit, before, bodyLimit: full ? undefined : "32768", ownOnly: input.ownOnly ? "true" : undefined },
+        { sessionID: input.sessionID, directory: input.workspaceDir, limit: input.limit, before, ...(around && { around }), bodyLimit: full ? undefined : "32768", ownOnly: input.ownOnly ? "true" : undefined },
         { throwOnError: true, signal: input.signal },
       ),
     )
@@ -58,5 +59,5 @@ export async function fetchMessagePage(
     return fill({ items, cursor: next.cursor }, depth + 1)
   }
 
-  return fill(await read(input.before))
+  return fill(await read(input.before, input.around))
 }

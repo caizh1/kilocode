@@ -14552,6 +14552,7 @@ export type SessionMessagesData = {
   }
   query?: {
     ownOnly?: "true"
+    around?: string
     bodyLimit?: string
     directory?: string
     workspace?: string
@@ -14654,6 +14655,53 @@ export type SessionPromptResponses = {
 }
 
 export type SessionPromptResponse = SessionPromptResponses[keyof SessionPromptResponses]
+
+export type SessionInputPageData = {
+  body?: never
+  path: {
+    sessionID: string
+  }
+  query?: {
+    directory?: string
+    workspace?: string
+    before?: string
+    search?: string
+  }
+  url: "/session/{sessionID}/inputs"
+}
+
+export type SessionInputPageErrors = {
+  /**
+   * BadRequest | InvalidRequestError
+   */
+  400: EffectHttpApiErrorBadRequest | InvalidRequestError
+  /**
+   * NotFoundError
+   */
+  404: NotFoundError
+  /**
+   * ConflictError
+   */
+  409: ConflictError
+}
+
+export type SessionInputPageError = SessionInputPageErrors[keyof SessionInputPageErrors]
+
+export type SessionInputPageResponses = {
+  /**
+   * Success
+   */
+  200: {
+    items: Array<{
+      messageID: string
+      timestamp: number | "NaN" | "Infinity" | "-Infinity" | "Infinity" | "-Infinity" | "NaN"
+      preview: string
+    }>
+    cursor?: string
+  }
+}
+
+export type SessionInputPageResponse = SessionInputPageResponses[keyof SessionInputPageResponses]
 
 export type SessionBodyChunkData = {
   body?: never

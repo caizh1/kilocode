@@ -1,21 +1,13 @@
 export function setTabWidths(frozen: boolean, root: ParentNode = document) {
-  const list = root.querySelector(".am-tab-list")
-  if (!(list instanceof HTMLElement)) return
-  list.toggleAttribute("data-tab-widths-frozen", frozen)
-
-  const tabs = Array.from(list.children).filter((child): child is HTMLElement => child instanceof HTMLElement)
-  for (const tab of tabs) {
-    if (frozen) {
-      const width = tab.getBoundingClientRect().width
-      tab.style.width = `${width}px`
-      tab.style.minWidth = `${width}px`
-      tab.style.flex = `0 0 ${width}px`
-      tab.style.maxWidth = `${width}px`
-      continue
+  for (const list of root.querySelectorAll(".am-tab-list")) {
+    list.toggleAttribute("data-tab-widths-frozen", frozen)
+    for (const tab of list.children) {
+      if (!(tab instanceof HTMLElement)) continue
+      const width = frozen ? `${tab.getBoundingClientRect().width}px` : ""
+      tab.style.width = width
+      tab.style.minWidth = width
+      tab.style.flex = frozen ? `0 0 ${width}` : ""
+      tab.style.maxWidth = width
     }
-    tab.style.width = ""
-    tab.style.minWidth = ""
-    tab.style.flex = ""
-    tab.style.maxWidth = ""
   }
 }

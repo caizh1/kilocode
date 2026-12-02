@@ -1,9 +1,9 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "1b0abe74-b603-4ed8-b48d-4d245457a78b",
+  "id": "570acb19-fa2c-479f-a55b-f361f4eab846",
   "prevIds": [
-    "873610b4-138e-4002-83be-fcaa1d40cef2"
+    "1b0abe74-b603-4ed8-b48d-4d245457a78b"
   ],
   "ddl": [
     {
@@ -24,6 +24,10 @@
     },
     {
       "name": "chipmate_command_receipt",
+      "entityType": "tables"
+    },
+    {
+      "name": "chipmate_input_preview",
       "entityType": "tables"
     },
     {
@@ -371,6 +375,46 @@
       "name": "result_fingerprint",
       "entityType": "columns",
       "table": "chipmate_command_receipt"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "part_id",
+      "entityType": "columns",
+      "table": "chipmate_input_preview"
+    },
+    {
+      "type": "integer",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "revision",
+      "entityType": "columns",
+      "table": "chipmate_input_preview"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "kind",
+      "entityType": "columns",
+      "table": "chipmate_input_preview"
+    },
+    {
+      "type": "text",
+      "notNull": true,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "preview",
+      "entityType": "columns",
+      "table": "chipmate_input_preview"
     },
     {
       "type": "text",
@@ -2249,6 +2293,21 @@
     },
     {
       "columns": [
+        "part_id"
+      ],
+      "tableTo": "part",
+      "columnsTo": [
+        "id"
+      ],
+      "onUpdate": "NO ACTION",
+      "onDelete": "CASCADE",
+      "nameExplicit": false,
+      "name": "fk_chipmate_input_preview_part_id_part_id_fk",
+      "entityType": "fks",
+      "table": "chipmate_input_preview"
+    },
+    {
+      "columns": [
         "session_id"
       ],
       "tableTo": "session",
@@ -2536,6 +2595,15 @@
       "nameExplicit": false,
       "name": "chipmate_colleague_diff_ref_pk",
       "table": "chipmate_colleague_diff_ref",
+      "entityType": "pks"
+    },
+    {
+      "columns": [
+        "part_id"
+      ],
+      "nameExplicit": false,
+      "name": "chipmate_input_preview_pk",
+      "table": "chipmate_input_preview",
       "entityType": "pks"
     },
     {

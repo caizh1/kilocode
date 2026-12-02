@@ -1,4 +1,5 @@
 import {
+  batch,
   createContext,
   createEffect,
   createMemo,
@@ -29,7 +30,7 @@ import {
   type LocalTabState,
 } from "../utils/local-tabs"
 import { useDraftStore } from "./enterprise"
-import { moveTab, reorderTabs } from "../utils/tab-order"
+import { moveTab, pinnedTabsFirst, reorderTabs, setTabPinned } from "../utils/tab-order"
 import { useSessionSurface } from "./session-surface"
 import { sameSessionSurfaceKey, type SessionSurfaceKey } from "../../../src/shared/session-surface"
 import { showToast } from "@chipmate/chipmate-ui/toast"
@@ -38,6 +39,7 @@ interface LocalTabsState extends Record<string, unknown> {
   sidebarSessionTabIDs?: string[]
   sidebarActiveSessionTabID?: string
   sidebarSessionTitles?: Record<string, string>
+  sidebarPinnedSessionTabIDs?: string[]
 }
 
 interface LocalTabsValue {
@@ -53,6 +55,9 @@ interface LocalTabsValue {
   select: (id: string, event?: MouseEvent | KeyboardEvent) => Promise<boolean>
   close: (id: string) => Promise<boolean>
   closeOthers: (id: string) => Promise<boolean>
+  isDraft: (id: string) => boolean
+  isPinned: (id: string) => boolean
+  pin: (id: string, value: boolean) => Promise<boolean>
   previewCloud: (id: string) => void
   reorder: (from: string, to: string) => boolean
   move: (id: string, offset: -1 | 1) => number | undefined
@@ -77,7 +82,11 @@ export const LocalTabsProvider: ParentComponent = (props) => {
   const saved = vscode.getState<LocalTabsState>()
   const pending = () => `${PENDING_TAB_PREFIX}${crypto.randomUUID()}`
   const init = restoreTabs(saved?.sidebarSessionTabIDs, saved?.sidebarActiveSessionTabID, pending)
-  const [ids, setIds] = createSignal(init.ids)
+  const [pinned, setPinned] = createSignal<ReadonlySet<string>>(
+    new Set(saved?.sidebarPinnedSessionTabIDs?.filter((id) => init.ids.includes(id) && !isPendingTab(id))),
+  )
+  const isPinned = (id: string) => pinned().has(id)
+  const [ids, setIds] = createSignal(pinnedTabsFirst(init.ids, pinned()))
   const [active, setActive] = createSignal(init.active)
   const [titles, setTitles] = createSignal(saved?.sidebarSessionTitles ?? {})
   const [selecting, setSelecting] = createSignal<string>()
@@ -86,9 +95,28 @@ export const LocalTabsProvider: ParentComponent = (props) => {
   const [cloud, setCloud] = createSignal<string>()
   const fresh = new Set<string>()
   const current = (): LocalTabState => ({ ids: ids(), active: active() })
+  const persist = () => {
+    const tabs = ids()
+    const selected = active()
+    const prev = vscode.getState<LocalTabsState>() ?? {}
+    vscode.setState({
+      ...prev,
+      sidebarSessionTabIDs: tabs,
+      sidebarActiveSessionTabID: selected,
+      sidebarSessionTitles: titles(),
+      sidebarPinnedSessionTabIDs: [...pinned()],
+    })
+  }
   const apply = (next: LocalTabState) => {
-    if (!same(ids(), next.ids)) setIds(next.ids)
-    if (active() !== next.active) setActive(next.active)
+    const order = pinnedTabsFirst(next.ids, pinned())
+    const keep = order.filter(isPinned)
+    const removedPin = keep.length !== pinned().size
+    batch(() => {
+      if (!same(ids(), order)) setIds(order)
+      if (active() !== next.active) setActive(next.active)
+      if (removedPin) setPinned(new Set(keep))
+    })
+    if (removedPin) persist()
   }
   const surfaceKey = (id: string | undefined): SessionSurfaceKey | undefined => {
     if (!id) return
@@ -239,6 +267,7 @@ export const LocalTabsProvider: ParentComponent = (props) => {
 
   const close = (id: string) =>
     enqueue(async () => {
+      if (!ids().includes(id)) return false
       const before = active()
       const wasDraft = isDraftTab(id)
       const next = closeTab(current(), id, pending)
@@ -249,8 +278,8 @@ export const LocalTabsProvider: ParentComponent = (props) => {
           : await transitionNow(next)
         : (apply(next), true)
       if (!switched) return false
-      if (!isDraftTab(id)) session.releaseSessionCache(id)
-      if (isDraftTab(id)) {
+      if (!wasDraft) session.releaseSessionCache(id)
+      if (wasDraft) {
         if (session.isSubmitting(id) || isPendingSend(id)) discardPendingDraft(id)
         queueMicrotask(() => deletePendingDraft(id))
       }
@@ -260,9 +289,11 @@ export const LocalTabsProvider: ParentComponent = (props) => {
   const closeOthers = (id: string) =>
     enqueue(async () => {
       const before = active()
-      const closed = ids().filter((tab) => tab !== id)
+      const next = closeOtherTabs(current(), id, pinned())
+      if (next.ids.length === ids().length) return false
+      const keep = new Set(next.ids)
+      const closed = ids().filter((tab) => !keep.has(tab))
       const removed = closed.filter(isDraftTab)
-      const next = closeOtherTabs(current(), id)
       const discardedCurrent = before !== id && before !== undefined && isDraftTab(before)
       const switched =
         before === next.active
@@ -278,15 +309,27 @@ export const LocalTabsProvider: ParentComponent = (props) => {
       queueMicrotask(() => removed.forEach(deletePendingDraft))
       return true
     })
+  const pin = (id: string, value: boolean) =>
+    enqueue(async () => {
+      if (isDraftTab(id)) return false
+      const next = setTabPinned(ids(), pinned(), id, value)
+      if (!next) return false
+      batch(() => {
+        setIds(next.ids)
+        setPinned(next.pinned)
+      })
+      persist()
+      return true
+    })
   const previewCloud = (id: string) => setCloud(id)
   const reorder = (from: string, to: string) => {
-    const next = reorderTabs(ids(), from, to)
+    const next = reorderTabs(ids(), from, to, pinned())
     if (!next) return false
     setIds(next)
     return true
   }
   const move = (id: string, offset: -1 | 1) => {
-    const next = moveTab(ids(), id, offset)
+    const next = moveTab(ids(), id, offset, pinned())
     if (!next) return undefined
     setIds(next)
     return next.indexOf(id)
@@ -330,12 +373,6 @@ export const LocalTabsProvider: ParentComponent = (props) => {
         Object.entries(next).every(([id, title]) => previous[id] === title) ? previous : next
     })
   })
-  const persist = () => {
-    const tabs = ids()
-    const selected = active()
-    const prev = vscode.getState<LocalTabsState>() ?? {}
-    vscode.setState({ ...prev, sidebarSessionTabIDs: tabs, sidebarActiveSessionTabID: selected, sidebarSessionTitles: titles() })
-  }
   createEffect(() => {
     ids()
     active()
@@ -429,6 +466,9 @@ export const LocalTabsProvider: ParentComponent = (props) => {
         select,
         close,
         closeOthers,
+        isDraft: isDraftTab,
+        isPinned,
+        pin,
         previewCloud,
         reorder,
         move,

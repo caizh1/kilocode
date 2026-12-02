@@ -73,6 +73,7 @@ export interface TabRenderDeps {
   visibleTabId: () => string | undefined
   isPending: (id: string) => boolean
   isBusy: (id: string) => boolean
+  isPinned: (id: string) => boolean
   tabLookup: () => Map<string, SessionInfo>
   adjacentHint: (id: string, activeId: string, ids: string[], prev: string, next: string) => string
   // Handlers
@@ -87,6 +88,7 @@ export interface TabRenderDeps {
   sessionMiddleClick: (id: string, e: MouseEvent) => void
   sessionClose: (id: string) => void
   sessionFork: (id: string) => void
+  sessionTogglePin: (id: string) => void
   onTabKey: (id: string, event: KeyboardEvent) => void
   reviewLabel: string
   reviewTooltip: string
@@ -182,6 +184,7 @@ function renderSessionTab(s: SessionInfo, deps: TabRenderDeps): JSX.Element {
       tab={s}
       active={active() && !deps.reviewActive()}
       busy={deps.isBusy(s.id)}
+      pinned={deps.isPinned(s.id)}
       role="tab"
       selected={deps.visibleTabId() === s.id}
       tabIndex={deps.visibleTabId() === s.id ? 0 : -1}
@@ -194,15 +197,18 @@ function renderSessionTab(s: SessionInfo, deps: TabRenderDeps): JSX.Element {
       }}
       onMiddleClick={(e: MouseEvent) => deps.sessionMiddleClick(s.id, e)}
       onClose={() => deps.sessionClose(s.id)}
-      onCloseOthers={() => closeOthers(s.id, deps)}
+      onCloseOthers={
+        deps.tabIds().some((id) => id !== s.id && !deps.isPinned(id)) ? () => closeOthers(s.id, deps) : undefined
+      }
       onFork={pending ? undefined : () => deps.sessionFork(s.id)}
+      onPin={pending ? undefined : () => deps.sessionTogglePin(s.id)}
     />
   )
 }
 
 function closeOthers(target: string, deps: TabRenderDeps) {
   for (const id of deps.tabIds()) {
-    if (id === target) continue
+    if (id === target || deps.isPinned(id)) continue
     if (isTerminalTabId(id)) {
       deps.closeTerminal(id)
       continue

@@ -117,6 +117,22 @@ function asked(id: string, sessionID = "ses_1", permission = "bash") {
 }
 
 describe("registerToggleAutoApprove", () => {
+  it("重复选择同一审批策略只写一次，重新选择请求批准会关闭自动批准", async () => {
+    const env = config(false, { workspaceValue: false })
+    const ctrl = registerToggleAutoApprove(
+      context(),
+      connection(null).svc,
+      () => "/repo",
+      () => ["/repo"],
+    )
+    await Promise.all([ctrl.toggle(true), ctrl.toggle(true)])
+    expect(env.updates.map((item) => item.value)).toEqual([true])
+    expect(await ctrl.toggle(false)).toBe(false)
+    expect(await ctrl.toggle(false)).toBe(false)
+    expect(env.updates.map((item) => item.value)).toEqual([true, false])
+    expect(env.messages).toHaveLength(0)
+  })
+
   it("restores persisted state, follows config changes, and persists toggles to the closest configured scope", async () => {
     const env = config(true, { workspaceValue: false })
     const replies: unknown[] = []

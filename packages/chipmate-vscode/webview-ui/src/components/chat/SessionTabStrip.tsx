@@ -1,15 +1,14 @@
-import { DragDropProvider, DragDropSensors, DragOverlay, SortableProvider, closestCenter } from "@thisbeyond/solid-dnd"
+import { DragDropProvider, DragDropSensors, DragOverlay, closestCenter } from "@thisbeyond/solid-dnd"
 import type { DragEvent } from "@thisbeyond/solid-dnd"
-import { For, Show, createMemo, createSignal, type Component, type JSX } from "solid-js"
+import { Show, createMemo, createSignal, type Component } from "solid-js"
 import { useLanguage } from "../../context/language"
 import { useLocalTabs } from "../../context/local-tabs"
 import { useSession } from "../../context/session"
-import { isPendingTab } from "../../utils/local-tabs"
-import { useTabScroll } from "../../utils/tab-scroll"
 import { focusPrompt, focusSelectedTab, focusTabElement, handleTabKey } from "../../utils/tab-navigation"
 import { setTabWidths } from "../../utils/tab-widths"
 import { useVSCode } from "../../context/vscode"
 import { SessionTab } from "./SessionTab"
+import { SessionTabList } from "./SessionTabList"
 import { SessionTabMenu } from "./SessionTabMenu"
 import { SessionTabSwitcher } from "./SessionTabSwitcher"
 import { Button } from "@chipmate/chipmate-ui/button"
@@ -26,7 +25,7 @@ export const SessionTabStrip: Component = () => {
 
   const items = createMemo(() => new Map(session.sessions().map((item) => [item.id, item])))
   const title = (id: string) => {
-    if (isPendingTab(id)) return language.t("sidebar.session.newSession")
+    if (tabs.isDraft(id)) return language.t("sidebar.session.newSession")
     const known = items().get(id)?.title ?? tabs.knownTitle(id)
     return known === undefined ? language.t("session.titleLoading") : known || language.t("session.untitled")
   }
@@ -38,10 +37,10 @@ export const SessionTabStrip: Component = () => {
     if (event.button !== 1) return
     event.preventDefault()
     event.stopPropagation()
-    close(id, false)
+    if (!tabs.isPinned(id)) close(id, false)
   }
   const key = (id: string, event: KeyboardEvent) => {
-    const root = event.currentTarget instanceof HTMLElement ? event.currentTarget.closest(".am-tab-list") : null
+    const root = event.currentTarget instanceof HTMLElement ? event.currentTarget.closest('[role="tablist"]') : null
     if (
       (event.metaKey || event.ctrlKey) &&
       event.shiftKey &&
@@ -58,14 +57,14 @@ export const SessionTabStrip: Component = () => {
     }
     handleTabKey({ ids: tabs.ids(), id, event, select: tabs.select, root })
   }
-  const scroll = useTabScroll(tabs.ids, tabs.active)
   const rows = createMemo(() =>
     tabs.ids().map((id) => ({
       id,
       title: title(id),
       active: tabs.active() === id,
       busy: working(id),
-      pending: isPendingTab(id),
+      pending: tabs.isDraft(id),
+      pinned: tabs.isPinned(id),
     })),
   )
   const freeze = () => setTabWidths(true, document)
@@ -82,6 +81,9 @@ export const SessionTabStrip: Component = () => {
     tabs.closeOthers(id)
     focusTabElement(document, id, focusPrompt)
     requestAnimationFrame(release)
+  }
+  const togglePin = async (id: string) => {
+    if (await tabs.pin(id, !tabs.isPinned(id))) focusTabElement(document, id, focusPrompt)
   }
   const dragStart = (event: DragEvent) => {
     const id = event.draggable?.id
@@ -116,71 +118,67 @@ export const SessionTabStrip: Component = () => {
           if (!dragging()) release()
         }}
       >
-        <div class="am-tab-scroll-area">
-          <div class={`am-tab-fade am-tab-fade-left ${scroll.showLeft() ? "am-tab-fade-visible" : ""}`} />
-          <div class="am-tab-list-wrap">
-            <div
-              class="am-tab-list"
-              ref={scroll.setRef}
-              role="tablist"
-              style={{ "--tab-count": `${tabs.ids().length}` } as JSX.CSSProperties}
-            >
-              <SortableProvider ids={tabs.ids()}>
-                <For each={tabs.ids()}>
-                  {(id) => (
-                    <SortableTabContainer id={id}>
-                      <SessionTabMenu
-                        showFork
-                        onFork={
-                          !isPendingTab(id) && !working(id)
-                            ? () => vscode.postMessage({ type: "forkSession", sessionId: id })
-                            : undefined
-                        }
-                        onClose={() => close(id)}
-                        onCloseOthers={tabs.ids().length > 1 ? () => closeOthers(id) : undefined}
-                      >
-                        <SessionTab
-                          title={title(id)}
-                          active={tabs.active() === id}
-                          busy={working(id)}
-                          selecting={tabs.selecting() === id}
-                          closeTitle={language.t("common.closeTab")}
-                          closeLabel={language.t("common.closeTab")}
-                          role="tab"
-                          selected={tabs.active() === id}
-                          tabIndex={tabs.active() === id ? 0 : -1}
-                          closeTabIndex={tabs.active() === id ? 0 : -1}
-                          keyShortcuts="Meta+Shift+ArrowLeft Control+Shift+ArrowLeft Meta+Shift+ArrowRight Control+Shift+ArrowRight"
-                          onSelect={(event) => tabs.select(id, event)}
-                          onMiddleClick={(event) => middle(id, event)}
-                          onKeyDown={(event) => key(id, event)}
-                          onClose={() => close(id)}
-                        />
-                      </SessionTabMenu>
-                    </SortableTabContainer>
-                  )}
-                </For>
-              </SortableProvider>
-            </div>
+        <SessionTabList
+          ids={tabs.ids}
+          active={tabs.active}
+          isPinned={tabs.isPinned}
+          renderTab={(id) => (
+            <SortableTabContainer id={id}>
+              <SessionTabMenu
+                showFork
+                onFork={
+                  !tabs.isDraft(id) && !working(id)
+                    ? () => vscode.postMessage({ type: "forkSession", sessionId: id })
+                    : undefined
+                }
+                pinned={tabs.isPinned(id)}
+                onPin={tabs.isDraft(id) ? undefined : () => void togglePin(id)}
+                onClose={() => close(id)}
+                onCloseOthers={
+                  tabs.ids().some((tab) => tab !== id && !tabs.isPinned(tab)) ? () => closeOthers(id) : undefined
+                }
+              >
+                <SessionTab
+                  title={title(id)}
+                  active={tabs.active() === id}
+                  busy={working(id)}
+                  selecting={tabs.selecting() === id}
+                  pinnedLabel={tabs.isPinned(id) ? language.t("session.tabs.pinned") : undefined}
+                  closeTitle={language.t("common.closeTab")}
+                  closeLabel={language.t("common.closeTab")}
+                  role="tab"
+                  selected={tabs.active() === id}
+                  tabIndex={tabs.active() === id ? 0 : -1}
+                  closeTabIndex={tabs.active() === id ? 0 : -1}
+                  keyShortcuts="Meta+Shift+ArrowLeft Control+Shift+ArrowLeft Meta+Shift+ArrowRight Control+Shift+ArrowRight"
+                  onSelect={(event) => tabs.select(id, event)}
+                  onMiddleClick={(event) => middle(id, event)}
+                  onKeyDown={(event) => key(id, event)}
+                  onClose={() => close(id)}
+                />
+              </SessionTabMenu>
+            </SortableTabContainer>
+          )}
+        />
+        <Show when={tabs.ids().length > 1}>
+          <div class="session-tab-switcher-wrap">
+            <SessionTabSwitcher
+              items={rows}
+              labels={{
+                open: language.t("session.tabs.switcher.open"),
+                search: language.t("session.tabs.switcher.search"),
+                close: language.t("common.closeTab"),
+                current: language.t("session.tabs.switcher.current"),
+                pending: language.t("session.tabs.switcher.pending"),
+                busy: language.t("session.tabs.switcher.busy"),
+                pinned: language.t("session.tabs.pinned"),
+              }}
+              onSelect={tabs.select}
+              onRestore={focusPrompt}
+              onClose={(id) => close(id, false)}
+            />
           </div>
-          <div class={`am-tab-fade am-tab-fade-right ${scroll.showRight() ? "am-tab-fade-visible" : ""}`} />
-        </div>
-        <div class="session-tab-switcher-wrap">
-          <SessionTabSwitcher
-            items={rows}
-            labels={{
-              open: language.t("session.tabs.switcher.open"),
-              search: language.t("session.tabs.switcher.search"),
-              close: language.t("common.closeTab"),
-              current: language.t("session.tabs.switcher.current"),
-              pending: language.t("session.tabs.switcher.pending"),
-              busy: language.t("session.tabs.switcher.busy"),
-            }}
-            onSelect={tabs.select}
-            onRestore={focusPrompt}
-            onClose={(id) => close(id, false)}
-          />
-        </div>
+        </Show>
         <div class="night-city-tab-add">
           <Button
             variant="ghost"

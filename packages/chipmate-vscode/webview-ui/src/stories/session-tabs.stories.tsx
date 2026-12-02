@@ -1,6 +1,8 @@
 /** @jsxImportSource solid-js */
 
 import type { Meta, StoryObj } from "storybook-solidjs-vite"
+import App from "../App"
+import { AgentManagerApp } from "../../agent-manager/AgentManagerProviders"
 import { SessionTabSwitcher } from "../components/chat/SessionTabSwitcher"
 import { StoryProviders } from "./StoryProviders"
 
@@ -20,6 +22,10 @@ const meta: Meta = {
 
 export default meta
 type Story = StoryObj
+
+export const SidebarPin: Story = { render: () => <App /> }
+
+export const AgentManagerPin: Story = { render: () => <AgentManagerApp /> }
 
 export const SwitcherOpen: Story = {
   name: "Session tab switcher — open",

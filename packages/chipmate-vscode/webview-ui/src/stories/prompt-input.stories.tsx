@@ -755,6 +755,15 @@ export const QASparseControls: Story = {
   ),
 }
 
+export const QAFixedEffort: Story = {
+  name: "单个固定推理档位",
+  render: () => (
+    <PromptProviders variantValues={["high"]} variant="high">
+      <PromptInput />
+    </PromptProviders>
+  ),
+}
+
 export const QAThinkingOpen: Story = {
   name: "QA thinking — selected menu open",
   render: () => (

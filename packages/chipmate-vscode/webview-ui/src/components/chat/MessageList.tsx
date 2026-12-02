@@ -1099,11 +1099,10 @@ export const MessageList: Component<MessageListProps> = (props) => {
     navigationFrame = requestAnimationFrame(() => focusNavigationTarget(key, attempts - 1))
   }
 
-  const onNavigateToUserInput = (event: Event) => {
-    const detail = (event as CustomEvent<UserInputJumpRequest>).detail
-    if (!detail?.messageID) return
-    const row = rows().find((candidate) => candidate.type === "user" && candidate.message.id === detail.messageID)
-    if (!row) return
+  const [pendingInput, setPendingInput] = createSignal<UserInputJumpRequest>()
+  function focusInput(messageID: string) {
+    const row = rows().find(candidate => candidate.type === "user" && candidate.message.id === messageID)
+    if (!row) return false
 
     autoScroll.pause()
     setNavigationTarget(row.key)
@@ -1119,7 +1118,23 @@ export const MessageList: Component<MessageListProps> = (props) => {
     }
     navigationFrame = requestAnimationFrame(() => focusNavigationTarget(row.key))
     navigationTimer = window.setTimeout(() => setNavigationTarget(undefined), 1_800)
+    return true
   }
+  const onNavigateToUserInput = (event: Event) => {
+    const detail = (event as CustomEvent<UserInputJumpRequest>).detail
+    const sessionID = session.currentSessionID()
+    if (!detail?.messageID || !sessionID || (detail.sessionID && detail.sessionID !== sessionID)) return
+    setPendingInput(undefined)
+    if (focusInput(detail.messageID)) return
+    autoScroll.pause()
+    setPendingInput({ ...detail, sessionID })
+    vscode.postMessage({ type: "loadMessages", sessionID, mode: "replace", around: detail.messageID, limit: 80 })
+  }
+  createEffect(() => {
+    const target = pendingInput()
+    if (!target) return
+    if (target.sessionID !== session.currentSessionID() || focusInput(target.messageID)) setPendingInput(undefined)
+  })
   window.addEventListener("navigateToUserInput", onNavigateToUserInput)
   onCleanup(() => {
     window.removeEventListener("navigateToUserInput", onNavigateToUserInput)

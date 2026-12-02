@@ -23,32 +23,6 @@ async function load(
   await page.waitForSelector(ready, { state: "attached" })
 }
 
-async function colors(page: Page, selector: string) {
-  return page
-    .locator(selector)
-    .first()
-    .evaluate((item) => {
-      const probe = (value: string) => {
-        const child = document.createElement("span")
-        child.style.color = value
-        item.append(child)
-        const color = getComputedStyle(child).color
-        child.remove()
-        return color
-      }
-      const style = getComputedStyle(item)
-      return {
-        border: style.borderColor,
-        full: probe("var(--qa-glass-border-soft)"),
-        control: probe("var(--qa-control-border)"),
-        hover: probe("var(--qa-control-border-hover)"),
-        background: style.backgroundColor,
-        shadow: style.boxShadow,
-        width: style.borderTopWidth,
-      }
-    })
-}
-
 async function resizeComposer(page: Page, width: number) {
   await page.locator("[data-ui='qa-composer']").evaluate((node, target) => {
     const composer = node as HTMLElement
@@ -328,355 +302,82 @@ test("Document RAG 的 qwen 覆盖态保留模型名称并让重置按钮同行"
   await expect(page.locator(".model-selector-item-name", { hasText: "qwen3.6-27b" })).toBeVisible()
 })
 
-test("QA composer keeps every dense control in bounds without overlap", async ({ page }) => {
-  for (const width of COMPOSER_WIDTHS) {
-    await load(page, "prompt-input--qa-all-controls-send", 1500)
-    await resizeComposer(page, width)
-
-    const layout = await page.locator("[data-ui='qa-composer']").evaluate((composer) => {
-      const rect = (element: Element) => {
-        const box = element.getBoundingClientRect()
-        return {
-          left: box.left,
-          top: box.top,
-          right: box.right,
-          bottom: box.bottom,
-          width: box.width,
-          height: box.height,
-        }
-      }
-      const shell = rect(composer)
-      const footer = composer.querySelector<HTMLElement>("[data-ui='qa-composer-footer']")!
-      const selectors = composer.querySelector<HTMLElement>("[data-ui='qa-composer-selectors']")!
-      const actions = composer.querySelector<HTMLElement>("[data-ui='qa-composer-actions']")!
-      const controls = Array.from(footer.querySelectorAll<HTMLButtonElement>("button"))
-        .map((button) => ({ ...rect(button), centerX: 0, centerY: 0, ui: button.dataset.ui ?? "" }))
-        .map((box) => ({
-          ...box,
-          centerX: box.left + box.width / 2,
-          centerY: box.top + box.height / 2,
-        }))
-        .filter((box) => box.width > 0 && box.height > 0)
-      const overlaps = controls.flatMap((first, index) =>
-        controls
-          .slice(index + 1)
-          .filter(
-            (second) =>
-              first.left < second.right &&
-              first.right > second.left &&
-              first.top < second.bottom &&
-              first.bottom > second.top,
-          ),
-      )
-      const labels = Array.from(
-        selectors.querySelectorAll<HTMLElement>(
-          ".model-selector-trigger-label, .mode-switcher-trigger-label, .thinking-selector-trigger-label",
-        ),
-      )
-      const model = selectors.querySelector<HTMLElement>(".model-selector-trigger-label")
-      const selectorElements = Array.from(selectors.querySelectorAll<HTMLButtonElement>("button")).filter(
-        (button) => button.getBoundingClientRect().width > 0,
-      )
-      const actionElements = Array.from(actions.querySelectorAll<HTMLButtonElement>("button")).filter(
-        (button) => button.getBoundingClientRect().width > 0,
-      )
-      const indexElements = Array.from(
-        actions.querySelectorAll<HTMLButtonElement>("[data-ui='qa-indexing-actions'] button"),
-      ).filter((button) => button.getBoundingClientRect().width > 0)
-      const utilityElements = Array.from(
-        actions.querySelectorAll<HTMLButtonElement>("[data-ui='qa-utility-actions'] button"),
-      ).filter((button) => button.getBoundingClientRect().width > 0)
-      const actionControls = actionElements
-        .map((button) => ({ ...rect(button), ui: button.dataset.ui ?? "" }))
-        .filter((box) => box.width > 0 && box.height > 0)
-      const send = actions.querySelector<HTMLElement>("[data-ui='qa-action-submit']")!
-      const index = Array.from(actions.querySelectorAll<HTMLButtonElement>(".prompt-indexing-button"))
-      const status = Array.from(actions.querySelectorAll<HTMLElement>(".prompt-indexing-status-codicon"))
-      const indexGroup = actions.querySelector<HTMLElement>("[data-ui='qa-indexing-actions']")!
-      const utilityGroup = actions.querySelector<HTMLElement>("[data-ui='qa-utility-actions']")!
-      const style = getComputedStyle(composer)
-      const container =
-        composer.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)
-      const rows = (elements: HTMLElement[]) =>
-        elements
-          .map((item) => item.getBoundingClientRect().top + item.getBoundingClientRect().height / 2)
-          .sort((a, b) => a - b)
-          .reduce<number[]>((result, center) => {
-            if (result.every((existing) => Math.abs(existing - center) > 2)) result.push(center)
-            return result
-          }, [])
-
-      return {
-        scrollWidth: composer.scrollWidth,
-        clientWidth: composer.clientWidth,
-        container,
-        shell,
-        selectors: rect(selectors),
-        actions: rect(actions),
-        controls,
-        actionControls,
-        overlaps: overlaps.length,
-        labels: labels.map((label) => label.getBoundingClientRect().width > 0),
-        indexLabels: Array.from(actions.querySelectorAll<HTMLElement>(".prompt-indexing-label")).map(
-          (label) => getComputedStyle(label).display,
-        ),
-        modelClipped: model ? model.scrollWidth > model.clientWidth : false,
-        send: rect(send),
-        selectorRows: rows(selectorElements),
-        actionRows: rows(actionElements),
-        indexRows: rows(indexElements),
-        utilityRows: rows(utilityElements),
-        utilityCenters: utilityElements.map((item) => {
-          const box = item.getBoundingClientRect()
-          return box.left + box.width / 2
-        }),
-        indexGroup: rect(indexGroup),
-        utilityGroup: rect(utilityGroup),
-        statusVisible: status.every((mark) => {
-          const box = mark.getBoundingClientRect()
-          return box.width > 0 && box.height > 0
-        }),
-        summaryVisible: (() => {
-          const summary = actions.querySelector<HTMLElement>("[data-ui='qa-indexing-summary']")
-          if (!summary) return false
-          const box = summary.getBoundingClientRect()
-          return box.width > 0 && box.height > 0
-        })(),
-        indexSpacing: index.map((button) => {
-          const label = button.querySelector<HTMLElement>(".prompt-indexing-label")!
-          const buttonBox = button.getBoundingClientRect()
-          const labelBox = label.getBoundingClientRect()
-          const buttonStyle = getComputedStyle(button)
-          return {
-            left: buttonStyle.paddingLeft,
-            right: buttonStyle.paddingRight,
-            gap: buttonStyle.gap,
-            shrink: buttonStyle.flexShrink,
-            visible: getComputedStyle(label).display !== "none",
-            trailing: buttonBox.right - labelBox.right,
-          }
-        }),
-      }
+async function checkComposer(page: Page, width: number) {
+  await resizeComposer(page, width)
+  const footer = page.locator('[data-ui="qa-composer-footer"]')
+  const result = await footer.evaluate((node) => {
+    const area = node.getBoundingClientRect()
+    const buttons = Array.from(node.querySelectorAll<HTMLButtonElement>("button"))
+      .filter((button) => button.getClientRects().length)
+    const rects = buttons.map((button) => button.getBoundingClientRect())
+    const escaped = buttons.filter((button, index) => {
+      const r = rects[index]!
+      return r.left < area.left - 1 || r.right > area.right + 1 || r.top < area.top - 1 || r.bottom > area.bottom + 1
     })
+    const overlap = rects.some((a, i) => rects.slice(i + 1).some(b =>
+      a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5))
+    const missed = buttons.filter((button, index) => {
+      const r = rects[index]!
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)
+      return !button.disabled && !button.contains(hit)
+    })
+    const label = (button: HTMLButtonElement) => button.getAttribute("aria-label") || button.innerText
+    const send = node.querySelector('[data-ui="qa-action-submit"]')!.getBoundingClientRect()
+    const model = node.querySelector('[data-ui="qa-composer-model"]')!.getBoundingClientRect()
+    const add = node.querySelector('[data-ui="qa-action-add-reference"]')!.getBoundingClientRect()
+    return { escaped: escaped.map(label), missed: missed.map(label), overlap, overflow: node.scrollWidth - node.clientWidth,
+      gap: send.left - model.right, sendAtRight: area.right - send.right, rows: Math.abs(add.bottom - send.bottom) }
+  })
+  expect(result.escaped, String(width)).toEqual([])
+  expect(result.missed, String(width)).toEqual([])
+  expect(result.overlap, String(width)).toBe(false)
+  expect(result.overflow, String(width)).toBeLessThanOrEqual(1)
+  expect(result.gap, String(width)).toBeGreaterThanOrEqual(2)
+  expect(result.sendAtRight, String(width)).toBeLessThanOrEqual(1)
+  if (width > 620) expect(result.rows).toBeLessThanOrEqual(2)
+}
 
-    expect(layout.container, `unexpected Composer width at ${width}px`).toBeCloseTo(width, 0)
-    expect(layout.scrollWidth, `horizontal overflow at ${width}px`).toBeLessThanOrEqual(layout.clientWidth)
-    expect(layout.overlaps, `control overlap at ${width}px`).toBe(0)
-    expect(layout.controls.length, `missing dense controls at ${width}px`).toBe(layout.container <= 300 ? 8 : 13)
-    for (const control of layout.controls) {
-      expect(control.left, `control escapes left edge at ${width}px`).toBeGreaterThanOrEqual(layout.shell.left - 1)
-      expect(control.right, `control escapes right edge at ${width}px`).toBeLessThanOrEqual(layout.shell.right + 1)
-    }
-
-    expect(layout.labels, `selector label visibility at ${width}px`).toEqual([true, true, true])
-    expect(layout.indexLabels, `index label visibility at ${width}px`).toEqual(
-      layout.container <= 559 ? ["none", "none", "none"] : ["block", "block", "block"],
-    )
-    if (layout.container > 340) {
-      expect(layout.modelClipped, `long model name is not ellipsized at ${width}px`).toBe(true)
-    }
-
-    expect(layout.selectorRows, `selector row count at ${width}px`).toHaveLength(1)
-    expect(layout.indexRows, `index row count at ${width}px`).toHaveLength(1)
-    expect(layout.utilityRows, `utility row count at ${width}px`).toHaveLength(1)
-
-    if (layout.container <= 300) {
-      expect(layout.actions.top).toBeGreaterThan(layout.selectors.top)
-      expect(layout.actionRows, `extreme-narrow action row count at ${width}px`).toHaveLength(1)
-      expect(
-        Math.abs(layout.indexRows[0]! - layout.utilityRows[0]!),
-        `extreme-narrow action center drift at ${width}px`,
-      ).toBeLessThanOrEqual(2)
-      expect(
-        Math.abs(layout.send.left + layout.send.width / 2 - Math.max(...layout.utilityCenters)),
-        `submit is not the final utility action at ${width}px`,
-      ).toBeLessThanOrEqual(1.5)
-      expect(layout.summaryVisible).toBe(true)
-      continue
-    }
-
-    if (layout.container < 860) {
-      expect(layout.actions.top).toBeGreaterThan(layout.selectors.top)
-      expect(layout.actionRows, `two-line action row count at ${width}px`).toHaveLength(1)
-      expect(
-        Math.abs(layout.indexRows[0]! - layout.utilityRows[0]!),
-        `action group center drift at ${width}px`,
-      ).toBeLessThanOrEqual(2)
-      expect(layout.indexGroup.right, `action groups overlap at ${width}px`).toBeLessThanOrEqual(
-        layout.utilityGroup.left,
-      )
-      if (layout.container >= 560) {
-        for (const spacing of layout.indexSpacing) {
-          expect(spacing.visible).toBe(true)
-          expect(spacing.left).toBe("10px")
-          expect(spacing.right).toBe("12px")
-          expect(spacing.gap).toBe("7px")
-          expect(spacing.shrink).toBe("0")
-          expect(spacing.trailing).toBeGreaterThanOrEqual(11)
-        }
-      } else {
-        expect(layout.statusVisible).toBe(true)
-      }
-      continue
-    }
-
-    expect(layout.actionRows, `wide action row count at ${width}px`).toHaveLength(1)
-    const line = layout.controls.map((control) => control.centerY)
-    expect(Math.max(...line) - Math.min(...line), `single-line center drift at ${width}px`).toBeLessThanOrEqual(2)
-  }
+test("密集工具栏在所有支持宽度均可命中，模型与发送有独立点击区域", async ({ page }) => {
+  await load(page, "prompt-input--qa-all-controls-send", 1500)
+  for (const width of COMPOSER_WIDTHS) await checkComposer(page, width)
+  await expect(page.locator('[data-ui="qa-indexing-item"]:visible')).toHaveCount(2)
+  await expect(page.locator('.composer-selected-effort')).toBeVisible()
 })
 
-test("QA composer keeps sparse optional-control combinations deterministic", async ({ page }) => {
+test("稀疏与索引工具组合在临界宽度均完整可用", async ({ page }) => {
   for (const story of ["prompt-input--qa-indexing-standby", "prompt-input--qa-sparse-controls"]) {
-    for (const width of [170, 299, 300, 301, 559, 560, 619, 620, 621, 759, 760, 761, 860, 1200]) {
-      await load(page, story, 1500)
-      await resizeComposer(page, width)
-      const layout = await page.locator("[data-ui='qa-composer']").evaluate((composer) => {
-        const controls = Array.from(composer.querySelectorAll<HTMLElement>("button")).filter(
-          (button) => button.getBoundingClientRect().width > 0,
-        )
-        const overlaps = controls.flatMap((first, index) => {
-          const a = first.getBoundingClientRect()
-          return controls.slice(index + 1).filter((second) => {
-            const b = second.getBoundingClientRect()
-            return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
-          })
-        })
-        const shell = composer.getBoundingClientRect()
-        const selectors = composer.querySelector<HTMLElement>("[data-ui='qa-composer-selectors']")!
-        const actions = composer.querySelector<HTMLElement>("[data-ui='qa-composer-actions']")!
-        const send = composer.querySelector<HTMLElement>("[data-ui='qa-action-submit']")!.getBoundingClientRect()
-        const index = composer.querySelector<HTMLElement>("[data-ui='qa-indexing-actions']")
-        const utility = composer.querySelector<HTMLElement>("[data-ui='qa-utility-actions']")!
-        const actionControls = Array.from(actions.querySelectorAll<HTMLButtonElement>("button")).filter(
-          (button) => button.getBoundingClientRect().width > 0,
-        )
-        const selectorControls = Array.from(selectors.querySelectorAll<HTMLButtonElement>("button")).filter(
-          (button) => button.getBoundingClientRect().width > 0,
-        )
-        const utilityControls = Array.from(utility.querySelectorAll<HTMLButtonElement>("button")).filter(
-          (button) => button.getBoundingClientRect().width > 0,
-        )
-        const rows = (items: HTMLElement[]) =>
-          items
-            .map((item) => item.getBoundingClientRect().top + item.getBoundingClientRect().height / 2)
-            .sort((a, b) => a - b)
-            .reduce<number[]>((result, center) => {
-              if (result.every((existing) => Math.abs(existing - center) > 2)) result.push(center)
-              return result
-            }, [])
-        const style = getComputedStyle(composer)
-        const container =
-          composer.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)
-        const columns = getComputedStyle(selectors).gridTemplateColumns.split(" ").filter(Boolean).length
-        const utilityCenters = utilityControls.map((button) => {
-          const box = button.getBoundingClientRect()
-          return box.left + box.width / 2
-        })
-        return {
-          overlaps: overlaps.length,
-          overflow: document.documentElement.scrollWidth > window.innerWidth,
-          escaped: controls.some((button) => {
-            const box = button.getBoundingClientRect()
-            return box.left < shell.left - 1 || box.right > shell.right + 1
-          }),
-          container,
-          columns,
-          hasIndex: Boolean(index),
-          selectorRows: rows(selectorControls),
-          actionRows: rows(actionControls),
-          sendCenter: send.left + send.width / 2,
-          utilityEnd: Math.max(...utilityCenters),
-        }
-      })
-
-      expect(layout.overlaps, `${story} overlaps at ${width}px`).toBe(0)
-      expect(layout.overflow, `${story} overflows at ${width}px`).toBe(false)
-      expect(layout.escaped, `${story} escapes at ${width}px`).toBe(false)
-      expect(layout.columns, `${story} leaves blank selector tracks at ${width}px`).toBe(2)
-      expect(layout.actionRows, `${story} action row count at ${width}px`).toHaveLength(1)
-      expect(layout.selectorRows, `${story} selector row count at ${width}px`).toHaveLength(1)
-      const threshold = layout.hasIndex ? 760 : 620
-      if (layout.container < threshold) {
-        expect(layout.actionRows[0], `${story} should use two toolbar rows at ${width}px`).toBeGreaterThan(
-          layout.selectorRows[0]!,
-        )
-      } else {
-        expect(
-          Math.abs(layout.actionRows[0]! - layout.selectorRows[0]!),
-          `${story} should use one toolbar row at ${width}px`,
-        ).toBeLessThanOrEqual(2)
-      }
-      expect(
-        Math.abs(layout.sendCenter - layout.utilityEnd),
-        `${story} submit order at ${width}px`,
-      ).toBeLessThanOrEqual(1.5)
-    }
+    await load(page, story, 1500)
+    for (const width of COMPOSER_WIDTHS) await checkComposer(page, width)
   }
 })
 
-test("QA composer exposes semantic send, speech, and busy stop actions", async ({ page }) => {
+test("有语音能力的配置保留其入口，忙碌时发送切换为停止", async ({ page }) => {
   await load(page, "prompt-input--qa-all-controls-send", 420)
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible()
-  await expect(page.locator(".prompt-send-button .codicon-send")).toBeVisible()
-  await page.getByRole("button", { name: "More options" }).click()
-  await expect(page.getByRole("menuitem", { name: /^Start voice input/ })).toBeVisible()
-
+  await expect(page.locator(".prompt-send-button .codicon-arrow-up")).toBeVisible()
+  await expect(page.locator('[data-ui="qa-action-speech"]')).toBeVisible()
   await load(page, "prompt-input--qa-all-controls-stop", 420)
-  await expect(page.getByRole("button", { name: "Stop" })).toBeVisible()
-  await expect(page.locator(".prompt-stop-button .codicon-debug-stop")).toBeVisible()
-  await expect(page.locator(".prompt-send-button")).toHaveCount(0)
+  const stop = page.getByRole("button", { name: "Stop" })
+  await expect(stop.locator(".codicon-debug-stop")).toBeVisible()
+  await stop.press("Enter")
+  await expect(page.locator('[data-ui="qa-abort-count"]')).toHaveText("1")
 })
 
-test("QA narrow composer separates the overflow and submit hit areas", async ({ page }) => {
-  const composer = page.locator('[data-ui="qa-composer"]')
-  const model = composer.locator(".prompt-selector-trigger--model")
-  const more = composer.locator('[data-ui="qa-action-more"]')
-  const submit = composer.locator('[data-ui="qa-action-submit"]')
-  const menu = page.locator('[data-ui="qa-action-more-menu"]')
-
-  for (const { action, width, theme, zoom } of [
-    { action: "send", width: 170, theme: "dark-modern", zoom: 1 },
-    { action: "send", width: 200, theme: "dark-modern", zoom: 1 },
-    { action: "send", width: 420, theme: "dark-modern", zoom: 1 },
-    { action: "send", width: 420, theme: "light-modern", zoom: 1.25 },
-    { action: "stop", width: 320, theme: "hc-black", zoom: 1 },
-  ]) {
-    await load(page, `prompt-input--qa-all-controls-${action}`, width, theme)
+test("窄宽和缩放时引用面板不遮住底栏，Esc 保留草稿", async ({ page }) => {
+  for (const [width, theme, zoom] of [[200, "dark-modern", 1], [420, "light-modern", 1.25], [320, "hc-black", 1]] as const) {
+    await load(page, "prompt-input--qa-all-controls-send", width, theme)
     await page.evaluate((value) => (document.documentElement.style.zoom = String(value)), zoom)
-    await expect(composer).toHaveAttribute("data-compact-tools", "true")
-    await expect(composer.locator('[data-ui="qa-action-sandbox"]')).toBeHidden()
-    await expect(more).toBeVisible()
-    await expect(submit).toBeVisible()
-
-    const modelBox = (await model.boundingBox())!
-    const menuBox = (await more.boundingBox())!
-    const submitBox = (await submit.boundingBox())!
-    const composerBox = (await composer.boundingBox())!
-    expect(
-      submitBox.x - (menuBox.x + menuBox.width),
-      `${action} / ${width}px / ${theme} / ${zoom} 下的按钮间距`,
-    ).toBeGreaterThanOrEqual(4)
-    expect(submitBox.x + submitBox.width).toBeLessThanOrEqual(composerBox.x + composerBox.width)
-    expect(Math.abs(menuBox.y - submitBox.y), `${width}px 下三点菜单和发送区域同行`).toBeLessThanOrEqual(2)
-    expect(
-      modelBox.x + modelBox.width <= menuBox.x || modelBox.y + modelBox.height <= menuBox.y,
-      `${width}px 下模型选择器与三点菜单分离`,
-    ).toBe(true)
-
-    await more.click()
-    await expect(menu).toBeVisible()
-    await expect(menu.getByRole("menuitem", { name: /sandbox/i })).toBeVisible()
+    const input = page.locator("textarea.prompt-input")
+    await input.fill("保留这段草稿")
+    const references = page.locator(".composer-references")
+    await page.locator('[data-ui="qa-action-add-reference"]').click()
+    await expect(references).toBeVisible()
+    const box = (await references.boundingBox())!
+    const bottom = (await page.locator('[data-ui="qa-composer-footer"]').boundingBox())!
+    expect(box.y + box.height).toBeLessThanOrEqual(bottom.y + 1)
     await page.keyboard.press("Escape")
-    await expect(more).toBeFocused()
-    await expect(menu).toBeHidden()
-
-    if (action === "stop") {
-      await page.keyboard.press("Tab")
-      await expect(submit).toBeFocused()
-      await submit.press("Enter")
-      await expect(page.locator('[data-ui="qa-abort-count"]')).toHaveText("1")
-    }
+    await expect(input).toBeFocused()
+    await expect(input).toHaveValue("保留这段草稿")
   }
 })
 
@@ -737,32 +438,21 @@ test("QA collapsed busy rail keeps the real abort action available", async ({ pa
   await expect(page.getByRole("button", { name: "Expand input panel" })).toBeVisible()
 })
 
-test("QA collapse action uses the direct control above 300px and the overflow menu at 300px", async ({ page }) => {
+test("临界宽度的折叠按钮可直接展开和收起", async ({ page }) => {
   await load(page, "prompt-input--qa-all-controls-send", 1500)
-  await resizeComposer(page, 301)
-  await expect(page.locator('[data-ui="qa-action-collapse-input"]')).toBeVisible()
-  await expect(page.getByRole("button", { name: "More options" })).toBeHidden()
-
-  await resizeComposer(page, 300)
-  await expect(page.locator('[data-ui="qa-action-collapse-input"]')).toBeHidden()
-  const more = page.getByRole("button", { name: "More options" })
-  await more.click()
-  const item = page.getByRole("menuitem", { name: "Collapse input panel" })
-  await expect(item).toBeVisible()
-  await item.click()
-  await expect(page.locator('[data-ui="qa-composer-collapsed"]')).toBeVisible()
+  for (const width of [301, 300]) {
+    await resizeComposer(page, width)
+    await page.locator('[data-ui="qa-action-collapse-input"]').click()
+    await expect(page.locator('[data-ui="qa-composer-collapsed"]')).toBeVisible()
+    await page.getByRole("button", { name: "Expand input panel" }).click()
+  }
 })
 
 test("QA collapsed rail stays in bounds at supported widths", async ({ page }) => {
   for (const width of [200, 300, 301, 420, 560, 960, 1450]) {
     await load(page, "prompt-input--qa-panel-behavior", 1500)
     await resizeComposer(page, width)
-    if (width <= 300) {
-      await page.getByRole("button", { name: "More options" }).click()
-      await page.getByRole("menuitem", { name: "Collapse input panel" }).click()
-    } else {
-      await page.locator('[data-ui="qa-action-collapse-input"]').click()
-    }
+    await page.locator('[data-ui="qa-action-collapse-input"]').click()
 
     const layout = await page.locator('[data-ui="qa-composer"]').evaluate((composer) => {
       const shell = composer.getBoundingClientRect()
@@ -865,90 +555,29 @@ test("QA panel resize preserves pinned and user-paused transcript scrolling", as
   expect(paused).toBeGreaterThan(20)
 })
 
-test("QA extreme-narrow menus preserve indexing and optional actions", async ({ page }) => {
-  await load(page, "prompt-input--qa-all-controls-send", 1500)
-  await resizeComposer(page, 300)
-
-  const summary = page.getByRole("button", { name: /^Indexing:/ })
-  await expect(summary).toBeVisible()
-  await expect(summary).toHaveAttribute("aria-busy", "true")
-  await expect(page.locator(".prompt-indexing-button:visible")).toHaveCount(0)
-
-  await summary.focus()
-  await page.keyboard.press("Enter")
-  await expect(page.getByRole("menuitem", { name: /CodeGraph Complete · 100%/ })).toBeVisible()
-  await expect(page.getByRole("menuitem", { name: /RAG In Progress · 63%/ })).toBeVisible()
-  await expect(page.getByRole("menuitem", { name: /Documents Error · 28%/ })).toBeVisible()
-  await page.keyboard.press("Escape")
-  await expect(summary).toBeFocused()
-
-  const more = page.getByRole("button", { name: "More options" })
-  await expect(more).toBeVisible()
-  await more.focus()
-  await page.keyboard.press("Enter")
-  await expect(page.getByRole("menuitem", { name: "Collapse input panel" })).toBeVisible()
-  await expect(page.getByRole("menuitem", { name: "Reset model to default" })).toBeVisible()
-  await expect(page.getByRole("menuitem", { name: /sandbox/i })).toBeVisible()
-  await expect(page.getByRole("menuitem", { name: /^Start voice input/ })).toBeVisible()
-  await page.keyboard.press("Escape")
-  await expect(more).toBeFocused()
+test("窄屏保留配置支持的工具，模型列表可恢复默认模型", async ({ page }) => {
+  await load(page, "prompt-input--qa-all-controls-send", 300)
+  await expect(page.locator('[data-ui="qa-indexing-item"]:visible')).toHaveCount(2)
+  await expect(page.locator('[data-ui="qa-action-sandbox"]')).toBeVisible()
+  await expect(page.locator('[data-ui="qa-action-speech"]')).toBeVisible()
+  await page.locator('[data-ui="qa-composer-model"]').click()
+  await page.locator('[data-ui="qa-effort-model"]').click()
+  await expect(page.getByRole("button", { name: "Reset model to default" })).toBeVisible()
 })
 
-test("QA idle controls use refined glass borders while focus and high contrast remain explicit", async ({ page }) => {
-  await load(page, "prompt-input--qa-indexing-standby", 850)
-  const selector = '[data-ui="qa-composer-selectors"] [data-component="button"]'
-  const action = '.prompt-indexing-button[data-tone="muted"]'
-  const idle = await colors(page, selector)
-  const standby = await colors(page, action)
-
-  expect(idle.width).toBe("1px")
-  expect(idle.border).toBe(idle.control)
-  expect(idle.border).not.toBe("rgb(111, 195, 223)")
-  expect(idle.shadow).toContain("inset")
-  expect(standby.border).toBe(standby.control)
-  expect(standby.border).not.toBe("rgb(111, 195, 223)")
-
-  const button = page.locator(selector).first()
-  const before = idle.border
-  await button.hover()
-  await expect.poll(() => button.evaluate((item) => getComputedStyle(item).borderColor)).not.toBe(before)
-
-  await load(page, "prompt-input--qa-indexing-standby", 850)
-  const keyboard = page.locator(selector).first()
-  for (let index = 0; index < 20; index++) {
-    await page.keyboard.press("Tab")
-    if (await keyboard.evaluate((item) => item === document.activeElement)) break
+test("平面按钮在暗色、亮色和高对比度主题中保留键盘焦点", async ({ page }) => {
+  for (const theme of ["dark-modern", "hc-black", "light-modern"]) {
+    await load(page, "prompt-input--qa-indexing-standby", 850, theme)
+    const button = page.locator('[data-ui="qa-composer-model"]')
+    await expect(button).toHaveCSS("border-top-width", "0px")
+    await expect(button).toHaveCSS("box-shadow", "none")
+    for (let index = 0; index < 20; index++) {
+      await page.keyboard.press("Tab")
+      if (await button.evaluate((item) => item === document.activeElement)) break
+    }
+    await expect(button).toBeFocused()
+    await expect.poll(() => button.evaluate((item) => parseFloat(getComputedStyle(item).outlineWidth))).toBeGreaterThan(0)
   }
-  await expect(keyboard).toBeFocused()
-  await expect
-    .poll(() =>
-      keyboard.evaluate((item) => {
-        const style = getComputedStyle(item)
-        return { width: style.outlineWidth, offset: style.outlineOffset }
-      }),
-    )
-    .toEqual({ width: "2px", offset: "2px" })
-
-  await load(page, "prompt-input--qa-indexing-standby", 850, "hc-black")
-  const contrast = await colors(page, selector)
-  expect(contrast.border).toBe(contrast.full)
-  expect(contrast.shadow).toBe("none")
-
-  await page.goto("about:blank")
-  await load(page, "prompt-input--qa-indexing-standby", 850, "light-modern")
-  await page.locator(selector).first().hover()
-  await expect
-    .poll(() =>
-      page
-        .locator(selector)
-        .first()
-        .evaluate((item) => getComputedStyle(item).backgroundColor),
-    )
-    .toBe("rgb(234, 244, 255)")
-  const light = await colors(page, selector)
-  expect(light.width).toBe("1px")
-  expect(light.shadow).toContain("inset")
-  expect(light.background).toBe("rgb(234, 244, 255)")
 })
 
 test("QA indexing controls expose persistent labels, complete, progress, warning, and error states", async ({
@@ -983,22 +612,22 @@ test("QA indexing controls expose persistent labels, complete, progress, warning
     items.map((item) => {
       const box = item.getBoundingClientRect()
       return {
-        border: getComputedStyle(item).borderColor,
+        border: getComputedStyle(item).borderTopWidth,
         width: box.width,
         height: box.height,
       }
     }),
   )
-  expect(new Set(styles.map((style) => style.border)).size).toBe(3)
+  expect(styles.every((style) => style.border === "0px")).toBe(true)
   for (const style of styles) {
-    expect(style.width).toBeGreaterThanOrEqual(36)
-    expect(style.height).toBeCloseTo(36, 0)
+    expect(style.width).toBeGreaterThanOrEqual(24)
+    expect(style.height).toBeGreaterThanOrEqual(24)
   }
 
-  await page.waitForTimeout(180)
-  const border = await indexing.evaluate((item) => getComputedStyle(item).borderColor)
   await indexing.hover()
-  await expect.poll(() => indexing.evaluate((item) => getComputedStyle(item).borderColor)).toBe(border)
+  await expect(indexing).toHaveCSS("border-top-width", "0px")
+  await expect(indexing).toHaveAttribute("data-tone", "warning")
+  await expect(indexing.locator(".codicon-sync")).toBeVisible()
 
   await page.emulateMedia({ reducedMotion: "reduce" })
   expect(
@@ -1006,20 +635,10 @@ test("QA indexing controls expose persistent labels, complete, progress, warning
   ).toBe("none")
   await page.emulateMedia({ reducedMotion: "no-preference" })
 
-  await load(page, "prompt-input--qa-all-controls-send", 620)
-  await expect(page.locator(".prompt-indexing-label").first()).toBeVisible()
-  for (const button of await page.locator(".prompt-indexing-button").all()) {
-    const box = await button.boundingBox()
-    expect(box?.width).toBeGreaterThan(36)
-    expect(box?.height).toBeCloseTo(36, 0)
-  }
-
-  await load(page, "prompt-input--qa-all-controls-send", 560)
-  await expect(page.locator(".prompt-indexing-label").first()).toBeHidden()
-  for (const button of await page.locator(".prompt-indexing-button").all()) {
-    const box = await button.boundingBox()
-    expect(box?.width).toBeCloseTo(36, 0)
-  }
+  await load(page, "prompt-input--qa-all-controls-send", 560, "light-modern")
+  await expect(page.getByRole("button", { name: /RAG index/ })).toBeVisible()
+  await expect(page.getByRole("button", { name: /Documents index/ })).toBeVisible()
+  await expect(page.getByRole("button", { name: /CodeGraph/ })).toHaveCount(0)
 
   await load(page, "prompt-input--qa-indexing-warning", 420)
   const warnings = page.locator('.prompt-indexing-button[data-state="complete"][data-tone="warning"]')

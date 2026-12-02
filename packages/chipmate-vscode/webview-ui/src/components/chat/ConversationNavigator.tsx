@@ -12,10 +12,12 @@ import {
   filterUserInputEntries,
   requestUserInputJump,
   type ConversationNavigationMode,
-  type UserInputEntry,
 } from "./conversation-navigation"
 
+import type { createInputDirectory, InputEntry } from "./input-directory"
+
 interface ConversationNavigatorProps {
+  directory: ReturnType<typeof createInputDirectory>
   mode: Exclude<ConversationNavigationMode, "closed">
   selectedMessageID: string | undefined
   onSelect: (messageID: string) => void
@@ -23,56 +25,56 @@ interface ConversationNavigatorProps {
   onClose: (restoreFocus?: boolean) => void
 }
 
-type NavigationRow = { type: "day"; key: string; label: string } | { type: "entry"; key: string; entry: UserInputEntry }
+type NavigationRow = { type: "day"; key: string; label: string } | { type: "entry"; key: string; entry: InputEntry }
 
 export const ConversationNavigator = (props: ConversationNavigatorProps) => {
   const session = useSession()
   const language = useLanguage()
   const vscode = useVSCode()
   const sideChats = createMemo(() => session.sessions().filter((item) => item.sideChatParent === session.currentSessionID() && item.sideChatParent))
-  const [query, setQuery] = createSignal("")
-  const [loadedEarlier, setLoadedEarlier] = createSignal(false)
+  const { query, setQuery } = props.directory
   const [scrollRef, setScrollRef] = createSignal<HTMLElement>()
   const [virtualizer, setVirtualizer] = createSignal<VirtualizerHandle>()
 
-  const entries = createMemo(() =>
-    collectUserInputEntries(session.visibleMessages(), session.getParts, language.t("chat.navigation.attachment")),
-  )
-  const filtered = createMemo(() => filterUserInputEntries(entries(), query(), language.locale()))
+  const local = createMemo(() => props.directory.local()
+    ? collectUserInputEntries(session.visibleMessages(), session.getParts, language.t("chat.navigation.attachment")) : [])
+  const entries = () => props.directory.local() ? local() : props.directory.page().entries
+  const filtered = createMemo(() => props.directory.local() ? filterUserInputEntries(local(), query(), language.locale()) : entries())
   const selectedMessageID = createMemo(() => {
     const selected = props.selectedMessageID
     if (selected && entries().some((entry) => entry.messageID === selected)) return selected
     return entries()[0]?.messageID
   })
 
-  const dayLabel = (value: number) => {
-    const current = new Date()
-    const date = new Date(value)
-    const today = new Date(current.getFullYear(), current.getMonth(), current.getDate()).getTime()
-    const yesterday = new Date(current.getFullYear(), current.getMonth(), current.getDate())
+  const dayLabel = createMemo(() => {
+    const format = new Intl.DateTimeFormat(language.locale(), { month: "short", day: "numeric" })
+    const today = new Date()
+    const yesterday = new Date(today)
     yesterday.setDate(yesterday.getDate() - 1)
-    const target = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
-    if (target === today) return language.t("chat.navigation.today")
-    if (target === yesterday.getTime()) return language.t("chat.navigation.yesterday")
-    return new Intl.DateTimeFormat(language.locale(), { month: "short", day: "numeric" }).format(date)
-  }
-
+    const labels = new Map([[today.toDateString(), language.t("chat.navigation.today")], [yesterday.toDateString(), language.t("chat.navigation.yesterday")]])
+    return (value: number) => {
+      const date = new Date(value)
+      const day = date.toDateString()
+      const label = labels.get(day) ?? format.format(date)
+      if (labels.size < 512) labels.set(day, label)
+      return label
+    }
+  })
+  const clock = createMemo(() => new Intl.DateTimeFormat(language.locale(), { hour: "2-digit", minute: "2-digit", hour12: false }))
   const timeLabel = (value: number) => {
     const age = Date.now() - value
     if (age >= 0 && age < 60_000) return language.t("chat.navigation.justNow")
     const date = new Date(value)
     const today = new Date()
-    if (date.toDateString() !== today.toDateString()) return dayLabel(value)
-    return new Intl.DateTimeFormat(language.locale(), { hour: "2-digit", minute: "2-digit", hour12: false }).format(
-      date,
-    )
+    if (date.toDateString() !== today.toDateString()) return dayLabel()(value)
+    return clock().format(date)
   }
 
   const rows = createMemo<NavigationRow[]>(() => {
     const result: NavigationRow[] = []
     let activeDay = ""
     for (const entry of filtered()) {
-      const label = dayLabel(entry.timestamp)
+      const label = dayLabel()(entry.timestamp)
       if (label !== activeDay) {
         activeDay = label
         result.push({ type: "day", key: `day:${label}`, label })
@@ -97,7 +99,7 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
   // 筛选结果缩短后重置虚拟列表，避免保留远端滚动位置而出现空白。
   createEffect(
     on(
-      query,
+      [query, () => props.directory.page().before],
       () => {
         const frame = requestAnimationFrame(() => {
           if (rows().length) virtualizer()?.scrollToIndex(0, { align: "start" })
@@ -108,10 +110,11 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
     ),
   )
 
-  const jump = (entry: UserInputEntry) => {
+  const jump = (entry: InputEntry) => {
+    const sessionID = session.currentSessionID()
     props.onSelect(entry.messageID)
     props.onClose(false)
-    requestAnimationFrame(() => requestUserInputJump({ messageID: entry.messageID }))
+    requestAnimationFrame(() => requestUserInputJump({ messageID: entry.messageID, sessionID }))
   }
 
   return (
@@ -208,7 +211,7 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
       <Show when={props.mode === "inputs"}>
         <div data-slot="conversation-navigator-tools">
           <span data-slot="conversation-navigator-count">
-            {language.t("chat.navigation.count", { count: String(entries().length) })}
+            {language.t(props.directory.back().length ? "chat.navigation.windowCount" : "chat.navigation.count", { count: String(entries().length) })}
           </span>
           <label data-slot="conversation-navigator-filter">
             <Icon name="filter" size="small" />
@@ -244,11 +247,11 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
                         data-selected={entry().messageID === selectedMessageID() ? "" : undefined}
                         aria-current={entry().messageID === selectedMessageID() ? "location" : undefined}
                         onClick={() => jump(entry())}
-                        title={entry().filterText}
+                        title={entry().preview || language.t("chat.navigation.attachment")}
                       >
                         <span data-slot="conversation-navigator-dot" aria-hidden="true" />
                         <span data-slot="conversation-navigator-excerpt" dir="auto">
-                          {entry().preview}
+                          {entry().preview || language.t("chat.navigation.attachment")}
                         </span>
                         <time dateTime={new Date(entry().timestamp).toISOString()}>{timeLabel(entry().timestamp)}</time>
                       </button>
@@ -260,23 +263,26 @@ export const ConversationNavigator = (props: ConversationNavigatorProps) => {
           </div>
         </Show>
 
-        <Show when={session.loadingOlderMessages()}>
+        <Show when={props.directory.loading()}>
           <div data-slot="conversation-navigator-loading" role="status">
             <Spinner />
             <span>{language.t("chat.navigation.loadingEarlier")}</span>
           </div>
         </Show>
-        <Show when={session.hasOlderMessages() || session.loadingOlderMessages() || loadedEarlier()}>
+        <Show when={props.directory.error()}>
+          <div role="alert">{props.directory.error()} <Button size="small" onClick={props.directory.retry}>{language.t("session.messages.retry")}</Button></div>
+        </Show>
+        <Show when={props.directory.back().length > 0}>
+          <Button size="small" onClick={props.directory.newer}>{language.t("chat.navigation.newerInputs")}</Button>
+        </Show>
+        <Show when={!props.directory.local() && props.directory.page().ready}>
           <Button
             variant="secondary"
             size="small"
-            disabled={session.loadingOlderMessages() || !session.hasOlderMessages()}
-            onClick={() => {
-              setLoadedEarlier(true)
-              session.loadOlderMessages()
-            }}
+            disabled={props.directory.loading() || !props.directory.page().next}
+            onClick={props.directory.older}
           >
-            {language.t(session.hasOlderMessages() ? "chat.navigation.loadEarlier" : "task.header.allInputsLoaded")}
+            {language.t(props.directory.page().next ? "chat.navigation.loadEarlier" : props.directory.back().length ? "chat.navigation.oldestInput" : "task.header.allInputsLoaded")}
           </Button>
         </Show>
       </Show>

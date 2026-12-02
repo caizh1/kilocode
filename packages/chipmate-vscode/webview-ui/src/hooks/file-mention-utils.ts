@@ -15,7 +15,9 @@ export type MentionResult =
   | { type: "session"; value: string; session: SessionSearchItem }
 
 export const PAST_CHATS_MENTION = "past-chats"
-const PAST_CHATS_ALIASES = ["past", "chats", "sessions", "session", "history"]
+const TERMINAL_ALIASES = [TERMINAL_MENTION, "terminal output", "终端输出"]
+const GIT_CHANGES_ALIASES = [GIT_CHANGES_MENTION, "git", "git changes", "git 更改", "更改"]
+const PAST_CHATS_ALIASES = ["past", "chats", "sessions", "session", "history", "历史会话"]
 
 export const TERMINAL_RESULT: MentionResult = {
   type: "terminal",
@@ -47,13 +49,13 @@ export const PAST_CHATS_RESULT: MentionResult = {
 
 export function getTerminalMentionResult(query: string): MentionResult[] {
   const normalized = query.toLowerCase()
-  if (!TERMINAL_MENTION.startsWith(normalized)) return []
+  if (!TERMINAL_ALIASES.some((name) => name.startsWith(normalized))) return []
   return [TERMINAL_RESULT]
 }
 
 export function getGitChangesMentionResult(query: string): MentionResult[] {
   const normalized = query.toLowerCase()
-  if (normalized && !GIT_CHANGES_MENTION.startsWith(normalized) && !"git".startsWith(normalized)) return []
+  if (!GIT_CHANGES_ALIASES.some((name) => name.startsWith(normalized))) return []
   return [GIT_CHANGES_RESULT]
 }
 
@@ -111,8 +113,8 @@ export function filterMentionResults(query: string, items: MentionResult[]): Men
   const value = query.toLowerCase()
   if (!value) return items
   return items.filter((item) => {
-    if (item.type === "terminal") return TERMINAL_MENTION.startsWith(value)
-    if (item.type === "git-changes") return GIT_CHANGES_MENTION.startsWith(value) || "git".startsWith(value)
+    if (item.type === "terminal") return TERMINAL_ALIASES.some((name) => name.startsWith(value))
+    if (item.type === "git-changes") return GIT_CHANGES_ALIASES.some((name) => name.startsWith(value))
     if (item.type === "past-chats") return PAST_CHATS_ALIASES.some((alias) => alias.startsWith(value))
     if (item.type === "file-picker") return true
     return item.value.toLowerCase().includes(value)

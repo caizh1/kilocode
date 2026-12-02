@@ -1,5 +1,6 @@
 /** @jsxImportSource solid-js */
 import {
+  batch,
   For,
   Show,
   createSignal,
@@ -8,6 +9,7 @@ import {
   on,
   onMount,
   onCleanup,
+  untrack,
   type Component,
   type JSX,
 } from "solid-js"
@@ -67,7 +69,8 @@ import { ChatView } from "../src/components/chat"
 import HistoryView from "../src/components/history/HistoryView"
 import { NewWorktreeDialog } from "./NewWorktreeDialog"
 import { useLanguage } from "../src/context/language"
-import { createTabFocus } from "../src/utils/tab-navigation"
+import { createTabFocus, focusTabElement } from "../src/utils/tab-navigation"
+import { pinnedTabsFirst, setTabPinned } from "../src/utils/tab-order"
 import {
   canOpenRootSession,
   isKnownRootSession,
@@ -91,9 +94,9 @@ import { reorderTabs, applyTabOrder, firstOrderedTitle } from "./tab-order"
 import { createTabOrderSync } from "./tab-order-sync"
 import { reportRemoteSessions, reportVisibleSession, visible } from "./remote-sessions"
 import { ConstrainDragYAxis } from "../src/components/chat/TabDnd"
+import { SessionTabList } from "../src/components/chat/SessionTabList"
 import { isTerminalTabId, createTerminalState, createTerminalHandlers, createTerminalMessageHandler } from "./terminal"
 import { focusCurrentTab, renderTab, renderTerminalLayer, renderNewTabButton } from "./tab-rendering"
-import { useTabScroll } from "./tab-scroll"
 import { DiffPanel } from "./DiffPanel"
 import { createRevertFile } from "./revert-file"
 import { FullScreenDiffView } from "../diff-viewer/FullScreenDiffView"
@@ -227,8 +230,26 @@ export const AgentManagerContent: Component = () => {
   const MAX_SIDEBAR_WIDTH_RATIO = 0.4
 
   // Recover persisted local session IDs from webview state
-  const persisted = vscode.getState<{ localSessionIDs?: string[]; sidebarWidth?: number }>()
+  const persisted = vscode.getState<{
+    localSessionIDs?: string[]
+    sidebarWidth?: number
+    pinnedSessionTabIDs?: string[]
+  }>()
   const [localSessionIDs, setLocalSessionIDs] = createSignal<string[]>(persisted?.localSessionIDs ?? [])
+  const [pinnedSessions, setPinnedSessions] = createSignal<ReadonlySet<string>>(new Set(persisted?.pinnedSessionTabIDs))
+  const isPinnedTab = (id: string) => pinnedSessions().has(id)
+  const savePins = (next: ReadonlySet<string>) => {
+    setPinnedSessions(next)
+    const previous = vscode.getState<Record<string, unknown>>() ?? {}
+    vscode.setState({ ...previous, pinnedSessionTabIDs: [...next] })
+  }
+  const forgetPins = (ids: readonly string[]) => {
+    const current = untrack(pinnedSessions)
+    if (!ids.some((id) => current.has(id))) return
+    const next = new Set(current)
+    for (const id of ids) next.delete(id)
+    savePins(next)
+  }
   /** Remove a session ID from the local tab (no-op if absent). */
   const evictLocal = (sid: string) =>
     setLocalSessionIDs((prev) => (prev.includes(sid) ? prev.filter((id) => id !== sid) : prev))
@@ -659,6 +680,7 @@ export const AgentManagerContent: Component = () => {
     )
     if (!next) return
     for (const id of next.forget) vscode.postMessage({ type: "agentManager.forgetSession", sessionId: id })
+    if (next.forget.length > 0) forgetPins(next.forget)
     setLocalSessionIDs(next.ids)
   })
   // Drop in-memory review state for worktrees that no longer exist.
@@ -1212,6 +1234,7 @@ export const AgentManagerContent: Component = () => {
     const unsubSessions = vscode.onMessage((msg) => {
       if (msg.type === "sessionsLoaded" && !sessionsLoaded()) setSessionsLoaded(true)
       if (msg.type === "agentManager.sessionClosed") handleCloseTab(msg.sessionId, false)
+      if (msg.type === "sessionDeleted") forgetPins([msg.sessionID])
     })
     const unsubRun = vscode.onMessage((msg) => {
       if (msg.type !== "agentManager.runStatus") return
@@ -1314,6 +1337,8 @@ export const AgentManagerContent: Component = () => {
 
       if (msg.type === "agentManager.state") {
         const state = msg as AgentManagerStateMessage
+        const present = new Set(state.sessions.map((session) => session.id))
+        forgetPins(managedSessions().filter((session) => !present.has(session.id)).map((session) => session.id))
         setWorktrees(state.worktrees)
         setManagedSessions(state.sessions)
         setStaleWorktreeIds(new Set(state.staleWorktreeIds ?? []))
@@ -1993,10 +2018,7 @@ export const AgentManagerContent: Component = () => {
     const pending = isPending(sessionId)
     const isActive = pending ? sessionId === activePendingId() : session.currentSessionID() === sessionId
     if (isActive) {
-      const id = nextTabAfterClose(
-        activeTabs().map((tab) => tab.id),
-        sessionId,
-      )
+      const id = nextTabAfterClose(tabIds().filter((id) => tabLookup().has(id)), sessionId)
       if (id && isPending(id)) {
         setActivePendingId(id)
         session.clearCurrentSession()
@@ -2012,7 +2034,9 @@ export const AgentManagerContent: Component = () => {
     }
     if (pending || localSet().has(sessionId)) {
       setLocalSessionIDs((prev) => prev.filter((id) => id !== sessionId))
+      forgetPins([sessionId])
     }
+    if (!notify) forgetPins([sessionId])
     if (pending) {
       closedDrafts.add(sessionId)
       if (session.isSubmitting(sessionId) || isPendingSend(sessionId)) discardPendingDraft(sessionId)
@@ -2026,7 +2050,7 @@ export const AgentManagerContent: Component = () => {
     if (e.button === 1) {
       e.preventDefault()
       e.stopPropagation()
-      handleCloseTab(sessionId)
+      if (!isPinnedTab(sessionId)) handleCloseTab(sessionId)
     }
   }
 
@@ -2080,12 +2104,24 @@ export const AgentManagerContent: Component = () => {
     // for every context (LOCAL too) and persisted server-side via
     // `setTabOrder`; unknown IDs are filtered by `applyTabOrder`.
     const key = sel === LOCAL ? LOCAL : sel
-    return applyTabOrder(
+    const order = applyTabOrder(
       base.map((id) => ({ id })),
       worktreeTabOrder()[key],
     ).map((item) => item.id)
+    return pinnedTabsFirst(order, pinnedSessions())
   })
-  const tabScroll = useTabScroll(tabIds, visibleTabId)
+  const togglePin = (id: string) => {
+    const key = selection()
+    if (!key || isPending(id) || !tabLookup().has(id)) return
+    const next = setTabPinned(tabIds(), pinnedSessions(), id, !isPinnedTab(id))
+    if (!next) return
+    batch(() => {
+      setWorktreeTabOrder((prev) => ({ ...prev, [key]: next.ids }))
+      savePins(next.pinned)
+    })
+    persistTabOrder(key, next.ids)
+    focusTabElement(document, id)
+  }
   const handleDragStart = (event: DragEvent) => {
     const id = event.draggable?.id
     if (typeof id === "string") setDraggingTab(id)
@@ -2102,7 +2138,7 @@ export const AgentManagerContent: Component = () => {
     // includes sessions, review, and terminals. `reorderTabs` moves
     // `from` to `to`'s position regardless of kind, so a user can slot
     // a terminal between two sessions or vice versa.
-    const reordered = reorderTabs(tabIds(), from, to)
+    const reordered = reorderTabs(tabIds(), from, to, pinnedSessions())
     if (!reordered) return
     setWorktreeTabOrder((prev) => ({ ...prev, [key]: reordered }))
     // Keep the session-only list in sync for LOCAL so `localSessions()`
@@ -2618,55 +2654,45 @@ export const AgentManagerContent: Component = () => {
                   <i aria-hidden="true" class="codicon codicon-git-pull-request" />
                 </button>
               </div>
-              <div class="am-tab-scroll-area">
-                <div class={`am-tab-fade am-tab-fade-left ${tabScroll.showLeft() ? "am-tab-fade-visible" : ""}`} />
-                <div class="am-tab-list-wrap">
-                  <div
-                    class="am-tab-list"
-                    ref={tabScroll.setRef}
-                    role="tablist"
-                    aria-label={t("agentManager.shortcuts.category.tabs")}
-                    style={{ "--tab-count": `${tabIds().length}` } as JSX.CSSProperties}
-                  >
-                    <SortableProvider ids={tabIds()}>
-                      <For each={tabIds()}>
-                        {(id) =>
-                          renderTab(id, {
-                            terms,
-                            REVIEW_TAB_ID,
-                            tabIds,
-                            kb,
-                            reviewActive,
-                            currentSessionID: () => session.currentSessionID(),
-                            activePendingId,
-                            visibleTabId,
-                            isPending,
-                            isBusy: isSessionBusy,
-                            tabLookup,
-                            adjacentHint,
-                            activateTerminal: termHandlers.activate,
-                            deactivateTerminal: termHandlers.deactivate,
-                            closeTerminal: (id) => tabFocus.run(() => termHandlers.closeTerminal(id)),
-                            terminalMiddleClick: (id, event) =>
-                              tabFocus.middle(event, () => termHandlers.middleClick(id, event)),
-                            closeReview: closeReviewTab,
-                            reviewMiddleClick: handleReviewTabMouseDown,
-                            selectReviewTab: () => setReviewActive(true),
-                            selectSessionTab,
-                            sessionMiddleClick: handleTabMouseDown,
-                            sessionClose: handleCloseTab,
-                            sessionFork: handleForkSession,
-                            onTabKey: tabFocus.key,
-                            reviewLabel: t("session.tab.review"),
-                            reviewTooltip: t("command.review.toggle"),
-                          })
-                        }
-                      </For>
-                    </SortableProvider>
-                  </div>
-                </div>
-                <div class={`am-tab-fade am-tab-fade-right ${tabScroll.showRight() ? "am-tab-fade-visible" : ""}`} />
-              </div>
+              <SessionTabList
+                ids={tabIds}
+                active={visibleTabId}
+                isPinned={isPinnedTab}
+                label={t("agentManager.shortcuts.category.tabs")}
+                renderTab={(id) =>
+                  renderTab(id, {
+                    terms,
+                    REVIEW_TAB_ID,
+                    tabIds,
+                    kb,
+                    reviewActive,
+                    currentSessionID: session.currentSessionID,
+                    activePendingId,
+                    visibleTabId,
+                    isPending,
+                    isBusy: isSessionBusy,
+                    isPinned: isPinnedTab,
+                    tabLookup,
+                    adjacentHint,
+                    activateTerminal: termHandlers.activate,
+                    deactivateTerminal: termHandlers.deactivate,
+                    closeTerminal: (id) => tabFocus.run(() => termHandlers.closeTerminal(id)),
+                    terminalMiddleClick: (id, event) =>
+                      tabFocus.middle(event, () => termHandlers.middleClick(id, event)),
+                    closeReview: closeReviewTab,
+                    reviewMiddleClick: handleReviewTabMouseDown,
+                    selectReviewTab: () => setReviewActive(true),
+                    selectSessionTab,
+                    sessionMiddleClick: handleTabMouseDown,
+                    sessionClose: handleCloseTab,
+                    sessionFork: handleForkSession,
+                    sessionTogglePin: togglePin,
+                    onTabKey: tabFocus.key,
+                    reviewLabel: t("session.tab.review"),
+                    reviewTooltip: t("command.review.toggle"),
+                  })
+                }
+              />
               <Show when={selection() !== null}>
                 <div class="am-tab-add-wrap">
                   <div class="am-tab-add-separator" />

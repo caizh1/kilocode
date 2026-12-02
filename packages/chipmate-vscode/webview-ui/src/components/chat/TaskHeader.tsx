@@ -35,6 +35,7 @@ import { TaskUsage } from "./TaskUsage"
 import { TranscriptSearch } from "./TranscriptSearch"
 import { useTranscriptSearch } from "../../context/transcript-search"
 import { useManualCompaction } from "../../context/manual-compaction"
+import { createInputDirectory } from "./input-directory"
 import { ConversationNavigator } from "./ConversationNavigator"
 import type { ConversationNavigationMode } from "./conversation-navigation"
 import { formatCNY, formatUSD, hasModelUsage, tokenSummary, usageBilling } from "../../context/model-usage"
@@ -117,6 +118,10 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
   const [todoList, setTodoList] = createSignal<HTMLUListElement>()
   const [headerRow, setHeaderRow] = createSignal<HTMLDivElement>()
   const [navigationMode, setNavigationMode] = createSignal<ConversationNavigationMode>("closed")
+  const directory = createInputDirectory(session.currentSessionID, navigationMode, () => {
+    const boundary = session.currentSession()?.revert
+    return boundary ? `${boundary.messageID}/${boundary.partID ?? ""}` : ""
+  })
   const [selectedNavigationMessageID, setSelectedNavigationMessageID] = createSignal<string>()
   let restorePromptFrame = 0
   let restoreNavigationTriggerFrame = 0
@@ -576,6 +581,7 @@ export const TaskHeader: Component<TaskHeaderProps> = (props) => {
                 }
               >
                 <ConversationNavigator
+                  directory={directory}
                   mode={navigationMode() as Exclude<ConversationNavigationMode, "closed">}
                   selectedMessageID={selectedNavigationMessageID()}
                   onSelect={setSelectedNavigationMessageID}

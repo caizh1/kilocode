@@ -15,8 +15,15 @@ export function createHistorySurface(input: { current: () => string | undefined;
       const previous = visible
       visible = message.visible
       bytes = Math.max(0, Math.min(WINDOW_BODY_BUDGET, message.bytes))
-      if (!visible) for (const id of input.sessions()) input.release(id)
-      else if (!previous && input.current()) input.select(input.current()!)
+      const current = input.current()
+      if (!visible) {
+        // 保留当前会话的已加载页，让虚拟列表在侧栏恢复时保持阅读位置。
+        for (const id of input.sessions()) {
+          if (id !== current) input.release(id)
+        }
+      } else if (!previous && current) {
+        input.select(current)
+      }
       input.enforce()
       return true
     },

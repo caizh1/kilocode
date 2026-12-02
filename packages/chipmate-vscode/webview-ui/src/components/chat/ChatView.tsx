@@ -458,7 +458,7 @@ export const ChatView: Component<ChatViewProps> = (props) => {
           classList={{ "chat-view--side": !!boundSideParent(), "chat-view--surface-deleted": surface.state()?.phase === "deleted" }}
           data-ui="qa-shell"
         >
-          <Show when={isSidebar() && !props.readonly && tabs && showTabStrip(tabs.ids())}>
+          <Show when={isSidebar() && !props.readonly && tabs && showTabStrip(tabs.ids(), tabs.isDraft)}>
             <SessionTabStrip />
           </Show>
           <Show when={!boundSideParent()}>

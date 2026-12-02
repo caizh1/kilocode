@@ -1,0 +1,542 @@
+/* 主对话底栏。弹层使用既有 Popover 定位，工具图标始终参与正常布局。 */
+[data-composer-layout="unified"],
+.composer-model-popover {
+  --composer-surface: color-mix(
+    in srgb,
+    var(--vscode-editor-background, #1e1e1e) 89%,
+    var(--vscode-foreground, #eeeeee)
+  );
+  --composer-popup: color-mix(in srgb, var(--vscode-editor-background, #1e1e1e) 93%, var(--vscode-foreground, #eeeeee));
+  --composer-line: var(--vscode-contrastBorder, color-mix(in srgb, var(--vscode-foreground, #eee) 18%, transparent));
+  --composer-hover: var(
+    --vscode-toolbar-hoverBackground,
+    color-mix(in srgb, var(--vscode-foreground, #eee) 12%, transparent)
+  );
+  --composer-ink: var(--vscode-foreground, #eee);
+  --composer-muted: var(--vscode-descriptionForeground, #adadb3);
+  --composer-blue: var(--vscode-button-background, #087fe8);
+}
+.chat-view[data-ui="qa-shell"] .prompt-input-container[data-composer-layout="unified"][data-state="expanded"],
+.chat-view[data-ui="qa-shell"]
+  .prompt-input-container[data-composer-layout="unified"][data-state="expanded"]:focus-within {
+  padding: 12px 12px 7px;
+  min-width: 0;
+  border: 1px solid var(--composer-line);
+  background: var(--composer-surface);
+  border-radius: 20px;
+  box-shadow: none;
+}
+.chat-view[data-ui="qa-shell"] [data-composer-layout="unified"] .prompt-input-wrapper[data-ui="qa-composer-input"],
+.chat-view[data-ui="qa-shell"]
+  [data-composer-layout="unified"]
+  .prompt-input-wrapper[data-ui="qa-composer-input"]:focus-within {
+  border: 0;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.chat-view[data-ui="qa-shell"] [data-composer-layout="unified"] :is(.prompt-input, .prompt-input-highlight-overlay) {
+  padding: 1px 3px 4px;
+  min-height: 38px;
+  font-size: var(--vscode-font-size, 14px);
+  line-height: 1.5;
+}
+[data-composer-layout="unified"] .prompt-input-tools:not(:has(.prompt-prediction-hint)) {
+  display: none;
+}
+.composer-controls {
+  display: grid;
+  grid-template-columns: auto max-content minmax(0, 1fr) auto;
+  grid-template-areas: "leading tools settings submit";
+  align-items: end;
+  gap: 4px 10px;
+  margin-top: 8px;
+  min-width: 0;
+}
+.composer-leading,
+.composer-tools,
+.composer-settings,
+.composer-submit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 3px;
+}
+.composer-leading {
+  grid-area: leading;
+  align-items: end;
+}
+.composer-tools {
+  grid-area: tools;
+  align-self: end;
+}
+.composer-settings {
+  grid-area: settings;
+  justify-content: end;
+}
+.composer-submit {
+  grid-area: submit;
+  justify-content: end;
+}
+.composer-controls :is(button, [data-component="button"], [data-component="icon-button"]),
+.composer-model-popover .composer-effort :is(button, [data-component="button"]) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 28px;
+  height: auto;
+  margin: 0;
+  padding: 3px 6px;
+  gap: 4px;
+  color: var(--composer-ink);
+  font: inherit;
+  border: 0;
+  border-radius: 6px;
+  box-shadow: none;
+  background: transparent;
+}
+.composer-controls :is(button, [data-component="button"]):is(:hover, [aria-expanded="true"]),
+.composer-model-popover .composer-effort button:hover {
+  background: var(--composer-hover);
+}
+.composer-controls button:focus-visible,
+.composer-model-popover :is(button, input):focus-visible,
+.composer-references button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+.composer-controls .composer-model-trigger {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  border-radius: 99px;
+  padding-inline: 8px;
+}
+.composer-selected-effort {
+  flex: none;
+  color: var(--composer-muted);
+}
+.composer-controls .model-selector-trigger-label {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-settings .prompt-selector-trigger--mode {
+  width: auto;
+  flex: 0 1 auto;
+}
+.composer-settings .prompt-selector-chevron,
+.composer-settings .prompt-selector-trigger--mode:not([data-agent="ultra"]) .prompt-selector-icon {
+  display: none;
+}
+@container prompt-input (min-width: 250px) {
+  .composer-settings .prompt-selector-trigger--mode[data-agent="ultra"] .prompt-selector-icon {
+    display: inline-flex;
+    align-items: center;
+  }
+}
+.composer-tools .composer-index-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  width: auto;
+  min-width: 0;
+  gap: 3px;
+}
+.composer-tools :is(button, [data-component="icon-button"]),
+.composer-controls .composer-add {
+  width: 27px;
+  height: 28px;
+  flex: 0 0 27px;
+  padding: 0;
+}
+.composer-tools .prompt-indexing-label {
+  display: none;
+}
+.composer-tools .prompt-indexing-codicon-stack {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+}
+.composer-tools .prompt-indexing-codicon-stack > span {
+  grid-area: 1 / 1;
+  position: static;
+}
+.composer-tools .prompt-indexing-button[data-tone="muted"] .prompt-indexing-status-codicon {
+  display: none;
+}
+.composer-tools .prompt-indexing-button[data-state="error"] {
+  color: var(--vscode-errorForeground);
+}
+.composer-tools .prompt-indexing-button[data-state="indexing"] {
+  color: var(--vscode-textLink-foreground);
+}
+.composer-submit :is(.prompt-send-button, .prompt-stop-button),
+.composer-submit :is(.prompt-send-button, .prompt-stop-button):hover {
+  display: inline-flex;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--composer-blue);
+  color: var(--vscode-button-foreground, white);
+}
+.composer-submit .prompt-send-button[aria-disabled="true"] {
+  opacity: 0.55;
+}
+.composer-approval {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 4px;
+}
+.composer-approval-trigger {
+  white-space: nowrap;
+}
+.composer-controls .composer-approval-trigger[data-auto="true"] {
+  color: var(--vscode-editorWarning-foreground, #eda16a);
+}
+.composer-approval-menu {
+  display: grid;
+  min-width: 120px;
+  border: 1px solid var(--composer-line);
+  padding: 4px;
+  background: var(--composer-popup);
+  border-radius: 10px;
+}
+.composer-controls .composer-approval-menu button {
+  justify-content: space-between;
+  text-align: start;
+}
+body:has(.chat-view[data-ui="qa-shell"]) .composer-model-popover[data-component="popover-content"],
+.composer-model-popover[data-component="popover-content"] {
+  padding: 0;
+  background: var(--composer-popup);
+  color: var(--composer-ink);
+  border: 1px solid var(--composer-line);
+  border-radius: 15px;
+  backdrop-filter: none;
+  box-shadow: 0 3px 10px rgb(0 0 0 / 0.18);
+  overflow: hidden;
+}
+.composer-model-popover [data-slot="popover-body"] {
+  padding: 6px;
+}
+.composer-model-popover .model-selector-search-wrapper {
+  padding: 2px 5px;
+  align-items: center;
+  gap: 2px;
+}
+.composer-model-popover .model-selector-search {
+  min-height: 26px;
+  padding: 3px 7px;
+  border: 0;
+  color: var(--composer-ink);
+  border-radius: 6px;
+  background: transparent;
+}
+.composer-model-popover .model-selector-search::placeholder {
+  color: var(--composer-muted);
+}
+.composer-model-popover .model-selector-search:not(:focus-visible) {
+  outline: none;
+}
+.composer-model-popover .model-selector-search-wrapper button {
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.composer-model-popover .model-selector-list {
+  padding-block: 0;
+}
+.composer-model-popover .model-selector-row {
+  border-radius: 6px;
+}
+.composer-model-popover .model-selector-item {
+  color: var(--composer-ink);
+  font: inherit;
+  border-radius: 6px;
+}
+.composer-model-popover .model-selector-item.active,
+.composer-model-popover .model-selector-item.selected {
+  background: transparent;
+  color: var(--composer-ink);
+}
+.composer-model-popover .model-selector-body:not([data-navigating]) .model-selector-item.keyboard-focused {
+  outline: none;
+}
+.composer-model-popover .model-selector-item:hover,
+.composer-model-popover [data-navigating] .model-selector-item.keyboard-focused {
+  background: var(--composer-hover);
+}
+.composer-model-popover .model-selector-item-name,
+.composer-model-popover .model-selector-item-name-main {
+  font-weight: normal;
+}
+.composer-model-popover .model-selector-star:focus-visible {
+  opacity: 1;
+}
+.composer-model-popover .model-selector-item-check {
+  order: 1;
+  margin-inline-start: auto;
+}
+.composer-model-popover .model-selector-item-provider-tag {
+  display: none;
+}
+.composer-effort {
+  padding: 3px 5px 0;
+}
+.composer-effort-header {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 24px;
+  align-items: start;
+  gap: 3px;
+}
+.composer-effort-selection {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  justify-self: center;
+  flex-direction: column;
+  max-width: 100%;
+  gap: 0;
+}
+.composer-effort-value {
+  color: var(--vscode-textLink-foreground, #73baff);
+  font-size: 18px;
+}
+.composer-effort-model-name {
+  color: var(--composer-muted);
+  overflow-wrap: anywhere;
+}
+.composer-model-popover .composer-effort-reset {
+  grid-column: 3;
+  width: 24px;
+  padding: 0;
+}
+.composer-range {
+  display: grid;
+  align-items: center;
+  margin: 3px 1px;
+}
+.composer-range > * {
+  grid-area: 1 / 1;
+}
+.composer-range-rail {
+  display: flex;
+  height: 20px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--composer-ink) 20%, var(--composer-popup));
+  pointer-events: none;
+}
+.composer-range-rail > span {
+  background: var(--composer-blue);
+}
+.composer-range input {
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.composer-range input::-webkit-slider-runnable-track {
+  height: 20px;
+  background: transparent;
+}
+.composer-range input::-webkit-slider-thumb {
+  appearance: none;
+  width: 26px;
+  height: 26px;
+  margin-top: -3px;
+  border-radius: 50%;
+  border: 1px solid var(--composer-line);
+  background: white;
+}
+.composer-references {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: start;
+  gap: 2px 8px;
+  margin-top: 5px;
+  block-size: clamp(76px, 20vh, 144px);
+  overflow: auto;
+}
+.composer-references .file-mention-item {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 150px;
+  min-width: 0;
+  padding: 4px 6px;
+  gap: 6px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--composer-ink);
+  background: transparent;
+  text-align: start;
+  font: inherit;
+}
+.composer-references .file-mention-item:is(:hover, .file-mention-item--active) {
+  background: var(--composer-hover);
+}
+.composer-reference-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 0 100%;
+}
+.composer-reference-search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  color: var(--composer-ink);
+}
+[data-composer-layout="unified"] .composer-reference-search input:focus {
+  outline: 0;
+  box-shadow: none;
+}
+.composer-reference-search:focus-within .codicon-search {
+  color: var(--composer-ink);
+}
+:is(.vscode-high-contrast, .vscode-high-contrast-light)
+  :is(.composer-reference-search, .composer-model-popover)
+  input:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+.composer-references .session-mention-picker {
+  width: 100%;
+}
+@container prompt-input (max-width: 590px) {
+  .composer-controls {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "leading tools tools" "settings settings submit";
+    gap: 3px 6px;
+  }
+}
+@container prompt-input (max-width: 310px) {
+  .composer-tools,
+  .composer-settings {
+    gap: 1px;
+  }
+  .composer-controls {
+    column-gap: 3px;
+  }
+}
+
+/* 旧主题给索引与发送控件规定了固定尺寸，这里按主输入框的图标规格统一。 */
+.chat-view[data-ui="qa-shell"] [data-composer-layout="unified"] .composer-tools .prompt-indexing-button {
+  display: inline-flex !important;
+  width: 27px !important;
+  min-width: 27px !important;
+  padding: 0 !important;
+  background: transparent;
+  border: 0;
+}
+.chat-view[data-ui="qa-shell"] [data-composer-layout="unified"] .composer-tools .prompt-indexing-label,
+.chat-view[data-ui="qa-shell"]
+  [data-composer-layout="unified"]
+  .composer-tools
+  .prompt-indexing-button[data-tone="muted"]
+  .prompt-indexing-status-codicon {
+  display: none;
+}
+.chat-view[data-ui="qa-shell"] [data-composer-layout="unified"] .prompt-collapse-button {
+  background: transparent;
+}
+.chat-view[data-ui="qa-shell"] [data-composer-layout="unified"] .composer-tools button:hover {
+  background: var(--composer-hover);
+}
+.chat-view[data-ui="qa-shell"]
+  [data-composer-layout="unified"]
+  .composer-submit
+  :is(.prompt-send-button, .prompt-stop-button) {
+  width: 28px !important;
+  min-width: 28px !important;
+  height: 28px !important;
+  min-height: 28px !important;
+  border: 0;
+  border-radius: 50% !important;
+  margin: 0;
+  background: var(--composer-blue);
+  color: var(--vscode-button-foreground, white);
+  box-shadow: none;
+}
+@container prompt-input (max-width: 250px) {
+  .composer-controls {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "leading leading" "tools tools" "settings submit";
+  }
+}
+
+[data-composer-layout="unified"] .prompt-input-wrapper {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+[data-composer-layout="unified"] .prompt-input-tools:has(.prompt-prediction-hint) {
+  display: flex;
+  position: static;
+  align-items: end;
+  width: auto;
+  margin: 0 2px 3px 5px;
+  padding: 0;
+}
+
+.composer-model-popover .model-selector-search:focus {
+  border: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.composer-model-popover .model-selector-search-wrapper button,
+.composer-model-popover .model-selector-row > .model-selector-star:not(.model-selector-star--active) {
+  opacity: 0;
+}
+.composer-model-popover
+  .model-selector-row:not(:hover, :focus-within)
+  > .model-selector-star:not(.model-selector-star--active) {
+  flex: 0 0 0;
+  min-width: 0;
+  width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.composer-model-popover .model-selector-search-wrapper:hover button,
+.composer-model-popover .model-selector-search-wrapper button:focus-visible,
+.composer-model-popover .model-selector-row:hover > .model-selector-star,
+.composer-model-popover .model-selector-row > .model-selector-star:focus-visible {
+  opacity: 1;
+}
+.composer-model-popover .composer-range input:focus-visible {
+  outline: none;
+}
+.composer-range input:focus-visible::-webkit-slider-thumb {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.chat-view--side.chat-view[data-ui="qa-shell"] [data-ui="qa-composer"][data-compact-tools] .prompt-input-ghost-wrapper {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
+.side-prediction { flex-basis: 100%; }
+.side-prediction:empty { display: none; }
+.chat-view.chat-view--side[data-ui="qa-shell"] .prompt-input-container[data-composer-layout="unified"][data-state="expanded"] {
+  padding: 3px 6px;
+}

@@ -18,7 +18,7 @@ function fixture() {
     syncedChildSessions: new Set(),
     trackedSessionIds: new Set(["ses_a", "ses_b"]),
     lastReconciledAt: new Map(),
-    streams: { drop() {} },
+    streams: { drop() {}, flush() {} },
     client: {
       session: {
         messages: (_input: unknown, options: { signal?: AbortSignal }) =>

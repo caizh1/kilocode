@@ -48,9 +48,10 @@ export interface LocalTabReconcileResult {
   forget: string[]
 }
 
-export const isPendingTab = (id: string) => id.startsWith(PENDING_TAB_PREFIX) || id.startsWith(SIDE_PENDING_PREFIX)
+export const isPendingTab = (id: string) => id.startsWith(PENDING_TAB_PREFIX) || id.startsWith(SIDE_PENDING_PREFIX) || id.startsWith("main-pending:")
 
-export const showTabStrip = (ids: readonly string[]) => ids.length > 1
+export const showTabStrip = (ids: readonly string[], pending: PendingTabCheck = isPendingTab) =>
+  ids.length > 1 || ids.some((id) => !pending(id))
 
 const unique = (ids: string[]) => [...new Set(ids.filter(Boolean))]
 
@@ -138,9 +139,9 @@ export function closeTab(state: LocalTabState, id: string, pending: PendingTabFa
   return normalize(ids, nextTabAfterClose(state.ids, id), pending)
 }
 
-export function closeOtherTabs(state: LocalTabState, id: string): LocalTabState {
+export function closeOtherTabs(state: LocalTabState, id: string, pinned?: ReadonlySet<string>): LocalTabState {
   if (!state.ids.includes(id)) return state
-  return { ids: [id], active: id }
+  return { ids: state.ids.filter((tab) => tab === id || pinned?.has(tab)), active: id }
 }
 
 export function addSessionTab(state: LocalTabState, id: string): LocalTabState {

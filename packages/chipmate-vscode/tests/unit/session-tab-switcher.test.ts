@@ -50,8 +50,8 @@ describe("SessionTabSwitcher", () => {
     const switcher = css.slice(start, end)
 
     expect(switcher).toContain("border-inline-start")
-    expect(switcher).toContain("inset-inline-end")
     expect(switcher).toContain("padding-inline")
+    expect(switcher).not.toContain("position: absolute")
     expect(switcher).not.toMatch(/\b(?:left|right|margin-left|margin-right|border-left|border-right)\s*:/)
   })
 

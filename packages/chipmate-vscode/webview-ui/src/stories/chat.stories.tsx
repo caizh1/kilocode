@@ -1134,6 +1134,7 @@ for (let index = 1; index <= 160; index += 1) {
 
 function QANavigationLongStory() {
   const [loaded, setLoaded] = createSignal(20)
+  const [anchor, setAnchor] = createSignal<string>()
   const [loadingOlder, setLoadingOlder] = createSignal(false)
   const [streamTick, setStreamTick] = createSignal(0)
   const [sessionID, setSessionID] = createSignal(SESSION_ID)
@@ -1141,7 +1142,21 @@ function QANavigationLongStory() {
   const onSwitchSession = () => setSessionID((value) => (value === SESSION_ID ? `${SESSION_ID}-alternate` : SESSION_ID))
   // 此处仅回放扩展分页协议；真实 VS Code 验收另外验证后端落盘、读取和定位。
   const onHostRequest = (event: Event) => {
-    const request = (event as CustomEvent<{ type: string; requestId: string; before?: string }>).detail
+    const request = (event as CustomEvent<{ type: string; sessionID: string; requestId: string; before?: string; search?: string; around?: string }>).detail
+    if (request.type === "loadMessages") { setAnchor(request.around); return }
+    if (request.type === "inputDirectory") {
+      const end = request.before ? Number(request.before) : navigationMessages.length
+      const start = Math.max(0, end - 80)
+      const items = navigationMessages.slice(start, end).reverse().flatMap(message => {
+        const part = navigationParts[message.id]?.[0]
+        if (message.role !== "user" || part?.type !== "text" || !part.text.includes(request.search ?? "")) return []
+        return [{ messageID: message.id, timestamp: message.time!.created, preview: part.text.slice(0, 96) }]
+      })
+      queueMicrotask(() => window.dispatchEvent(new MessageEvent("message", {
+        data: { type: "inputDirectory", requestId: request.requestId, sessionID: request.sessionID, items, cursor: start ? String(start) : undefined },
+      })))
+      return
+    }
     if (request.type !== "historySearchPage") return
     const end = request.before ? Number(request.before) : navigationMessages.length
     const start = Math.max(0, end - 80)
@@ -1162,6 +1177,11 @@ function QANavigationLongStory() {
   })
   const loadedMessages = () => {
     streamTick()
+    const target = anchor()
+    if (target) {
+      const start = Math.max(0, navigationMessages.findIndex(message => message.id === target) - 20)
+      return navigationMessages.slice(start, start + 40)
+    }
     return navigationMessages.slice(Math.max(0, navigationMessages.length - loaded() * 2))
   }
   const loadOlderMessages = () => {

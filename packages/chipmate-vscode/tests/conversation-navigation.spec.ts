@@ -380,3 +380,30 @@ test("420/200、浅色、高对比和减少动效均无横向溢出", async ({ p
     expect(motion.every((value) => value === "none")).toBe(true)
   }
 })
+
+test("翻遍提问目录不加载正文，选择窗口外的问题才发起一次按 ID 定位", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.addEventListener("qaNavigationHostRequest", event => {
+      const message = (event as CustomEvent<{ type: string; around?: string }>).detail
+      if (message.type === "inputDirectory" || message.type === "loadMessages") {
+        document.documentElement.dataset.historyRequests = JSON.stringify([
+          ...JSON.parse(document.documentElement.dataset.historyRequests ?? "[]"),
+          message.around ?? message.type,
+        ])
+      }
+    })
+  })
+  await load(page)
+  const requests = () => page.evaluate((): string[] => JSON.parse(document.documentElement.dataset.historyRequests ?? "[]"))
+  expect(await requests()).not.toContain("inputDirectory")
+  await openInputs(page)
+  await expect(page.getByRole("button", { name: "载入更早输入", exact: true })).toBeVisible()
+  const before = (await requests()).length
+  await loadEarlierInputs(page)
+  await expect(page.getByText("160 条输入")).toBeVisible()
+  expect((await requests()).slice(before)).toEqual(["inputDirectory", "inputDirectory", "inputDirectory"])
+  await page.getByRole("textbox", { name: "筛选我的输入…" }).fill("第 1 个历史问题")
+  await page.getByRole("button", { name: /第 1 个历史问题/ }).click()
+  await expect(page.locator('[data-row="user"][data-message="navigation-user-1"]')).toBeFocused()
+  expect((await requests()).filter(v => v === "navigation-user-1")).toHaveLength(1)
+})

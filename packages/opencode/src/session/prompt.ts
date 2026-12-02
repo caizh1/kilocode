@@ -4,6 +4,7 @@ import { conversationDiagnostic } from "@/chipmate/session/conversation-diagnost
 import { isScheduledTurn } from "@/chipmate/scheduler/execution" // chipmate_change
 import { takeRateLimitOptIn } from "@/chipmate/session/rate-limit" // chipmate_change
 import { syncWorkflowHistory } from "@/chipmate/session/workflow-history" // chipmate_change
+import { cacheLargeInputs } from "@/chipmate/session/input-directory" // chipmate_change
 import * as TurnChanges from "@/chipmate/turn-changes/runtime" // chipmate_change
 import { LayerNode } from "@opencode-ai/core/effect/layer-node"
 import { AppNodeBuilder } from "@opencode-ai/core/effect/app-node-builder" // chipmate_change
@@ -1458,6 +1459,7 @@ export const layer = Layer.effect(
       const write = Effect.gen(function* () {
         yield* sessions.updateMessage(info)
         for (const part of parts) yield* sessions.updatePart(part)
+        yield* cacheLargeInputs(parts).pipe(Effect.provideService(Database.Service, database))
       })
       if (submission) {
         yield* submission.commit(write.pipe(Effect.andThen(Effect.gen(function* () {

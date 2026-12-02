@@ -13,6 +13,7 @@ export interface UserInputEntry {
 
 export interface UserInputJumpRequest {
   messageID: string
+  sessionID?: string
 }
 
 function timestamp(message: Message) {

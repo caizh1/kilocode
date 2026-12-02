@@ -20,8 +20,10 @@ export function useTabScroll<T>(items: Accessor<readonly T[]>, active: Accessor<
       scrollFrame = undefined
       const el = ref()
       if (!el) return
-      setShowLeft(el.scrollLeft > 2)
-      setShowRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 2)
+      const max = el.scrollWidth - el.clientWidth
+      const left = getComputedStyle(el).direction === "rtl" ? max + el.scrollLeft : el.scrollLeft
+      setShowLeft(left > 2)
+      setShowRight(left < max - 2)
     })
   }
 
@@ -30,7 +32,8 @@ export function useTabScroll<T>(items: Accessor<readonly T[]>, active: Accessor<
     if (!el) return
     if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
     event.preventDefault()
-    el.scrollLeft += event.deltaY > 0 ? 60 : -60
+    const direction = getComputedStyle(el).direction === "rtl" ? -1 : 1
+    el.scrollLeft += Math.sign(event.deltaY) * 60 * direction
   }
 
   createEffect(() => {
@@ -62,6 +65,11 @@ export function useTabScroll<T>(items: Accessor<readonly T[]>, active: Accessor<
       if (!(tab instanceof HTMLElement)) return
       const left = tab.offsetLeft
       const right = left + tab.offsetWidth
+      if (tab.offsetWidth > el.clientWidth) {
+        const edge = getComputedStyle(el).direction === "rtl" ? right - el.clientWidth : left
+        el.scrollTo({ left: edge, behavior: "smooth" })
+        return
+      }
       if (left < el.scrollLeft) {
         el.scrollTo({ left: left - 8, behavior: "smooth" })
         return

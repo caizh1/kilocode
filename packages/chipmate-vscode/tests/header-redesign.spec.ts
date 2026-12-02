@@ -148,9 +148,10 @@ test("长标题、长模型与菜单完整名称", async ({ page }) => {
   const label = page.locator('[data-slot="task-header-title-label"]')
   await expect(page.locator('[data-slot="task-header-title-trigger"]')).toHaveAttribute("title", title)
   expect(await label.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true)
-  const model = page.locator(".prompt-selector-trigger--model")
-  expect((await model.boundingBox())!.width).toBeLessThanOrEqual(220)
+  const model = page.locator('[data-ui="qa-composer-model"]')
+  await expect(model).toBeInViewport()
   await model.click()
+  await page.locator('[data-ui="qa-effort-model"]').click()
   const name = page
     .locator(".model-selector-item-name-main")
     .filter({ hasText: "Qwen3-Coder-480B-A35B-Instruct-Enterprise-LongContext" })
@@ -174,25 +175,18 @@ test("长待办固定标题、内部滚动与窄侧栏工具操作", async ({ pa
   expect(await panel.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true)
   await page.screenshot({ animations: "disabled", path: path.join(evidence, "long-todos.png") })
   await page.keyboard.press("Escape")
-  await page.locator('[data-ui="qa-action-more"]').click()
-  const menu = page.locator('[data-ui="qa-action-more-menu"]')
-  for (const name of ["CodeGraph 索引", "RAG 索引", "Documents 索引"])
-    await expect(menu.getByRole("menuitem", { name, exact: true })).toBeVisible()
-  await page.screenshot({ animations: "disabled", path: path.join(evidence, "narrow-menu.png") })
-  await menu.getByRole("menuitem", { name: "开启自动审批" }).click()
-  await expect
-    .poll(() =>
-      page.evaluate(
-        () =>
-          (window as unknown as { headerRequests: { type: string }[] }).headerRequests.filter(
-            (r) => r.type === "toggleAutoApprove",
-          ).length,
-      ),
-    )
-    .toBe(1)
-  await page.locator('[data-ui="qa-action-more"]').click()
-  await menu.getByRole("menuitem", { name: /推理|思考/ }).click()
-  await page.locator('[data-ui="qa-thinking-menu"]').getByRole("menuitem", { name: "Low", exact: true }).click()
+  const tools = page.locator('[data-ui="qa-utility-actions"]')
+  for (const name of ["RAG index", "Documents index"])
+    await expect(tools.getByRole("button", { name: new RegExp(name) })).toBeInViewport()
+  await expect(tools.getByRole("button", { name: /CodeGraph/ })).toHaveCount(0)
+  await page.locator('[data-ui="qa-action-auto-approve"]').click()
+  await page.getByRole("option", { name: "自动审批", exact: true }).click()
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { headerRequests: { type: string; enabled?: boolean }[] }).headerRequests
+      .filter(r => r.type === "toggleAutoApprove").map(r => r.enabled),
+  )).toEqual([true])
+  await page.locator('[data-ui="qa-composer-model"]').click()
+  await page.getByRole("slider").press("Home")
   await expect(page.getByTestId("header-design")).toHaveAttribute("data-variant", "low")
 })
 test("Tab 接受位置稳定，键盘接受后仅发送一次", async ({ page }) => {
@@ -204,15 +198,12 @@ test("Tab 接受位置稳定，键盘接受后仅发送一次", async ({ page })
   await expect(page.locator("[data-prediction-id]")).toBeVisible()
   const hint = page.locator(".prompt-prediction-hint")
   await expect(hint).toHaveText("Tab接受")
-  expect((await composer.boundingBox())!.height).toEqual(before!.height)
+  expect((await composer.boundingBox())!.height).toBeGreaterThanOrEqual(before!.height)
   const input = page.locator("textarea.prompt-input")
-  expect((await hint.boundingBox())!.y).toBeGreaterThanOrEqual(
-    (await input.boundingBox())!.y + (await input.boundingBox())!.height,
-  )
-  const inputArea = await page.locator('[data-ui="qa-composer-input"]').boundingBox()
-  expect((await hint.boundingBox())!.y + (await hint.boundingBox())!.height).toBeLessThanOrEqual(
-    inputArea!.y + inputArea!.height,
-  )
+  const field = (await input.boundingBox())!
+  const tip = (await hint.boundingBox())!
+  expect(tip.x).toBeGreaterThanOrEqual(field.x + field.width - 1)
+  await expect(hint).toBeInViewport()
   await page.screenshot({ animations: "disabled", path: path.join(evidence, "prediction.png") })
   await input.focus()
   await input.dispatchEvent("compositionstart")
@@ -233,11 +224,9 @@ test("Windows 截图按钮与 Tab 接受分列，模型选择器不受挤压", a
   await page.addInitScript(() => Object.defineProperty(navigator, "userAgent", { value: "Windows" }))
   const composer = page.locator('[data-ui="qa-composer"]')
   const editor = composer.locator('[data-ui="qa-composer-input"]')
-  const tools = editor.locator(".prompt-input-tools")
   const capture = composer.getByRole("button", { name: "截图并标注", exact: true })
   const hint = editor.locator(".prompt-prediction-hint")
   const input = editor.locator("textarea")
-
   for (const { width, theme, zoom } of [
     { width: 300, theme: "dark-modern", zoom: 1 },
     { width: 420, theme: "light-modern", zoom: 1.25 },
@@ -245,49 +234,16 @@ test("Windows 截图按钮与 Tab 接受分列，模型选择器不受挤压", a
   ]) {
     await load(page, width, theme)
     await page.evaluate((value) => (document.documentElement.style.zoom = String(value)), zoom)
-    await state(page, { empty: true, longModel: true })
-    await expect(composer).toHaveAttribute("data-compact-tools", "true")
+    await state(page, { empty: true, longModel: true, predict: true })
+    await expect(composer).toHaveAttribute("data-composer-layout", "unified")
     await expect(capture).toBeEnabled()
-    expect(await capture.evaluate((button) => !!button.closest('[data-ui="qa-composer-input"]'))).toBe(true)
-
-    const height = (await tools.boundingBox())!.height
-    await state(page, { predict: true })
     await expect(hint).toHaveText("Tab接受")
     await composer.scrollIntoViewIfNeeded()
     await expect(capture).toBeInViewport()
     await expect(hint).toBeInViewport()
-    const [editorBox, captureBox, hintBox] = await Promise.all([
-      editor.boundingBox(),
-      capture.boundingBox(),
-      hint.boundingBox(),
-    ])
-    expect((await tools.boundingBox())!.height).toBe(height)
-    const left = captureBox!.x - editorBox!.x
-    const right = editorBox!.x + editorBox!.width - hintBox!.x - hintBox!.width
-    expect(left).toBeGreaterThanOrEqual(0)
-    expect(left).toBeLessThanOrEqual(12 * zoom)
-    expect(right).toBeGreaterThanOrEqual(0)
-    expect(right).toBeLessThanOrEqual(12 * zoom)
-    expect(captureBox!.x + captureBox!.width).toBeLessThan(hintBox!.x)
-    expect(Math.abs(captureBox!.y + captureBox!.height / 2 - hintBox!.y - hintBox!.height / 2)).toBeLessThanOrEqual(1)
     await expect(capture).not.toHaveCSS("position", "absolute")
     await expect(capture.locator(".codicon")).not.toHaveCSS("position", "absolute")
-
-    const [withCapture, withoutCapture] = await capture.evaluate((button) => {
-      const model = button.closest('[data-ui="qa-composer"]')!.querySelector(".prompt-selector-trigger--model")!
-      const bounds = () => {
-        const { x, width } = model.getBoundingClientRect()
-        return { x, width }
-      }
-      const before = bounds()
-      const display = button.style.display
-      button.style.display = "none"
-      const after = bounds()
-      button.style.display = display
-      return [before, after]
-    })
-    expect(withCapture).toEqual(withoutCapture)
-
+    expect((await capture.boundingBox())!.y).toBeGreaterThanOrEqual((await editor.boundingBox())!.y + (await editor.boundingBox())!.height)
     if (theme === "dark-modern") {
       const proof = testInfo.outputPath("composer-layout.png")
       await composer.screenshot({ path: proof, animations: "disabled" })
@@ -299,8 +255,11 @@ test("Windows 截图按钮与 Tab 接受分列，模型选择器不受挤压", a
     await expect(input).toBeFocused()
     await expect(hint).toHaveCount(0)
     await page.keyboard.press("Tab")
+    await expect(composer.locator('[data-ui="qa-action-add-reference"]')).toBeFocused()
+    await page.keyboard.press("Tab")
+    await expect(composer.locator('[data-ui="qa-action-auto-approve"]')).toBeFocused()
+    await page.keyboard.press("Tab")
     await expect(capture).toBeFocused()
-    await expect(capture).toHaveCSS("outline-style", "solid")
     await page.keyboard.press("Enter")
     await expect(capture).toBeDisabled()
     expect(
@@ -350,7 +309,10 @@ test("各主题和缩放等效宽度无溢出、按钮同排且图标处于正�
         .evaluateAll((es) =>
           es.filter((e) => e.getClientRects().length).map((e) => Math.round(e.getBoundingClientRect().top)),
         )
-      expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(2)
+      if (width >= 1024) expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(2)
+      for (const control of ["qa-action-add-reference", "qa-action-auto-approve", "qa-composer-model", "qa-action-submit"])
+        await expect(page.locator(`[data-ui="${control}"]`)).toBeInViewport()
+      await expect(page.locator('[data-ui="qa-indexing-item"]:visible')).toHaveCount(2)
       if (width === 320 || width === 640)
         await page.screenshot({ animations: "disabled", path: path.join(evidence, `${theme}-${width}.png`) })
     }
@@ -400,56 +362,32 @@ test("正文待办默认折叠，仍可展开历史和定位搜索结果", async
   await expect(record.getByRole("checkbox", { name: "整理修改说明", exact: true })).toBeVisible()
 })
 
-test("窄侧栏直接显示思考档位，进一步缩窄后可从更多菜单继续切换", async ({ page }) => {
+test("宽窄视图共用一个模型入口，切换列表和滑条时底栏固定", async ({ page }) => {
   await load(page, 470)
   await state(page, { longModel: true, status: "busy" })
   const composer = page.locator('[data-ui="qa-composer"]')
-  const thinking = composer.locator(".prompt-selector-trigger--thinking")
-  await expect(composer).toHaveAttribute("data-compact-tools", "true")
-  await expect(thinking).toBeVisible()
-  await expect(thinking).toHaveText("High")
-  const row = composer.locator(
-    '.prompt-selector-trigger--model, .prompt-selector-trigger--thinking, [data-ui="qa-action-more"], [data-ui="qa-action-submit"]',
-  )
-  const boxes = await row.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().toJSON()))
-  expect(boxes).toHaveLength(4)
-  for (const [index, box] of boxes.entries()) {
-    expect(Math.abs(box.top - boxes[0].top)).toBeLessThanOrEqual(2)
-    if (index > 0) expect(box.left - boxes[index - 1].right).toBeGreaterThanOrEqual(4)
-  }
-  await thinking.click()
-  await expect(page.getByRole("option", { name: "High" })).toBeFocused()
-  await page.keyboard.press("Home")
-  await page.keyboard.press("Enter")
-  await expect(page.getByTestId("header-design")).toHaveAttribute("data-variant", "low")
-  await expect(thinking).toHaveText("Low")
-  await expect(page.locator("textarea.prompt-input")).toBeFocused()
-
+  const trigger = composer.locator('[data-ui="qa-composer-model"]')
+  await expect(trigger).toContainText("High")
+  const before = (await trigger.boundingBox())!
+  await trigger.click()
+  const slider = page.getByRole("slider")
+  await expect(slider).toBeFocused()
+  const popup = page.locator(".composer-model-popover")
+  const box = (await popup.boundingBox())!
+  expect(Math.abs(box.x + box.width - before.x - before.width)).toBeLessThanOrEqual(1)
+  expect(Math.abs(before.y - box.y - box.height - 5)).toBeLessThanOrEqual(1)
+  expect((await trigger.boundingBox())!.y).toBe(before.y)
+  await slider.press("Home")
+  await expect(trigger).toContainText("Low")
+  await page.locator('[data-ui="qa-effort-model"]').click()
+  await expect(page.getByRole("combobox")).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(slider).toBeFocused()
   await page.setViewportSize({ width: 240, height: 720 })
-  await expect(thinking).toBeHidden()
-  await composer.locator('[data-ui="qa-action-more"]').click()
-  const fallback = page.getByRole("menuitem", { name: "推理强度", exact: true })
-  await expect(fallback).toContainText("Low")
-  await fallback.click()
-  await page.getByRole("menuitem", { name: "Medium", exact: true }).click()
-  await page.setViewportSize({ width: 420, height: 720 })
-  await expect(thinking).toBeVisible()
-  await expect(thinking).toHaveText("Medium")
+  await slider.press("ArrowRight")
+  await expect(trigger).toContainText("Medium")
+  await page.keyboard.press("Escape")
+  await expect(trigger).toBeInViewport()
   await composer.getByRole("button", { name: "停止", exact: true }).click()
   await expect(page.getByTestId("header-design")).toHaveAttribute("data-abort-count", "1")
-})
-
-test("常规模式名称与窄屏推理选项保持完整显示", async ({ page }) => {
-  await load(page)
-  const mode = page.locator(".mode-switcher-trigger-label")
-  expect(await mode.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
-  await page.setViewportSize({ width: 320, height: 720 })
-  await page.locator('[data-ui="qa-action-more"]').click()
-  await page.getByRole("menuitem", { name: /推理强度/ }).click()
-  const labels = page.locator('[data-ui="qa-thinking-menu"] [data-slot="dropdown-menu-item-label"]')
-  await expect(labels).toHaveText(["Low", "Medium", "High"])
-  for (const label of await labels.all()) {
-    expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
-    expect((await label.boundingBox())!.height).toBeLessThan(30)
-  }
 })

@@ -471,6 +471,8 @@ import type {
   SessionGetResponses,
   SessionInitErrors,
   SessionInitResponses,
+  SessionInputPageErrors,
+  SessionInputPageResponses,
   SessionListErrors,
   SessionListResponses,
   SessionMessageErrors,
@@ -4665,6 +4667,7 @@ export class Session2 extends HeyApiClient {
     parameters: {
       sessionID: string
       ownOnly?: "true"
+      around?: string
       bodyLimit?: string
       directory?: string
       workspace?: string
@@ -4680,6 +4683,7 @@ export class Session2 extends HeyApiClient {
           args: [
             { in: "path", key: "sessionID" },
             { in: "query", key: "ownOnly" },
+            { in: "query", key: "around" },
             { in: "query", key: "bodyLimit" },
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
@@ -4764,6 +4768,40 @@ export class Session2 extends HeyApiClient {
         ...options?.headers,
         ...params.headers,
       },
+    })
+  }
+
+  /**
+   * 分页读取可见的用户提问目录
+   */
+  public inputPage<ThrowOnError extends boolean = false>(
+    parameters: {
+      sessionID: string
+      directory?: string
+      workspace?: string
+      before?: string
+      search?: string
+    },
+    options?: Options<never, ThrowOnError>,
+  ) {
+    const params = buildClientParams(
+      [parameters],
+      [
+        {
+          args: [
+            { in: "path", key: "sessionID" },
+            { in: "query", key: "directory" },
+            { in: "query", key: "workspace" },
+            { in: "query", key: "before" },
+            { in: "query", key: "search" },
+          ],
+        },
+      ],
+    )
+    return (options?.client ?? this.client).get<SessionInputPageResponses, SessionInputPageErrors, ThrowOnError>({
+      url: "/session/{sessionID}/inputs",
+      ...options,
+      ...params,
     })
   }
 

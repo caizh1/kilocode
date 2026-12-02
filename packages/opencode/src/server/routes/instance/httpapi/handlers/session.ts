@@ -3,6 +3,7 @@ import { Question } from "@/question" // chipmate_change
 import { readInheritedBody } from "@/chipmate/session/side-chat-body" // chipmate_change
 import { getSnapshot } from "@/chipmate/session/side-chat-history" // chipmate_change
 import { readHistoryBody } from "@/chipmate/session/history-body" // chipmate_change
+import { aroundInput, inputPage } from "@/chipmate/session/input-directory" // chipmate_change
 import { lastUserAgent } from "@/chipmate/session/history-metadata" // chipmate_change
 import { runInEditor, canAnswerInEditor, requireEditorClient, canCancelInEditor, editorOwner } from "@/chipmate/editor-ownership" // chipmate_change
 import { Image } from "@/image/image" // chipmate_change - classify user image validation defects
@@ -141,6 +142,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       query: typeof MessagesQuery.Type
     }) {
       if (ctx.query.before && ctx.query.limit === undefined) return yield* new HttpApiError.BadRequest({})
+      if (ctx.query.around && (ctx.query.before || !ctx.query.limit || ctx.query.limit > 80)) return yield* new HttpApiError.BadRequest({}) // chipmate_change
       if (ctx.query.before) {
         const before = ctx.query.before
         yield* Effect.try({
@@ -153,11 +155,12 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
         return yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID, ownOnly: ctx.query.ownOnly === "true" }))
       }
 
+      const anchor = ctx.query.around ? yield* SessionError.mapStorageNotFound(aroundInput(ctx.params.sessionID, ctx.query.around, ctx.query.limit)) : undefined // chipmate_change
       const page = yield* SessionError.mapStorageNotFound(
         MessageV2.page({
           sessionID: ctx.params.sessionID,
           limit: ctx.query.limit,
-          before: ctx.query.before,
+          before: anchor ? MessageV2.cursor.encode(anchor) : ctx.query.before, // chipmate_change
           bodyLimit: ctx.query.bodyLimit, // chipmate_change
           ownOnly: ctx.query.ownOnly === "true", // chipmate_change
         }),
@@ -169,6 +172,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       // header echoes the real origin instead of a hard-coded localhost.
       const url = Option.getOrElse(HttpServerRequest.toURL(request), () => new URL(request.url, "http://localhost"))
       url.searchParams.set("limit", ctx.query.limit.toString())
+      url.searchParams.delete("around") // chipmate_change
       url.searchParams.set("before", page.cursor)
       return HttpServerResponse.jsonUnsafe(page.items, {
         headers: {
@@ -614,6 +618,15 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       .handle("todo", todo)
       .handle("diff", diff)
       .handle("messages", messages)
+      // chipmate_change start
+      .handle("inputPage", (ctx) => Effect.gen(function* () {
+        const session = yield* requireSession(ctx.params.sessionID)
+        const cursor = ctx.query.before
+        const before = cursor ? yield* Effect.try({ try: () => MessageV2.cursor.decode(cursor), catch: () => new HttpApiError.BadRequest({}) }) : undefined
+        const page = yield* inputPage({ sessionID: session.id, revert: session.revert, before, query: ctx.query.search })
+        return { items: page.items, cursor: page.next && MessageV2.cursor.encode(page.next) }
+      }))
+      // chipmate_change end
       .handle("bodyChunk", (ctx) => SessionError.mapStorageNotFound(
         readHistoryBody({ ...ctx.params, ...ctx.query }).pipe(
           Effect.catchTag("NotFoundError", (error) => readInheritedBody({ ...ctx.params, ...ctx.query }, error)),

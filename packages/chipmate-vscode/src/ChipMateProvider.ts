@@ -468,6 +468,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
   private modelUsageSessionIds: Set<string> = new Set()
   private historyBodies = new Map<string, AbortController>()
   private historySearchAbort?: AbortController
+  private directoryRead?: { id: string; abort: AbortController }
   private historyLoads = new Map<string, Set<AbortController>>()
   private historyGenerations = new Map<string, number>()
   private syncedChildSessions: Set<string> = new Set()
@@ -1585,6 +1586,30 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           this.setCurrentSession(null)
           this.focusSession()
           break
+        case "cancelInputDirectory":
+          if (this.directoryRead && this.directoryRead.id === message.requestId) this.directoryRead.abort.abort()
+          break
+        case "inputDirectory": {
+          this.directoryRead?.abort.abort()
+          const { sessionID, requestId, before, search } = message
+          const abort = new AbortController()
+          this.directoryRead = { id: requestId, abort }
+          const loads = this.historyLoads.get(sessionID) ?? new Set<AbortController>()
+          this.historyLoads.set(sessionID, loads)
+          loads.add(abort)
+          try {
+            if (!this.client) throw new Error("后端尚未连接")
+            const result = await this.client.session.inputPage({ sessionID, directory: this.getWorkspaceDirectory(sessionID), before, search }, { throwOnError: true, signal: abort.signal })
+            if (!abort.signal.aborted) this.postMessage({ type: "inputDirectory", requestId, sessionID, ...result.data })
+          } catch (error) {
+            if (!abort.signal.aborted) this.postMessage({ type: "inputDirectory", requestId, sessionID, error: getErrorMessage(error) })
+          } finally {
+            if (this.directoryRead?.abort === abort) this.directoryRead = undefined
+            loads.delete(abort)
+            if (!loads.size && this.historyLoads.get(sessionID) === loads) this.historyLoads.delete(sessionID)
+          }
+          break
+        }
         case "cancelHistorySearch":
           this.historySearchAbort?.abort()
           this.historySearchAbort = undefined
@@ -1653,6 +1678,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
           // Don't await: allow parallel loads so rapid session switching
           // isn't blocked by slow responses for earlier sessions.
           void this.handleLoadMessages(message.sessionID, {
+            around: message.around,
             mode: message.mode,
             before: message.before,
             limit: message.limit,
@@ -2945,7 +2971,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
 
   private async handleLoadMessages(
     sessionID: string,
-    options: { mode?: MessageLoadMode; before?: string; limit?: number; preserveStream?: boolean; requestId?: string; recoveryId?: string } = {},
+    options: { mode?: MessageLoadMode; before?: string; around?: string; limit?: number; preserveStream?: boolean; requestId?: string; recoveryId?: string } = {},
   ): Promise<void> {
     const generation = this.historyGenerations.get(sessionID) ?? 0
     const connection = this.connectionGeneration
@@ -2984,7 +3010,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       this.loadMessagesAbort = abort
       this.refreshSessionDetails(sessionID, dir, abort.signal)
     }
-    const since = mode === "reconcile" ? Date.now() : undefined
+    const since = mode === "prepend" ? undefined : Date.now()
     const reconciled = performance.now()
     if (options.recoveryId) diagnostic("LDAP 恢复后读取消息", { requestId: options.recoveryId, phase: "messages-start" }, "INFO", "auth.ldap")
     if (mode === "reconcile") conversationDiagnostic({ stage: "reconcile-start", sessionID }, dir)
@@ -2994,6 +3020,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         workspaceDir: dir,
         limit: options.limit ?? MESSAGE_PAGE_LIMIT,
         before: options.before,
+        around: options.around,
         signal: abort?.signal,
         ownOnly: this.isSideChat(),
       })
@@ -3003,7 +3030,9 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       if (!this.trackedSessionIds.has(sessionID)) return
       const messages = page.items.map((m) => ({
         ...this.slimInfo(m.info),
-        parts: this.slimParts(m.parts),
+        parts: !options.preserveStream && m.info.role === "assistant" && !m.info.time.completed && !m.info.error && !m.info.summary
+          ? this.slimParts(m.parts).map(part => this.connectionService.liveText.restore(part))
+          : this.slimParts(m.parts),
         createdAt: new Date(m.info.time.created).toISOString(),
       }))
       for (const message of messages) {
@@ -3013,7 +3042,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       // Authoritative snapshots normally supersede buffered deltas. A newly
       // opened sub-agent viewer has no earlier renderer state, so its buffered
       // updates arrived during this fetch and must follow the snapshot.
-      if ((mode === "replace" || mode === "reconcile") && !options.preserveStream) this.streams.drop(sessionID)
+      if ((mode === "replace" || mode === "reconcile") && !options.preserveStream) this.streams.flush(sessionID)
       if (mode === "reconcile") {
         this.lastReconciledAt.set(sessionID, Date.now())
         conversationDiagnostic({ stage: "reconcile-end", sessionID, elapsed: performance.now() - reconciled,
@@ -3024,6 +3053,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
         sessionID,
         messages,
         mode,
+        windowed: mode === "replace" && !!(options.before || options.around),
         cursor: page.cursor,
         hasMore: Boolean(page.cursor),
         since,
@@ -6678,7 +6708,7 @@ export class ChipMateProvider implements vscode.WebviewViewProvider, TelemetryPr
       earlySideChat: this.opts.pendingSideChat,
       audio: Boolean(vscode.env.remoteName),
       port: this.connectionService.getServerInfo()?.port,
-      extraStyles: `.container { height: 100%; display: flex; flex-direction: column; height: 100vh; border-right: 1px solid var(--border-weak-base); }`,
+      extraStyles: `.container { height: 100%; display: flex; flex-direction: column; border-right: 1px solid var(--border-weak-base); }`,
     })
   }
 

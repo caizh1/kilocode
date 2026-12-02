@@ -49,6 +49,28 @@
   display: none;
 }
 
+.am-tab-regular-wrap {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.am-tab-regular-wrap .am-tab-list,
+.am-tab-pinned-list.am-tab-list {
+  position: relative;
+}
+
+.am-tab-pinned-list.am-tab-list {
+  flex: 0 1 auto;
+  max-inline-size: 100%;
+}
+
+.am-tab-list-wrap:has(.am-tab-regular-wrap) > .am-tab-pinned-list {
+  max-inline-size: 55%;
+  border-inline-end: 1px solid var(--border-weak-base);
+}
+
 .session-tab-bar .am-tab-fade {
   position: absolute;
   top: 0;
@@ -87,6 +109,10 @@
     max-width 140ms ease,
     min-width 140ms ease,
     width 140ms ease;
+}
+
+.am-tab-sortable:has(.am-tab[data-pinned]) {
+  --am-tab-width: 88px;
 }
 
 .session-tab-bar .am-tab-list[data-tab-widths-frozen] .am-tab-sortable,
@@ -271,9 +297,11 @@ body.vscode-light .session-tab-bar .am-tab-active {
 }
 
 .session-tab-switcher [data-slot="list-item"] {
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 42px;
   padding-block: 6px;
-  padding-inline: 8px 36px;
+  padding-inline: 8px;
 }
 
 .session-tab-switcher [data-slot="list-item-selected-icon"] {
@@ -281,7 +309,8 @@ body.vscode-light .session-tab-bar .am-tab-active {
 }
 
 .session-tab-switcher-item {
-  position: relative;
+  display: flex;
+  align-items: center;
   width: 100%;
   min-width: 0;
 }
@@ -298,12 +327,9 @@ body.vscode-light .session-tab-bar .am-tab-active {
 }
 
 .session-tab-switcher-close[data-component="icon-button"] {
-  position: absolute;
-  inset-block-start: 50%;
-  inset-inline-end: 4px;
+  flex-shrink: 0;
   opacity: 0;
   pointer-events: none;
-  transform: translateY(-50%);
   transition: opacity 100ms ease;
 }
 
@@ -318,8 +344,9 @@ body.vscode-light .session-tab-bar .am-tab-active {
 }
 
 /* Match tab context menus to dropdown-menu visuals on every tab surface. */
-.session-tab-menu {
-  min-width: 210px;
+.session-tab-menu.am-ctx-menu {
+  min-width: min(210px, var(--kb-popper-content-available-width, calc(100vw - 8px)));
+  max-width: var(--kb-popper-content-available-width, calc(100vw - 8px));
   border: 1px solid color-mix(in oklch, var(--border-base) 50%, transparent) !important;
   box-shadow: var(--shadow-md) !important;
 

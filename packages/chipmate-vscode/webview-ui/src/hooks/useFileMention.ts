@@ -44,6 +44,10 @@ export interface FileMention {
   mentionResults: Accessor<MentionResult[]>
   mentionIndex: Accessor<number>
   showMention: Accessor<boolean>
+  fromButton: Accessor<boolean>
+  query: Accessor<string | null>
+  openFromButton: (textarea: HTMLTextAreaElement) => void
+  search: (query: string) => void
   onInput: (val: string, cursor: number) => void
   onKeyDown: (
     e: KeyboardEvent,
@@ -115,6 +119,7 @@ export function useFileMention(
   const [mentionedPaths, setMentionedPaths] = createSignal<Set<string>>(new Set())
   const [mentionedSessions, setMentionedSessions] = createSignal<Map<string, SessionSearchItem>>(new Map())
   const [mentionQuery, setMentionQuery] = createSignal<string | null>(null)
+  const [anchor, setAnchor] = createSignal<{ text: string; start: number; end: number }>()
   const [mentionResults, setMentionResults] = createSignal<MentionResult[]>([])
   const [mentionIndex, setMentionIndex] = createSignal(0)
   const [sessionPicker, setSessionPicker] = createSignal(false)
@@ -144,6 +149,8 @@ export function useFileMention(
     textarea: HTMLTextAreaElement
     atStart: number
     atEnd: number
+    draft: string
+    prefix: string
     setText: (text: string) => void
     onSelect?: () => void
   } | null = null
@@ -192,19 +199,22 @@ export function useFileMention(
 
   const requestFileSearch = (query: string) => {
     if (fileSearchTimer) clearTimeout(fileSearchTimer)
+    const sequence = ++fileSearchCounter
     fileSearchTimer = setTimeout(() => {
-      fileSearchCounter++
       const id = sessionID?.()
       vscode.postMessage({
         type: "requestFileSearch",
         query,
-        requestId: `file-search-${fileSearchCounter}`,
+        requestId: `file-search-${sequence}`,
         ...(id ? { sessionID: id } : {}),
       })
     }, FILE_SEARCH_DEBOUNCE_MS)
   }
 
   const closeMention = () => {
+    if (fileSearchTimer) clearTimeout(fileSearchTimer)
+    fileSearchCounter++
+    setAnchor(undefined)
     setMentionQuery(null)
     setMentionResults([])
     closeSessionPicker()
@@ -262,8 +272,17 @@ export function useFileMention(
     const scope = sessionID?.()
     if (scope === activeScope) return
     activeScope = scope
+    pickerState = null
     closeMention()
   })
+
+  function insertionRange(textarea: HTMLTextAreaElement) {
+    const point = anchor()
+    if (point) return point.text === textarea.value ? point : undefined
+    const end = textarea.selectionStart ?? textarea.value.length
+    const match = textarea.value.slice(0, end).match(AT_PATTERN)
+    if (match) return { start: end - (match[1]?.length ?? 0) - 1, end }
+  }
 
   const selectMention = (
     result: MentionResult,
@@ -272,17 +291,29 @@ export function useFileMention(
     onSelect?: () => void,
   ) => {
     const val = textarea.value
-    const cursor = textarea.selectionStart ?? val.length
-    const before = val.substring(0, cursor)
+    const range = insertionRange(textarea)
+    if (!range) {
+      closeMention()
+      return
+    }
+    const atPos = range.start
+    const cursor = range.end
+    const prefix = atPos > 0 && !/\s/u.test(val[atPos - 1]) ? " " : ""
     const after = val.substring(cursor)
 
     if (result.type === "file-picker") {
-      const match = before.match(AT_PATTERN)!
-      const prefix = /^\s/.test(match[0]) ? 1 : 0
-      const atPos = match.index! + prefix
       filePickerCounter++
       const requestId = `file-picker-${filePickerCounter}`
-      pickerState = { requestId, textarea, atStart: atPos, atEnd: cursor, setText: _setText, onSelect }
+      pickerState = {
+        requestId,
+        textarea,
+        atStart: atPos,
+        atEnd: cursor,
+        draft: val,
+        prefix,
+        setText: _setText,
+        onSelect,
+      }
       closeMention()
       vscode.postMessage({ type: "requestFilePicker", requestId })
       return
@@ -304,9 +335,6 @@ export function useFileMention(
     // Replace the @query with the selected @path via execCommand so the
     // change lands on the browser's native undo stack. AT_PATTERN is
     // guaranteed to match here — the dropdown only opens when it matched.
-    const match = before.match(AT_PATTERN)!
-    const prefix = /^\s/.test(match[0]) ? 1 : 0
-    const atPos = match.index! + prefix
     const suffix = /^\s/.test(after) ? "" : " "
     // Restore focus before execCommand: pickers (session search, native file
     // dialog) move focus away from the textarea, which makes execCommand
@@ -315,7 +343,7 @@ export function useFileMention(
     suppress = true
     try {
       textarea.setSelectionRange(atPos, cursor)
-      document.execCommand("insertText", false, `@${result.value}${suffix}`)
+      document.execCommand("insertText", false, `${prefix}@${result.value}${suffix}`)
     } finally {
       suppress = false
     }
@@ -345,22 +373,34 @@ export function useFileMention(
   // When true, onInput skips dropdown logic (used during execCommand changes)
   let suppress = false
 
+  const search = (query: string) => {
+    setMentionQuery(query)
+    setMentionResults((prev) => {
+      const next = filterMentionResults(query, prev)
+      return next.length ? next : buildMentionResults(query, [], git?.() ?? true)
+    })
+    setMentionIndex(0)
+    requestFileSearch(query)
+  }
+  const openFromButton = (textarea: HTMLTextAreaElement) => {
+    const start = textarea.selectionStart
+    const end = textarea.selectionEnd
+    const text = textarea.value
+    const match = start === end ? text.slice(0, start).match(AT_PATTERN) : null
+    const query = match?.[1] ?? ""
+    setAnchor({ text, start: match ? start - query.length - 1 : start, end })
+    search(query)
+  }
+
   const onInput = (val: string, cursor: number) => {
     syncMentionedPaths(val)
     if (suppress) return
+    setAnchor(undefined)
     closeSessionPicker()
     const before = val.substring(0, cursor)
     const match = before.match(AT_PATTERN)
     if (match) {
-      const query = match[1] ?? ""
-      setMentionQuery(query)
-      setMentionResults((prev) => {
-        const next = filterMentionResults(query, prev)
-        if (next.length) return next
-        return buildMentionResults(query, [], git?.() ?? true)
-      })
-      setMentionIndex(0)
-      requestFileSearch(query)
+      search(match[1] ?? "")
     } else {
       closeMention()
     }
@@ -558,7 +598,7 @@ export function useFileMention(
     const norm = path.replaceAll("\\", "/")
     pickerState = null
     const textarea = state.textarea
-    if (!textarea.isConnected) return
+    if (!textarea.isConnected || textarea.value !== state.draft) return
     const after = textarea.value.substring(state.atEnd)
     const suffix = /^\s/.test(after) ? "" : " "
     // Insert as a styled @mention so it renders like any other file reference and
@@ -575,7 +615,7 @@ export function useFileMention(
     suppress = true
     try {
       textarea.setSelectionRange(state.atStart, state.atEnd)
-      document.execCommand("insertText", false, `@${norm}${suffix}`)
+      document.execCommand("insertText", false, `${state.prefix}@${norm}${suffix}`)
     } finally {
       suppress = false
     }
@@ -629,6 +669,10 @@ export function useFileMention(
     mentionResults,
     mentionIndex,
     showMention,
+    fromButton: () => !!anchor(),
+    query: mentionQuery,
+    openFromButton,
+    search,
     onInput,
     onKeyDown,
     selectMention,

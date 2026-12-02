@@ -1,6 +1,7 @@
 import { describe, it, expect, spyOn } from "bun:test"
 import * as vscode from "vscode"
 import { createChipMateClient } from "@chipmate/sdk/v2/client"
+import { LiveText } from "../../src/services/cli-backend/live-text"
 import { SessionSurfaceCoordinator } from "../../src/services/session-surface/coordinator"
 import type { PartUpdate } from "../../src/shared/stream-messages"
 
@@ -208,6 +209,7 @@ function createConnection(client: ReturnType<typeof createClient>) {
     getConnectionError: () => null,
     resolveEventSessionId: () => undefined,
     recordMessageSessionId: () => undefined,
+    liveText: new LiveText(),
     notifyNotificationDismissed: () => undefined,
     pruneSession: () => undefined,
     registerVisible: () => undefined,

@@ -77,6 +77,7 @@ import { resolveMessagePrefs } from "./session-preferences"
 import { isColleagueCopy } from "../../../src/shared/colleague-messaging"
 import { errorIDs, sessionErrorMessage } from "./session-errors"
 import { PartStash } from "./part-stash"
+import { createLiveHistory } from "./live-history"
 import { confirmedParts, mergeParts } from "./session-parts"
 import { mergeMessages, sameReconcileShape } from "./session-reconcile"
 import { state as todoState } from "./todo-revert"
@@ -1187,6 +1188,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
           cursor: message.cursor,
           hasMore: message.hasMore,
           since: message.since,
+          windowed: message.windowed,
           generation: message.generation,
         })
         break
@@ -1461,14 +1463,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     }
   }
 
-  function withPending(sessionID: string, messages: Message[]) {
-    const pending = pendingOptimistic.get(sessionID)
-    if (!pending || pending.size === 0) return messages
-    const ids = new Set(messages.map((msg) => msg.id))
-    const current = store.messages[sessionID] ?? []
-    const orphans = current.filter((msg) => pending.has(msg.id) && !ids.has(msg.id))
-    return [...messages, ...orphans]
-  }
+  const live = createLiveHistory(id => queueMap[id], id => pendingOptimistic.get(id))
 
   function setTools(sessionID: string, tools: ToolPart[]) {
     setStore("toolParts", sessionID, reconcileSessionToolParts(tools))
@@ -1512,7 +1507,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
     budget: historySurface.budget,
     messages: () => store.messages,
     parts: (id: string) => store.parts[id] ?? stash.peek(id) ?? [],
-    protected: (id: string) => new Set([...(pendingOptimistic.get(id)?.keys() ?? []), ...(queueMap[id]?.queued ?? []), ...(queueMap[id]?.active ? [queueMap[id]!.active!] : [])]),
+    protected: live.protected,
   }
   const enforceHistoryBudget = createHistoryBudget({
     ...historySource,
@@ -1537,12 +1532,13 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
   function handleMessagesLoaded(
     sessionID: string,
     messages: Message[],
-    input: { mode?: Exclude<MessageLoadMode, "focus">; cursor?: string; hasMore?: boolean; since?: number; generation?: number } = {},
+    input: { mode?: Exclude<MessageLoadMode, "focus">; cursor?: string; hasMore?: boolean; since?: number; generation?: number; windowed?: boolean } = {},
   ) {
     if ((input.generation ?? 0) !== (historyGenerations.get(sessionID) ?? 0)) return
     if (closedSessions.has(sessionID) && !retainSessionBody(sessionID)) return
     messages = messages.map((message) => ({ ...message, parts: message.parts && foldHistoryParts(message.parts) }))
     const mode = input.mode ?? "replace"
+    live.recover(sessionID, messages, !!queueMap[sessionID]?.active || statusMap[sessionID]?.type === "busy")
     const reset = mode === "prepend"
 
     // Reconcile fast-path: if the tail matches local state shape-wise, every
@@ -1578,7 +1574,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
       const merged =
         mode === "prepend" || mode === "reconcile"
           ? mergeMessages(current, messages, mode)
-          : withPending(sessionID, messages)
+          : live.include(sessionID, messages, current)
       const loadedParts: Record<string, Part[]> = {}
       // "replace" mode (session switch): assign directly — reconcile's O(n)
       // diff is unnecessary when the entire list is new, and its reactive
@@ -1600,6 +1596,12 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
 
       for (const msg of messages) {
         const parts = msg.parts ?? []
+        const activeParts = live.parts(msg, id => store.parts[id] ?? stash.peek(id))
+        if (activeParts) {
+          setStore("parts", msg.id, reconcile(activeParts, { key: "id" }))
+          stash.remove(msg.id)
+          continue
+        }
         if (mode === "reconcile" && store.parts[msg.id]) {
           // Reconcile on a message already hydrated into the reactive store:
           // write parts directly so visible turns pick up server corrections,
@@ -1634,6 +1636,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
           before: input.cursor,
           hasMore: input.hasMore ?? Boolean(input.cursor),
           lastMutation: mode,
+          windowed: input.windowed || (mode === "prepend" && pages[sessionID]?.windowed) || false,
         })
       }
 
@@ -1663,6 +1666,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
 
   function handleMessageCreated(message: Message) {
     if (closedSessions.has(message.sessionID) && !retainSessionBody(message.sessionID)) return
+    live.remember(message)
     if (message.parts) message = { ...message, parts: foldHistoryParts(message.parts) }
     if (message.role === "assistant") clearSessionDraftDiscarded(message.sessionID)
     pendingOptimistic.get(message.sessionID)?.delete(message.id)
@@ -1825,6 +1829,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
       if (!busySinceMap[sessionID]) setBusySinceMap(sessionID, Date.now())
     }
     if (newStatus === "idle") {
+      live.forget(sessionID)
       setBusySinceMap(
         produce((map) => {
           delete map[sessionID]
@@ -2113,6 +2118,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
   function releaseSessionCache(id: string) {
     closedSessions.add(id)
     if (retainSessionBody(id)) return
+    live.forget(id)
     const generation = (historyGenerations.get(id) ?? 0) + 1
     historyGenerations.set(id, generation)
     vscode.postMessage({ type: "releaseSessionCache", sessionID: id, generation })
@@ -2141,6 +2147,7 @@ export const SessionProvider: ParentComponent<{ onDemandMcp?: boolean }> = (prop
   }
 
   function handleSessionDeleted(sessionID: string) {
+    live.forget(sessionID)
     pendingOptimistic.delete(sessionID)
     freshSessions.delete(sessionID)
     aborts.clear(sessionID)

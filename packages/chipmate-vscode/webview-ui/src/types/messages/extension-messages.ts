@@ -280,6 +280,7 @@ export interface HistoryBodyMessage {
 export interface MessagesLoadedMessage {
   generation?: number
   type: "messagesLoaded"
+  windowed?: boolean
   sessionID: string
   messages: Message[]
   mode?: Exclude<MessageLoadMode, "focus">
@@ -1452,6 +1453,7 @@ export type ExtensionMessage =
   | SessionDeletedMessage
   | MessageRemovedMessage
   | HistorySearchPageMessage
+  | { type: "inputDirectory"; sessionID: string; requestId: string; items?: { messageID: string; timestamp: number; preview: string }[]; cursor?: string; error?: string }
   | HistoryBodyMessage
   | MessagesLoadedMessage
   | SessionModelUsageLoadedMessage

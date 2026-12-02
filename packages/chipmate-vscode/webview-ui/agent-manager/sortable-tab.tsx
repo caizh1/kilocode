@@ -19,13 +19,15 @@ export const SortableTab: Component<{
   tab: SessionInfo
   active: boolean
   busy: boolean
+  pinned: boolean
   keybind?: string
   closeKeybind?: string
   onSelect: () => void
   onMiddleClick: (e: MouseEvent) => void
   onClose: () => void
-  onCloseOthers: () => void
+  onCloseOthers?: () => void
   onFork?: () => void
+  onPin?: () => void
   role?: "tab"
   selected?: boolean
   tabIndex?: number
@@ -37,6 +39,8 @@ export const SortableTab: Component<{
       <SessionTabMenu
         showFork
         onFork={props.onFork}
+        pinned={props.pinned}
+        onPin={props.onPin}
         onClose={props.onClose}
         onCloseOthers={props.onCloseOthers}
         closeShortcut={
@@ -53,6 +57,7 @@ export const SortableTab: Component<{
           title={props.tab.title || t("agentManager.session.untitled")}
           active={props.active}
           busy={props.busy}
+          pinnedLabel={props.pinned ? t("session.tabs.pinned") : undefined}
           keybind={props.keybind}
           closeKeybind={props.closeKeybind}
           closeTabIndex={props.active ? 0 : -1}

@@ -1,6 +1,27 @@
 import { expect, test } from "bun:test"
-import { createHistoryBudget, foldHistoryPart, foldHistoryParts, historySubmissionFits, historyBytes, historyWindow, orphanHistory, SESSION_BODY_BUDGET } from "../../webview-ui/src/context/history-budget"
+import { createHistoryBudget, createHistorySurface, foldHistoryPart, foldHistoryParts, historySubmissionFits, historyBytes, historyWindow, orphanHistory, SESSION_BODY_BUDGET } from "../../webview-ui/src/context/history-budget"
 import type { Message, Part } from "../../webview-ui/src/types/messages"
+
+test("隐藏侧栏保留当前历史并继续应用额度，恢复时刷新当前会话", () => {
+  const cached = new Set(["current", "other"])
+  const selected: string[] = []
+  const budgets: number[] = []
+  const surface = createHistorySurface({
+    current: () => "current",
+    sessions: () => [...cached],
+    release: (id) => cached.delete(id),
+    select: (id) => selected.push(id),
+    enforce: () => budgets.push(surface.budget()),
+  })
+  surface.handle({ type: "historyBudget", visible: false, bytes: 1024 })
+  expect([...cached]).toEqual(["current"])
+  expect(selected).toEqual([])
+
+  surface.handle({ type: "historyBudget", visible: true, bytes: 2048 })
+  surface.handle({ type: "historyBudget", visible: true, bytes: 4096 })
+  expect(selected).toEqual(["current"])
+  expect(budgets).toEqual([1024, 2048, 4096])
+})
 
 test("聊天正文按字节裁剪，旧页浏览保持向前推进", () => {
   const parts = new Map<string, Part[]>()

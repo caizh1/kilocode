@@ -510,6 +510,52 @@ describe("useFileMention", () => {
     dispose.fn?.()
   })
 
+  it("加号展开和取消保留草稿、光标和选区，选择引用只替换打开时的选区", () => {
+    const draft = "前文旧内容后文"
+    const field = textarea(draft, 2, "ltr", { end: 5, direction: "forward" })
+    field.focus = () => {}
+    const mention = createRoot(() => useFileMention({ postMessage: () => {}, onMessage: () => () => {} }))
+    mention.openFromButton(field)
+    mention.search("file")
+    mention.closeMention()
+    expect([field.value, field.selectionStart, field.selectionEnd]).toEqual([draft, 2, 5])
+    mention.openFromButton(field)
+    field.setSelectionRange(7, 7)
+    mockDocument()
+    globalThis.document.execCommand = (_cmd, _ui, value) => {
+      field.value = field.value.slice(0, field.selectionStart) + value + field.value.slice(field.selectionEnd)
+      return true
+    }
+    try {
+      mention.selectMention({ type: "file", value: "file.ts" }, field, () => {})
+      expect(field.value).toBe("前文 @file.ts 后文")
+      expect(mention.mentionedPaths().has("file.ts")).toBe(true)
+      expect(mention.showMention()).toBe(false)
+    } finally {
+      restoreDocument()
+    }
+  })
+
+  it("等待本地选文件期间修改草稿，旧结果不能插入新草稿", () => {
+    const field = textarea("初始草稿", 2, "ltr")
+    Object.defineProperty(field, "isConnected", { value: true })
+    const posted: WebviewMessage[] = []
+    const mention = createRoot(() =>
+      useFileMention({ postMessage: (message) => posted.push(message), onMessage: () => () => {} }),
+    )
+    mention.openFromButton(field)
+    mention.selectMention(FILE_PICKER_RESULT, field, () => {
+      throw new Error("旧选区不能被写入")
+    })
+    const request = posted.at(-1)
+    expect(request?.type).toBe("requestFilePicker")
+    if (request?.type !== "requestFilePicker") throw new Error("没有打开文件选择器")
+    field.value = "后来输入的内容"
+    mention.insertFilePickerResult("file.ts", request.requestId)
+    expect(field.value).toBe("后来输入的内容")
+    expect(mention.mentionedPaths().size).toBe(0)
+  })
+
   it("selecting file picker sends requestFilePicker and stores state", async () => {
     const posted: WebviewMessage[] = []
     const ctx = {

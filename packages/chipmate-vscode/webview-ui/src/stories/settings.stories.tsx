@@ -97,6 +97,15 @@ const MOCK_AGENTS = [
   },
 ]
 
+export const ComposerIndexingEntry: Story = {
+  name: "从输入框首次打开索引设置",
+  render: () => (
+    <StoryProviders>
+      <Settings tab="indexing" />
+    </StoryProviders>
+  ),
+}
+
 export const SettingsPanel: Story = {
   name: "Settings — full panel",
   render: () => (

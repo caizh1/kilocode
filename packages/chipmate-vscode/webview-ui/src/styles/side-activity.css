@@ -316,12 +316,14 @@ body.vscode-dark .side-activity[open] {
 }
 
 @container chat (max-width: 320px) {
-  .side-activity-line {
-    min-height: 26px;
+  .side-activity-line,
+  .side-activity-row[data-tone="running"] .side-activity-line {
+    min-height: 23px;
+    padding-block: 1px;
   }
 
   .side-activity-preview {
-    padding-block-end: 3px;
+    padding-block-end: 1px;
   }
 }
 

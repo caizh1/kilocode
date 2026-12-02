@@ -516,10 +516,9 @@ test("Document confirmation keeps both scope states readable in a 200px sidebar"
 
 test("Document code scope stays explicit without truncating its boundary", async ({ page }) => {
   await load(page, "prompt-input--document-code-scope-zh")
-  await page.locator('[data-ui="qa-action-more"]').click()
-  const scope = page.getByRole("menuitem", { name: "文档 + 代码", exact: true })
+  const scope = page.locator(".document-agent-scope-button")
   await expect(scope).toBeVisible()
-  const label = scope.locator('[data-slot="dropdown-menu-item-label"]')
+  const label = scope.locator("span:not(.codicon)")
   await expect(label).toHaveText("文档 + 代码")
   expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
 })
@@ -614,32 +613,29 @@ test("variant picker focuses the selected effort as it opens", async ({ page }) 
   await page.setViewportSize({ width: 800, height: 720 })
   await load(page, "prompt-input--with-thinking-420")
 
-  await page.getByRole("button", { name: "Reasoning effort: Medium" }).click()
-  await expect(page.locator(".thinking-selector-item.selected")).toBeFocused()
+  await page.locator('[data-ui="qa-composer-model"]').click()
+  await expect(page.getByRole("slider")).toBeFocused()
+  await expect(page.getByRole("slider")).toHaveAttribute("aria-valuetext", "Medium")
 })
 
-test("Qwen3.8 thinking selector defaults to XHigh and keeps the disabled choice per session", async ({ page }) => {
+test("窄屏推理滑条显示当前会话的档位，关闭思考只影响当前会话", async ({ page }) => {
   await page.setViewportSize({ width: 200, height: 600 })
   await load(page, "prompt-input--qwen-38-thinking-zh")
-  const open = async (value: string) => {
-    await page.locator('[data-ui="qa-action-more"]').click()
-    const trigger = page.getByRole("menuitem").filter({ hasText: `推理强度${value}` })
-    await expect(trigger).toBeVisible()
-    await trigger.click()
-    return page.locator('[data-ui="qa-thinking-menu"]')
-  }
-  const menu = await open("XHigh")
-  await expect(menu.getByRole("menuitem")).toHaveText(["XHigh", "Medium", "Low", "关闭"])
-  const box = await menu.boundingBox()
-  expect(box!.x).toBeGreaterThanOrEqual(0)
-  expect(box!.x + box!.width).toBeLessThanOrEqual(200)
-  await menu.getByRole("menuitem", { name: "关闭", exact: true }).click()
-  await page.locator('[data-ui="qa-switch-session"]').evaluate((button: HTMLButtonElement) => button.click())
-  await open("XHigh")
+  const trigger = page.locator('[data-ui="qa-composer-model"]')
+  await expect(trigger).toContainText("XHigh")
+  await trigger.click()
+  const slider = page.getByRole("slider")
+  await expect(slider).toHaveAttribute("max", "3")
+  await expect(slider).toBeInViewport()
+  await slider.press("Home")
+  await expect(trigger).toContainText("关闭")
   await page.keyboard.press("Escape")
-  await page.keyboard.press("Escape")
-  await page.locator('[data-ui="qa-switch-session"]').evaluate((button: HTMLButtonElement) => button.click())
-  await open("关闭")
+  const session = page.locator('[data-ui="qa-switch-session"]')
+  // 此按钮只驱动故事的当前会话，用户操控的滑条在上方通过键盘验证。
+  await session.evaluate((button: HTMLButtonElement) => button.click())
+  await expect(trigger).toContainText("XHigh")
+  await session.evaluate((button: HTMLButtonElement) => button.click())
+  await expect(trigger).toContainText("关闭")
 })
 
 test("slash mode picker Escape returns focus to the prompt", async ({ page }) => {
@@ -660,54 +656,42 @@ test("slash mode picker Escape returns focus to the prompt", async ({ page }) =>
 test("chat picker Escape returns focus to the prompt", async ({ page }) => {
   await load(page, "prompt-input--default-420")
 
-  await page.getByRole("button", { name: /^Select model:/ }).click()
-  const combobox = page.getByRole("combobox", { name: /^Select model:.*Search models$/ })
+  await page.locator('[data-ui="qa-composer-model"]').click()
+  const combobox = page.getByRole("combobox", { name: /Search models$/ })
   await expect(combobox).toBeFocused()
   await combobox.press("Escape")
 
   await expect(page.locator("textarea.prompt-input")).toBeFocused()
 })
 
-test("thinking selector uses a checked Titanium selection without the native focus rectangle", async ({ page }) => {
-  await page.setViewportSize({ width: 800, height: 720 })
-  await load(page, "prompt-input--qa-thinking-open")
+test("键盘可调推理档位、选择模型并逐层返回草稿", async ({ page }) => {
+  for (const theme of ["dark-modern", "hc-black"]) {
+    await page.setViewportSize({ width: 800, height: 720 })
+    await load(page, "prompt-input--qa-thinking-open", theme)
+    const slider = page.getByRole("slider")
+    const trigger = page.locator('[data-ui="qa-composer-model"]')
+    await expect(slider).toBeFocused()
+    await expect(slider).toHaveAttribute("aria-valuetext", "Low")
+    await slider.press("ArrowRight")
+    await expect(slider).toHaveAttribute("aria-valuetext", "Medium")
+    await expect(trigger).toContainText("Medium")
+    await page.locator('[data-ui="qa-effort-model"]').click()
+    await expect(page.getByRole("combobox")).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(slider).toBeFocused()
+    await page.keyboard.press("Escape")
+    await expect(page.locator("textarea.prompt-input")).toBeFocused()
+  }
+})
 
-  const list = page.getByRole("listbox")
-  const low = page.getByRole("option", { name: "Low" })
-  const medium = page.getByRole("option", { name: "Medium" })
-  await expect(list).toBeVisible()
-  await expect(low).toHaveAttribute("aria-selected", "true")
-  await expect(low.locator(".codicon-check")).toBeVisible()
-  await expect(low).toBeFocused()
 
-  const selected = await low.evaluate((item) => {
-    const style = getComputedStyle(item)
-    return {
-      border: style.borderTopWidth,
-      outline: style.outlineWidth,
-      background: style.backgroundColor,
-    }
-  })
-  expect(selected.border).toBe("0px")
-  expect(selected.outline).toBe("0px")
-  expect(selected.background).not.toBe("rgba(0, 0, 0, 0)")
-
-  await page.keyboard.press("ArrowDown")
-  await expect(medium).toBeFocused()
-  await expect.poll(() => medium.evaluate((item) => getComputedStyle(item).boxShadow)).not.toBe("none")
-  await page.keyboard.press("Enter")
-  await expect(list).toBeHidden()
-  await expect(page.getByRole("button", { name: "Reasoning effort: Medium" })).toBeVisible()
-  await expect(page.locator("textarea.prompt-input")).toBeFocused()
-
-  await page.getByRole("button", { name: "Reasoning effort: Medium" }).click()
-  await expect(page.getByRole("listbox")).toBeVisible()
+test("只有一个固定档位时直接打开模型列表", async ({ page }) => {
+  await load(page, "prompt-input--qa-fixed-effort")
+  const trigger = page.locator('[data-ui="qa-composer-model"]')
+  await expect(trigger).toContainText("High")
+  await trigger.click()
+  await expect(page.getByRole("combobox")).toBeFocused()
+  await expect(page.getByRole("slider")).toHaveCount(0)
   await page.keyboard.press("Escape")
-  await expect(page.getByRole("listbox")).toBeHidden()
   await expect(page.locator("textarea.prompt-input")).toBeFocused()
-
-  await load(page, "prompt-input--qa-thinking-open", "hc-black")
-  const contrast = page.getByRole("option", { name: "Low" })
-  await expect(contrast).toBeFocused()
-  await expect.poll(() => contrast.evaluate((item) => getComputedStyle(item).outlineWidth)).toBe("2px")
 })

@@ -5,6 +5,7 @@ import path from "node:path"
 import { randomUUID } from "node:crypto"
 import { ServerManager, type ServerExitInfo } from "./server-manager"
 import { createChipMateClient, type ChipMateClient } from "@chipmate/sdk/v2/client"
+import { LiveText } from "./live-text"
 import { SdkSSEAdapter, type SSEPayload } from "./sdk-sse-adapter"
 import { SessionQueueCache } from "./session-queue-cache"
 import type { ServerConfig } from "./types"
@@ -118,6 +119,7 @@ export class ChipMateConnectionService {
   private remoteService: import("../RemoteStatusService").RemoteStatusService | null = null
 
   private readonly eventListeners: Set<SSEEventListener> = new Set()
+  readonly liveText = new LiveText()
   private readonly queues = new SessionQueueCache()
   private readonly stateListeners: Set<StateListener> = new Set()
   private readonly notificationDismissListeners: Set<NotificationDismissListener> = new Set()
@@ -893,6 +895,7 @@ export class ChipMateConnectionService {
     this.unsubRemote?.()
     this.unsubRemote = null
     this.client = null
+    this.liveText.clear()
     this.sseClient = null
     this.config = null
     this.shared = false
@@ -983,6 +986,7 @@ export class ChipMateConnectionService {
     this.stopHealthPoll()
     this.stopCheckin()
     const sse = this.sseClient
+    this.liveText.clear()
     this.sseClient = null
     sse?.disconnect()
     this.client = null
@@ -1062,6 +1066,7 @@ export class ChipMateConnectionService {
         for (const listener of this.eventListeners) listener(state, root)
       })
       if (!current) return
+      this.liveText.observe(event)
       this.handlePermissionEvent(event, directory)
       this.handleQuestionEvent(event, directory)
       for (const listener of this.eventListeners) {
@@ -1071,6 +1076,7 @@ export class ChipMateConnectionService {
 
     sse.onError((error) => {
       if (this.sseClient !== sse) return
+      this.liveText.clear()
       this.setState("error", error)
     })
 

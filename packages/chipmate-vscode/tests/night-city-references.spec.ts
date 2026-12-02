@@ -1,7 +1,14 @@
 import { test, expect, type Page } from "@playwright/test"
 
 // 浏览器边界测试使用真实输入组件；文件对话框和编辑器由宿主测试另行覆盖。
+async function references(page: Page) {
+  if (!(await page.locator(".night-city-reference-actions").isVisible())) {
+    await page.locator('[data-ui="qa-action-add-reference"]').click()
+  }
+}
+
 async function request(page: Page, label: string) {
+  await references(page)
   await page.getByRole("button", { name: label, exact: true }).click()
   return page.evaluate(
     () =>
@@ -64,6 +71,7 @@ test("四个入口真实发起请求，取消、重复和编辑后迟到结果�
   )
   await expect(page.getByText("请先在编辑器中选择要引用的代码。", { exact: true })).toBeVisible()
   const chooser = page.waitForEvent("filechooser")
+  await references(page)
   await page.getByRole("button", { name: "添加图片", exact: true }).click()
   await (
     await chooser
@@ -85,6 +93,7 @@ test("文件引用可插入、撤销和移除，短路径不能误删长路径",
     await result(page, pending.requestId, `/验收工作区/${path}`)
     await expect(input).toHaveValue(new RegExp(`@${path}`))
   }
+  await references(page)
   await page.getByRole("button", { name: "上下文引用", exact: true }).click()
   await page.getByRole("button", { name: "移除引用 a", exact: true }).click()
   await expect(input).toHaveValue("@abc  ")
@@ -112,10 +121,12 @@ test("选区引用进入上下文摘要，可移除且保留其他草稿", async
       ),
     selected.requestId,
   )
+  await references(page)
   await expect(page.getByRole("button", { name: "上下文引用", exact: true })).toHaveAttribute(
     "title",
     "上下文：1 项引用",
   )
+  await references(page)
   await page.getByRole("button", { name: "上下文引用", exact: true }).click()
   await page.getByRole("button", { name: "移除代码引用 /验收工作区/入口.c:3-4", exact: true }).click()
   await expect(input).toHaveValue("保留说明 \n\n")
@@ -137,13 +148,13 @@ test("150% 缩放下窄屏工具栏不溢出", async ({ page }) => {
   ).toBeLessThanOrEqual(1)
 })
 
-test("发送可用时显示高亮光晕，禁用时降低亮度", async ({ page }) => {
+test("发送按钮在有草稿时可用，空草稿显示禁用反馈", async ({ page }) => {
   const button = page.getByRole("button", { name: "发送", exact: true })
   expect(Number(await button.evaluate((element) => getComputedStyle(element).opacity))).toBeLessThan(1)
   await page.locator(".prompt-input").fill("验收可用发送状态")
   await expect(button).toHaveAttribute("aria-disabled", "false")
   await expect.poll(() => button.evaluate((element) => getComputedStyle(element).opacity)).toBe("1")
-  expect(await button.evaluate((element) => getComputedStyle(element).boxShadow)).toContain("255, 32, 204")
+  await expect(button.locator(".codicon-arrow-up")).toBeVisible()
 })
 
 for (const width of [320, 420, 1488]) {
@@ -151,33 +162,33 @@ for (const width of [320, 420, 1488]) {
     await page.setViewportSize({ width, height: 1056 })
     const send = page.getByRole("button", { name: "发送", exact: true })
     await expect(send).toBeInViewport()
-    const icons = page.locator(".night-city-reference-actions .codicon")
+    const icons = page.locator(".composer-controls .codicon")
+    expect(await icons.count()).toBeGreaterThan(0)
     expect(await icons.evaluateAll((items) => items.map((item) => getComputedStyle(item).position))).not.toContain(
       "absolute",
     )
     expect(
       await page.locator('[data-ui="qa-composer-footer"]').evaluate((e) => e.scrollWidth - e.clientWidth),
     ).toBeLessThanOrEqual(1)
-    await page.getByRole("button", { name: "更多选项", exact: true }).click()
-    await expect(page.getByRole("menuitem", { name: "开启自动审批" })).toBeVisible()
-    await expect(page.getByRole("menuitem", { name: "推理档位" })).toHaveCount(0)
+    await page.locator('[data-ui="qa-action-auto-approve"]').click()
+    await expect(page.getByRole("option", { name: "自动审批", exact: true })).toBeVisible()
+    await expect(page.getByRole("option", { name: "请求批准", exact: true })).toBeVisible()
   })
 }
 
-test("第三个选择器直接显示推理档位并更新真实状态", async ({ page }) => {
+test("夜城皮肤使用同一个模型入口和真实推理档位", async ({ page }) => {
   await page.goto("/iframe.html?id=appearance-nightcity--reasoning-chat&globals=skin:night-city")
-  const thinking = page.locator(".night-city-thinking button")
-  await expect(thinking).toBeVisible()
-  await expect(page.locator('[data-ui="qa-composer-selectors"] .prompt-selector-trigger:visible').nth(2)).toHaveClass(
-    /prompt-selector-trigger--thinking/,
-  )
-  await thinking.click()
-  await expect(page.getByRole("option", { name: /High/ })).toBeVisible()
-  await page.getByRole("option", { name: /High/ }).click()
-  await expect(thinking).toBeVisible()
-  await expect(thinking).toContainText("High")
-  await thinking.click()
-  await expect(page.getByRole("option", { name: /High/ })).toHaveAttribute("aria-selected", "true")
+  const trigger = page.locator('[data-ui="qa-composer-model"]')
+  await trigger.click()
+  const slider = page.getByRole("slider")
+  await expect(slider).toBeFocused()
+  await slider.press("End")
+  const level = await slider.getAttribute("aria-valuetext")
+  expect(level).toBeTruthy()
+  await expect(trigger).toContainText(level!)
+  await page.keyboard.press("Escape")
+  await trigger.click()
+  await expect(slider).toHaveAttribute("aria-valuetext", level!)
 })
 
 test("切回原皮肤隐藏新增工具栏与图标，保留原推理选择器和输入节点", async ({ page }) => {
@@ -199,7 +210,7 @@ test("切回原皮肤隐藏新增工具栏与图标，保留原推理选择器�
   ]) {
     await expect(page.locator(selector).first()).toBeHidden()
   }
-  await expect(page.locator(".night-city-thinking")).toBeVisible()
+  await expect(page.locator('[data-ui="qa-composer-model"]')).toBeVisible()
   expect(await input!.evaluate((element) => element.isConnected)).toBe(true)
 })
 
@@ -229,6 +240,7 @@ test("图片读取未结束时切换会话，读取完成不能写入其他草�
     }
   })
   const chooser = page.waitForEvent("filechooser")
+  await references(page)
   await page.getByRole("button", { name: "添加图片", exact: true }).click()
   await (
     await chooser

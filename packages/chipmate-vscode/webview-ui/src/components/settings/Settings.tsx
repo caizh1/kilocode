@@ -296,7 +296,7 @@ const Settings: Component<SettingsProps> = (props) => {
   )
 
   createEffect(() => {
-    if (features().indexing || active() !== "indexing") return
+    if (loading() || features().indexing || active() !== "indexing") return
     onTabChange("providers")
   })
 
@@ -492,6 +492,7 @@ const Settings: Component<SettingsProps> = (props) => {
         </header>
 
         <div class="settings-main" data-ui="settings-main">
+          <Show when={!loading() || active() !== "indexing"} fallback={<p role="status">{language.t("common.loading")}</p>}>
           <Tabs
             orientation="vertical"
             variant="settings"
@@ -855,6 +856,7 @@ const Settings: Component<SettingsProps> = (props) => {
               </Panel>
             </Tabs.Content>
           </Tabs>
+          </Show>
         </div>
         <div class="settings-search-status" role="status" aria-live="polite">
           {notice()}
