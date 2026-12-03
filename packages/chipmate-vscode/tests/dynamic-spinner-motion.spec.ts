@@ -2,6 +2,84 @@ import { expect, test } from "@playwright/test"
 
 const story = "/iframe.html?id=labs-tool-call-lab--working-indicator-zh&viewMode=story"
 
+test("档位切换经过中间位置，滑钮和色带同步，拖动时跟手", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.goto("/iframe.html?id=prompt-input--qwen-38-thinking-zh")
+  await page.evaluate(() => document.body.setAttribute("data-vscode-theme-id", "验收主题"))
+  await page.locator(".composer-model-trigger").click()
+  const slider = page.getByRole("slider")
+  const thumb = page.locator(".composer-range-thumb")
+  function centerOf(el: Element) {
+    const box = el.getBoundingClientRect()
+    return box.left + box.width / 2
+  }
+  const center = () => thumb.evaluate(centerOf)
+  const first = await page.locator(".composer-range-stops > span").first().evaluate(centerOf)
+  const last = await center()
+  const samples = thumb.evaluate(async el => {
+    const result = []
+    const fill = el.parentElement!.querySelector(".composer-range-fill")!
+    const start = performance.now()
+    do {
+      const box = el.getBoundingClientRect()
+      result.push({ center: box.left + box.width / 2, edge: fill.getBoundingClientRect().right })
+      await new Promise(requestAnimationFrame)
+    } while (performance.now() - start < 500)
+    return result
+  })
+  await slider.press("Home")
+  await expect(slider).toHaveValue("0")
+  const frames = await samples
+  const intermediate = frames.filter(frame => frame.center > first + 2 && frame.center < last - 2)
+  expect(intermediate.length).toBeGreaterThan(1)
+  expect(frames.every(frame => Math.abs(frame.center - frame.edge) < 1)).toBe(true)
+  expect(Math.abs(await center() - first)).toBeLessThan(1)
+
+  const box = (await thumb.boundingBox())!
+  const y = box.y + box.height / 2
+  const midway = first + (last - first) * 0.43
+  await page.mouse.move(first, y)
+  await page.mouse.down()
+  await page.mouse.move(midway, y, { steps: 5 })
+  expect(Math.abs(await center() - midway)).toBeLessThan(2)
+  await page.mouse.up()
+  await expect(slider).toHaveValue("1")
+  await expect.poll(async () => Math.abs(await center() - (first + (last - first) / 3))).toBeLessThan(1)
+
+  await page.evaluate(() => document.body.classList.add("vscode-reduce-motion"))
+  await page.mouse.click(last, y)
+  await expect(slider).toHaveValue("3")
+  expect(Math.abs(await center() - last)).toBeLessThan(1)
+})
+
+test("推理色带中的气泡向左移动，并遵循 VS Code 减少动态效果设置", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.goto("/iframe.html?id=prompt-input--qwen-38-thinking-zh", { waitUntil: "load" })
+  await page.locator(".composer-model-trigger").click()
+  const slider = page.getByRole("slider")
+  const fill = page.locator(".composer-range-fill")
+  const animation = () => fill.evaluate((el) => getComputedStyle(el, "::before").animationName)
+  const offset = () => fill.evaluate((el) => new DOMMatrix(getComputedStyle(el, "::before").transform).m41)
+
+  await page.evaluate(() => document.body.removeAttribute("data-vscode-theme-id"))
+  await expect.poll(animation).toBe("none")
+  await page.evaluate(() => document.body.setAttribute("data-vscode-theme-id", "验收主题"))
+  await expect.poll(animation).toBe("composer-bubbles-left")
+  const start = await offset()
+  const frame = await slider.screenshot({ animations: "allow" })
+  await expect.poll(offset).toBeLessThan(start - 2)
+  expect((await slider.screenshot({ animations: "allow" })).equals(frame)).toBe(false)
+
+  await slider.press("Home")
+  await expect.poll(animation).toBe("none")
+  await slider.press("End")
+  await expect.poll(animation).toBe("composer-bubbles-left")
+  await page.evaluate(() => document.body.classList.add("vscode-reduce-motion"))
+  await expect.poll(animation).toBe("none")
+  const still = await slider.screenshot({ animations: "allow" })
+  expect((await slider.screenshot({ animations: "allow" })).equals(still)).toBe(true)
+})
+
 test("VS Code motion setting overrides the raw operating-system preference", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" })
   await page.goto(story, { waitUntil: "load" })

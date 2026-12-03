@@ -2651,127 +2651,129 @@ export const PromptInput: Component<PromptInputProps> = (props) => {
           </Show>
           <Show when={!props.sideChat || sideTools()}>
           <div class="composer-controls" data-ui="qa-composer-footer">
-            <div class="composer-leading">
-              <Button
-                ref={addReferenceRef}
-                size="small"
-                variant="ghost"
-                class="composer-add"
-                data-ui="qa-action-add-reference"
-                aria-label={language.t("prompt.reference.add")}
-                title={language.t("prompt.reference.add")}
-                aria-expanded={mention.showMention()}
-                disabled={editBlocked()}
-                onMouseDown={(event: MouseEvent) => event.preventDefault()}
-                onClick={() => {
-                  if (!textareaRef) return
-                  if (mention.showMention()) {
-                    mention.closeMention()
-                    textareaRef.focus()
-                    return
-                  }
-                  slash.close()
-                  mention.openFromButton(textareaRef)
-                }}
-              >
-                <span class="codicon codicon-add" aria-hidden="true" />
-              </Button>
-              <ComposerApproval
-                active={autoApprove()}
-                select={(enabled) => vscode.postMessage({ type: "toggleAutoApprove", enabled })}
-              />
-            </div>
-            <div class="composer-tools" role="group" data-ui="qa-utility-actions">
-              {captureButton()}
-              <Tooltip value={language.t("prompt.action.enhance")} placement="top">
+            <div class="composer-options">
+              <div class="composer-leading">
                 <Button
-                  variant="ghost"
+                  ref={addReferenceRef}
                   size="small"
-                  onClick={handleEnhance}
-                  disabled={!canEnhance()}
-                  aria-label={language.t("prompt.action.enhance")}
-                  data-ui="qa-action-enhance"
+                  variant="ghost"
+                  class="composer-add"
+                  data-ui="qa-action-add-reference"
+                  aria-label={language.t("prompt.reference.add")}
+                  title={language.t("prompt.reference.add")}
+                  aria-expanded={mention.showMention()}
+                  disabled={editBlocked()}
+                  onMouseDown={(event: MouseEvent) => event.preventDefault()}
+                  onClick={() => {
+                    if (!textareaRef) return
+                    if (mention.showMention()) {
+                      mention.closeMention()
+                      textareaRef.focus()
+                      return
+                    }
+                    slash.close()
+                    mention.openFromButton(textareaRef)
+                  }}
                 >
-                  <WandSparkles size={16} class={enhancing() ? "enhance-spinner" : ""} />
+                  <span class="codicon codicon-add" aria-hidden="true" />
                 </Button>
-              </Tooltip>
-              <Show when={showIndexing()}>
-                <div class="composer-index-actions" data-ui="qa-indexing-actions">
-                  <IndexingProgressButton
-                    title="RAG index"
-                    label="RAG"
-                    icon="database"
-                    fillAxis="vertical"
-                    status={() => indexing.pipelines().rag}
-                    onClick={handleOpenIndexingSettings}
-                  />
-                  <IndexingProgressButton
-                    title="Documents index"
-                    label="Documents"
-                    icon="book"
-                    fillAxis="horizontal"
-                    status={() => indexing.pipelines().documents}
-                    onClick={handleOpenIndexingSettings}
-                  />
-                </div>
-              </Show>
-              <Tooltip value={language.t("prompt.panel.collapse")} placement="top">
-                <IconButton
-                  icon="layout-bottom-partial"
-                  variant="ghost"
-                  size="small"
-                  onClick={collapse}
-                  disabled={speech.active()}
-                  aria-label={language.t("prompt.panel.collapse")}
-                  aria-expanded="true"
-                  class="prompt-collapse-button"
-                  data-ui="qa-action-collapse-input"
+                <ComposerApproval
+                  active={autoApprove()}
+                  select={(enabled) => vscode.postMessage({ type: "toggleAutoApprove", enabled })}
                 />
-              </Tooltip>
-              <Show when={sandboxVisible()}>
-                <SandboxButtonBase
-                  enabled={sandboxEnabled()}
-                  available={sandboxReady() ? sandboxAvailable() : undefined}
-                  reason={sandboxReason()}
-                  disabled={sandboxDisabled()}
-                  tooltip={<SandboxTooltipContent enabled={sandboxEnabled()} network={sandboxNetworkEnabled()} />}
-                  tooltipClass="prompt-sandbox-tooltip-content"
-                  onToggle={toggleSandbox}
-                />
-              </Show>
-              <Show when={canUseSpeech()}>
-                <SpeechToTextButton speech={speech} disabled={isDisabled()} start={startSpeech} label={language.t} />
-              </Show>
-            </div>
-            <div class="composer-settings" data-ui="qa-composer-selectors">
-              <ModeSwitcher sessionID={sid} />
-              <Show when={documentAgent()}>
-                <Tooltip
-                  value={
-                    documentCodeEnabled()
-                      ? language.t("documentAgent.scope.enabledDescription")
-                      : language.t("documentAgent.scope.disabledDescription")
-                  }
-                  placement="top"
-                >
+              </div>
+              <div class="composer-tools" role="group" data-ui="qa-utility-actions">
+                {captureButton()}
+                <Tooltip value={language.t("prompt.action.enhance")} placement="top">
                   <Button
                     variant="ghost"
                     size="small"
-                    class="document-agent-scope-button"
-                    data-scope={documentScope()}
-                    aria-pressed={documentCodeEnabled()}
-                    onClick={restoreDocumentOnly}
+                    onClick={handleEnhance}
+                    disabled={!canEnhance()}
+                    aria-label={language.t("prompt.action.enhance")}
+                    data-ui="qa-action-enhance"
                   >
-                    <span class="codicon codicon-book document-agent-scope-icon" aria-hidden="true" />
-                    <span>
-                      {documentCodeEnabled()
-                        ? language.t("documentAgent.scope.documentsAndCode")
-                        : language.t("documentAgent.scope.documentsOnly")}
-                    </span>
+                    <WandSparkles size={16} class={enhancing() ? "enhance-spinner" : ""} />
                   </Button>
                 </Tooltip>
-              </Show>
-              <ModelSelector combined sessionID={sid} />
+                <Show when={showIndexing()}>
+                  <div class="composer-index-actions" data-ui="qa-indexing-actions">
+                    <IndexingProgressButton
+                      title="RAG index"
+                      label="RAG"
+                      icon="database"
+                      fillAxis="vertical"
+                      status={() => indexing.pipelines().rag}
+                      onClick={handleOpenIndexingSettings}
+                    />
+                    <IndexingProgressButton
+                      title="Documents index"
+                      label="Documents"
+                      icon="book"
+                      fillAxis="horizontal"
+                      status={() => indexing.pipelines().documents}
+                      onClick={handleOpenIndexingSettings}
+                    />
+                  </div>
+                </Show>
+                <Tooltip value={language.t("prompt.panel.collapse")} placement="top">
+                  <IconButton
+                    icon="layout-bottom-partial"
+                    variant="ghost"
+                    size="small"
+                    onClick={collapse}
+                    disabled={speech.active()}
+                    aria-label={language.t("prompt.panel.collapse")}
+                    aria-expanded="true"
+                    class="prompt-collapse-button"
+                    data-ui="qa-action-collapse-input"
+                  />
+                </Tooltip>
+                <Show when={sandboxVisible()}>
+                  <SandboxButtonBase
+                    enabled={sandboxEnabled()}
+                    available={sandboxReady() ? sandboxAvailable() : undefined}
+                    reason={sandboxReason()}
+                    disabled={sandboxDisabled()}
+                    tooltip={<SandboxTooltipContent enabled={sandboxEnabled()} network={sandboxNetworkEnabled()} />}
+                    tooltipClass="prompt-sandbox-tooltip-content"
+                    onToggle={toggleSandbox}
+                  />
+                </Show>
+                <Show when={canUseSpeech()}>
+                  <SpeechToTextButton speech={speech} disabled={isDisabled()} start={startSpeech} label={language.t} />
+                </Show>
+              </div>
+              <div class="composer-settings" data-ui="qa-composer-selectors">
+                <ModeSwitcher sessionID={sid} />
+                <Show when={documentAgent()}>
+                  <Tooltip
+                    value={
+                      documentCodeEnabled()
+                        ? language.t("documentAgent.scope.enabledDescription")
+                        : language.t("documentAgent.scope.disabledDescription")
+                    }
+                    placement="top"
+                  >
+                    <Button
+                      variant="ghost"
+                      size="small"
+                      class="document-agent-scope-button"
+                      data-scope={documentScope()}
+                      aria-pressed={documentCodeEnabled()}
+                      onClick={restoreDocumentOnly}
+                    >
+                      <span class="codicon codicon-book document-agent-scope-icon" aria-hidden="true" />
+                      <span>
+                        {documentCodeEnabled()
+                          ? language.t("documentAgent.scope.documentsAndCode")
+                          : language.t("documentAgent.scope.documentsOnly")}
+                      </span>
+                    </Button>
+                  </Tooltip>
+                </Show>
+                <ModelSelector combined sessionID={sid} />
+              </div>
             </div>
             <Show when={!props.sideChat}>
             <div class="composer-submit" data-ui="qa-composer-actions">

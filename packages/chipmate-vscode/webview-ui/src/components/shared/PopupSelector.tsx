@@ -61,10 +61,9 @@ export function PopupSelector<T extends ValidComponent = ValidComponent>(props: 
     "children",
   ])
 
-  // Width uses clientWidth because the popup's horizontal constraint is always
-  // the full viewport — it can be as wide as (clientWidth - padding) regardless
-  // of where the trigger sits horizontally.
-  const [panelW, setPanelW] = createSignal(document.documentElement.clientWidth)
+  // 根元素的布局宽度与弹层宽度使用同一套 CSS 像素，页面缩放后仍能直接比较。
+  const root = document.documentElement
+  const [panelW, setPanelW] = createSignal(root.offsetWidth)
 
   // Height cannot use clientHeight the same way: available vertical space depends
   // on where the trigger is. A trigger near the bottom may have only 200px above
@@ -77,7 +76,11 @@ export function PopupSelector<T extends ValidComponent = ValidComponent>(props: 
   createEffect(() => {
     if (!rest.open) return
 
-    setPanelW(document.documentElement.clientWidth)
+    const resize = () => setPanelW(root.offsetWidth)
+    resize()
+    const observer = new ResizeObserver(resize)
+    observer.observe(root)
+    onCleanup(() => observer.disconnect())
 
     const id = requestAnimationFrame(() => {
       const el = document.querySelector<HTMLElement>("[data-component='popover-content']")

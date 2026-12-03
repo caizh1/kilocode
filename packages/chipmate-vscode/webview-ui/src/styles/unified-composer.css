@@ -47,12 +47,22 @@
 }
 .composer-controls {
   display: grid;
-  grid-template-columns: auto max-content minmax(0, 1fr) auto;
-  grid-template-areas: "leading tools settings submit";
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
   gap: 4px 10px;
   margin-top: 8px;
   min-width: 0;
+}
+.composer-options {
+  display: flex;
+  flex-wrap: wrap-reverse;
+  align-items: end;
+  gap: inherit;
+  min-width: 0;
+}
+/* 未来风的底栏由皮肤单独排版，保留它原有的 flex 项。 */
+:root[data-chipmate-skin="night-city"] .composer-options {
+  display: contents;
 }
 .composer-leading,
 .composer-tools,
@@ -62,22 +72,20 @@
   flex-wrap: wrap;
   align-items: center;
   min-width: 0;
+  max-width: 100%;
   gap: 3px;
 }
 .composer-leading {
-  grid-area: leading;
   align-items: end;
 }
-.composer-tools {
-  grid-area: tools;
-  align-self: end;
-}
 .composer-settings {
-  grid-area: settings;
+  flex: 1 1 10em;
   justify-content: end;
 }
+.composer-settings:not(:has(.document-agent-scope-button)) {
+  flex-wrap: nowrap;
+}
 .composer-submit {
-  grid-area: submit;
   justify-content: end;
 }
 .composer-controls :is(button, [data-component="button"], [data-component="icon-button"]),
@@ -104,7 +112,7 @@
   background: var(--composer-hover);
 }
 .composer-controls button:focus-visible,
-.composer-model-popover :is(button, input):focus-visible,
+.composer-model-popover :is(button, input:not([type="range"])):focus-visible,
 .composer-references button:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: -1px;
@@ -129,7 +137,8 @@
 }
 .composer-settings .prompt-selector-trigger--mode {
   width: auto;
-  flex: 0 1 auto;
+  max-width: 45%;
+  flex: 0 0 auto;
 }
 .composer-settings .prompt-selector-chevron,
 .composer-settings .prompt-selector-trigger--mode:not([data-agent="ultra"]) .prompt-selector-icon {
@@ -213,6 +222,10 @@
 .composer-controls .composer-approval-menu button {
   justify-content: space-between;
   text-align: start;
+}
+/* 让弹层按门户容器的实际缩放定位，左右书写方向下的端点都留在侧栏内。 */
+body > div:has(> [data-popper-positioner] > .composer-model-popover) {
+  position: relative;
 }
 body:has(.chat-view[data-ui="qa-shell"]) .composer-model-popover[data-component="popover-content"],
 .composer-model-popover[data-component="popover-content"] {
@@ -301,46 +314,147 @@ body:has(.chat-view[data-ui="qa-shell"]) .composer-model-popover[data-component=
   align-items: start;
   gap: 3px;
 }
-.composer-effort-selection {
+.composer-model-popover .composer-effort .composer-effort-model {
   grid-column: 2;
-  display: flex;
-  align-items: center;
   justify-self: center;
   flex-direction: column;
-  max-width: 100%;
   gap: 0;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.composer-model-popover .composer-effort .composer-effort-model:hover {
+  background: color-mix(in srgb, var(--composer-popup) 90%, var(--composer-ink));
 }
 .composer-effort-value {
   color: var(--vscode-textLink-foreground, #73baff);
   font-size: 18px;
 }
-.composer-effort-model-name {
+.composer-effort-model-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
   color: var(--composer-muted);
+}
+.composer-effort-model-name {
+  min-width: 0;
+  white-space: normal;
   overflow-wrap: anywhere;
+}
+.composer-effort-model-row .codicon-chevron-right {
+  flex: 0 0 12px;
+  font-size: 12px;
+}
+.composer-effort-model-row:dir(rtl) .codicon-chevron-right {
+  transform: scaleX(-1);
 }
 .composer-model-popover .composer-effort-reset {
   grid-column: 3;
   width: 24px;
   padding: 0;
 }
+@property --composer-effort-progress {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
 .composer-range {
+  --composer-thumb-size: 26px;
+  --composer-thumb-offset: calc((100% - var(--composer-thumb-size)) * var(--composer-effort-progress));
+  --composer-stop-size: 4px;
   display: grid;
   align-items: center;
   margin: 3px 1px;
+  transition: --composer-effort-progress 260ms cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+.composer-range[data-dragging],
+body.vscode-reduce-motion .composer-range {
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  body:not([data-vscode-theme-id]) .composer-range {
+    transition: none;
+  }
 }
 .composer-range > * {
   grid-area: 1 / 1;
 }
 .composer-range-rail {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
   height: 20px;
   overflow: hidden;
   border-radius: 99px;
   background: color-mix(in srgb, var(--composer-ink) 20%, var(--composer-popup));
   pointer-events: none;
 }
-.composer-range-rail > span {
+.composer-range-rail > * {
+  grid-area: 1 / 1;
+}
+.composer-range-fill {
+  display: flex;
+  justify-self: start;
+  width: calc(var(--composer-thumb-offset) + var(--composer-thumb-size) / 2);
+  height: 100%;
+  overflow: hidden;
+  direction: ltr;
   background: var(--composer-blue);
+}
+.composer-range-fill[data-flow]::before {
+  --bubble-period: 96px;
+  content: "";
+  flex: 0 0 calc(100% + var(--bubble-period));
+  background-image:
+    radial-gradient(circle at 8px 65%, rgb(255 255 255 / 56%) 0.8px, transparent 1.3px),
+    radial-gradient(circle at 29px 27%, rgb(255 255 255 / 45%) 1px, transparent 1.6px),
+    radial-gradient(circle at 48px 77%, rgb(255 255 255 / 63%) 1.3px, transparent 1.9px),
+    radial-gradient(circle at 53px 72%, rgb(255 255 255 / 40%) 0.7px, transparent 1.2px),
+    radial-gradient(circle at 80px 40%, rgb(255 255 255 / 52%) 0.9px, transparent 1.5px);
+  background-size: var(--bubble-period) 100%;
+  background-repeat: repeat-x;
+  animation: composer-bubbles-left 4.8s linear infinite;
+}
+@keyframes composer-bubbles-left {
+  from { transform: translateX(0); }
+  to { transform: translateX(calc(-1 * var(--bubble-period))); }
+}
+body.vscode-reduce-motion .composer-range-fill[data-flow]::before {
+  content: none;
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  body:not([data-vscode-theme-id]) .composer-range-fill[data-flow]::before {
+    content: none;
+    animation: none;
+  }
+}
+.composer-range-stops {
+  display: flex;
+  justify-content: space-between;
+  /* 两端圆点的中心与原生滑钮到达端点时的中心重合。 */
+  margin-inline: calc((var(--composer-thumb-size) - var(--composer-stop-size)) / 2);
+  pointer-events: none;
+}
+.composer-range-stops > span {
+  width: var(--composer-stop-size);
+  height: var(--composer-stop-size);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--composer-ink) 66%, transparent);
+}
+.composer-range-stops > [data-filled] {
+  visibility: hidden;
+}
+.composer-range-thumb {
+  justify-self: start;
+  margin-inline-start: var(--composer-thumb-offset);
+  box-sizing: border-box;
+  width: var(--composer-thumb-size);
+  height: var(--composer-thumb-size);
+  border-radius: 50%;
+  border: 1px solid var(--composer-line);
+  background: white;
+  pointer-events: none;
 }
 .composer-range input {
   appearance: none;
@@ -358,12 +472,10 @@ body:has(.chat-view[data-ui="qa-shell"]) .composer-model-popover[data-component=
 }
 .composer-range input::-webkit-slider-thumb {
   appearance: none;
-  width: 26px;
-  height: 26px;
+  width: var(--composer-thumb-size);
+  height: var(--composer-thumb-size);
   margin-top: -3px;
-  border-radius: 50%;
-  border: 1px solid var(--composer-line);
-  background: white;
+  opacity: 0;
 }
 .composer-references {
   display: flex;
@@ -422,8 +534,6 @@ body:has(.chat-view[data-ui="qa-shell"]) .composer-model-popover[data-component=
 }
 @container prompt-input (max-width: 590px) {
   .composer-controls {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas: "leading tools tools" "settings settings submit";
     gap: 3px 6px;
   }
 }
@@ -475,13 +585,6 @@ body:has(.chat-view[data-ui="qa-shell"]) .composer-model-popover[data-component=
   color: var(--vscode-button-foreground, white);
   box-shadow: none;
 }
-@container prompt-input (max-width: 250px) {
-  .composer-controls {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "leading leading" "tools tools" "settings submit";
-  }
-}
-
 [data-composer-layout="unified"] .prompt-input-wrapper {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -522,10 +625,10 @@ body:has(.chat-view[data-ui="qa-shell"]) .composer-model-popover[data-component=
 .composer-model-popover .model-selector-row > .model-selector-star:focus-visible {
   opacity: 1;
 }
-.composer-model-popover .composer-range input:focus-visible {
+.composer-model-popover .composer-range input:focus {
   outline: none;
 }
-.composer-range input:focus-visible::-webkit-slider-thumb {
+.composer-range:has(input:focus-visible) .composer-range-thumb {
   outline: 1px solid var(--vscode-focusBorder);
   outline-offset: 1px;
 }
